@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createChildEventDelivery } from "../../src/server/child-event-delivery.js";
 import { ContinuationRuntime } from "../../src/continuation/runtime.js";
 import { ContinuationGateway, type ContinuationSession } from "../../src/continuation/gateway.js";
 import { ContinuationStore } from "../../src/continuation/store.js";
@@ -32,6 +33,55 @@ async function fixture() {
     ...(state && { programStatus: { id: "", state, updatedAtMs: stamp } }) }], mark, death);
   return { root, runtime, gateway, store, sessions, table, owner, death, calls, id: created.record.id, setEnabled: (v: boolean) => { enabled = v; }, advance: async (ms: number, evaluate = true) => { now += ms; if (evaluate) runtime.evaluate(created.record.id); await runtime.idle(); }, now: () => now };
 }
+test("multi-record preparation isolates a later failure and rebuilds reservation deadlines", async () => {
+  const f = await fixture();
+  const second = await f.gateway.execute("create", { callerSession: f.owner, opId: Bun.randomUUIDv7(), goal: "second", steps: [{ id: "check", title: "check", gate: "approved", rerun: "safe", approvalRef: "test" }] });
+  await f.runtime.idle(); await f.advance(61_000);
+  const transact = f.store.transact.bind(f.store);
+  f.store.transact = async (id, operation) => transact(id, async record => {
+    const result = await operation(record);
+    if (id === second.record.id) throw new Error("second record unavailable");
+    return result;
+  });
+  const pointers = await f.runtime.take(f.owner, f.now());
+  expect(pointers.map(p => p.recordId)).toEqual([f.id]);
+  expect((await f.store.get(second.record.id)).wake.keys).toEqual({});
+  expect(f.runtime.testHooks!.snapshot().timerAt).toBeGreaterThan(f.now());
+  await f.runtime.commit(f.owner, pointers, { delivery: "delivered", outcome: "submitted", observedMs: 0 });
+  expect((await f.store.get(f.id)).wake.keys[pointers[0]!.key]!.sendOutcome).toBe("submitted");
+});
+
+test("a failed first commit does not prevent the later record receiving its delivery result", async () => {
+  const f = await fixture();
+  const second = await f.gateway.execute("create", { callerSession: f.owner, opId: Bun.randomUUIDv7(), goal: "second", steps: [{ id: "check", title: "check", gate: "approved", rerun: "safe", approvalRef: "test" }] });
+  await f.runtime.idle(); await f.advance(61_000);
+  const pointers = await f.runtime.take(f.owner, f.now()); expect(pointers).toHaveLength(2);
+  const transact = f.store.transact.bind(f.store);
+  f.store.transact = async (id, operation) => transact(id, async record => {
+    const result = await operation(record);
+    if (id === f.id) throw new Error("first commit unavailable");
+    return result;
+  });
+  await f.runtime.commit(f.owner, pointers, { delivery: "delivered", outcome: "submitted", observedMs: 0 });
+  const later = pointers.find(p => p.recordId === second.record.id)!;
+  expect((await f.store.get(second.record.id)).wake.keys[later.key]!.sendOutcome).toBe("submitted");
+});
+
+test("a reservation arms no-progress and a pre-byte send exception restores every prepared key", async () => {
+  const f = await fixture();
+  await f.gateway.execute("create", { callerSession: f.owner, opId: Bun.randomUUIDv7(), goal: "second", steps: [{ id: "check", title: "check", gate: "approved", rerun: "safe", approvalRef: "test" }] });
+  await f.runtime.idle(); await f.advance(61_000);
+  let reservedDeadline: number | undefined;
+  const service = createChildEventDelivery({ hostEnvelope: async () => ({ kind: "unsupported" }),
+    send: async () => { reservedDeadline = f.runtime.testHooks!.snapshot().timerAt; throw new Error("before any PTY byte"); },
+    typedNotesEnabled: () => true, lastViewerInputAt: () => undefined, now: f.now, continuation: f.runtime,
+    resolveParent: () => ({ sessionId: f.owner, name: "owner", alive: true, runtimeState: { state: "idle", authority: "program", freshness: "fresh", stale: false } }) });
+  try { await service.flush(f.owner); await f.runtime.idle(); }
+  finally { service.dispose(); }
+  expect(reservedDeadline).toBe(f.now() + 600_000);
+  for (const record of (await f.store.list()).records) expect(record.wake.keys).toEqual({});
+});
+
 test("startup permits the final write for an interrupted attempt but never for recorded uncertain outcomes", async () => {
   for (const outcome of [undefined, "pasted_not_submitted", "unverified"] as const) {
     const f = await fixture(); await f.advance(61_000);
