@@ -1,0 +1,438 @@
+export type OutcomeStatus = "completed" | "failed";
+export type StepStatus = "pending" | "started" | "succeeded" | "failed" | "skipped" | "unknown";
+export interface Outcome { status: OutcomeStatus; digest?: string; by: string; at: string }
+export interface ContinuationItem {
+  id: string; childSessionId?: string; taskId: string | null; resultRef?: string; deadline?: string;
+  outcome: Outcome | null; consumed: { status: OutcomeStatus; digest?: string; opId: string; at: string } | null; gen: number;
+}
+export interface ContinuationStep {
+  id: string; title: string; gate: "approved" | "human"; rerun: "safe" | "never";
+  approval: { by: "owner" | "human"; ref: string; at: string } | null;
+  after: string[]; background: string | null; status: StepStatus;
+  attempt: { id: string; n: number; startedAt: string } | null;
+  outcome: { status: "succeeded" | "failed"; ref?: string; by: string; at: string } | null; gen: number;
+}
+export interface Decision {
+  id: string; reason: string; scope: { kind: "step" | "item" | "record"; id?: string };
+  openedAt: string; openedRevision: number; reports?: Outcome[];
+  resolution?: { action: string; by: "human"; at: string; opId: string; reportIndex?: number; newSessionId?: string; stepId?: string };
+  notify: { state: "pending" | "sent" | "no_endpoints" | "failed"; attempts: number; lastAt?: string };
+}
+export interface WakeKey {
+  attempts: number; episode: number; phase: "attempting" | "written";
+  sendOutcome?: "submitted" | "pasted_not_submitted" | "unverified";
+  settledMsSinceAttempt: number; lastAttemptAt: string;
+}
+export interface WakeLedger {
+  owner: { status: "settled" | "working" | "other" | "unknown"; updatedAtMs: number; settledSince?: number; episode: number };
+  keys: Record<string, WakeKey>; undelivered: { settledMs: number };
+}
+export interface Continuation {
+  format: "wolfpack.continuation/v1"; id: string; revision: number;
+  owner: { sessionId: string }; ownerHistory: { sessionId: string; replacedAt: string; decisionId: string }[];
+  state: "active" | "paused" | "complete" | "abandoned"; goal: string; terminalAt?: string;
+  items: ContinuationItem[]; steps: ContinuationStep[]; decisions: Decision[]; wake: WakeLedger;
+  ops: { opId: string; verb: string; result: MutationResult }[];
+}
+export interface MutationResult { revision: number; duplicate?: boolean; attempt?: ContinuationStep["attempt"] }
+export class ContinuationError extends Error {
+  constructor(readonly status: number, readonly code: string, message: string) { super(message); }
+}
+function invalid(message: string): never { throw new ContinuationError(400, "CONTINUATION_INVALID", message); }
+function conflict(message: string): never { throw new ContinuationError(409, "CONTINUATION_CONFLICT", message); }
+function text(value: unknown, limit: number): string {
+  if (typeof value !== "string" || !value.length || value.length > limit) invalid("invalid text field");
+  return value;
+}
+function object(value: unknown): Record<string, unknown> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) invalid("expected object");
+  return value as Record<string, unknown>;
+}
+function array(value: unknown): unknown[] {
+  if (!Array.isArray(value)) invalid("expected array");
+  return value;
+}
+function id(value: unknown): string {
+  const result = text(value, 36);
+  if (!/^(?:[a-z0-9-]{1,32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/.test(result)) invalid("invalid identifier");
+  return result;
+}
+function status(value: unknown): OutcomeStatus {
+  if (value !== "completed" && value !== "failed") invalid("invalid outcome status");
+  return value;
+}
+export function createContinuation(input: { id: string; owner: string; goal: string; now: string }): Continuation {
+  return { format: "wolfpack.continuation/v1", id: id(input.id), revision: 1, owner: { sessionId: id(input.owner) },
+    ownerHistory: [], state: "active", goal: text(input.goal, 200), items: [], steps: [], decisions: [], ops: [],
+    wake: { owner: { status: "unknown", updatedAtMs: 0, episode: 0 }, keys: {}, undelivered: { settledMs: 0 } } };
+}
+/** Validate persisted data before it becomes authority; malformed records are quarantined. */
+export function validateContinuation(value: unknown): value is Continuation {
+  try {
+    const r = object(value);
+    if (r.format !== "wolfpack.continuation/v1") return false;
+    id(r.id); id(object(r.owner).sessionId); text(r.goal, 200);
+    if (!Number.isSafeInteger(r.revision) || Number(r.revision) < 1 || !["active", "paused", "complete", "abandoned"].includes(String(r.state))) return false;
+    const items = array(r.items); const steps = array(r.steps); const decisions = array(r.decisions); const ops = array(r.ops);
+    if (items.length > 16 || steps.length > 32 || ops.length > 64) return false;
+    const date = (v: unknown): void => { if (typeof v !== "string" || !Number.isFinite(Date.parse(v))) invalid("invalid timestamp"); };
+    const natural = (v: unknown): boolean => Number.isSafeInteger(v) && Number(v) >= 0;
+    const nonnegative = (v: unknown): boolean => typeof v === "number" && Number.isFinite(v) && v >= 0;
+    for (const entry of array(r.ownerHistory)) { const h = object(entry); id(h.sessionId); id(h.decisionId); date(h.replacedAt); }
+    const terminal = r.state === "complete" || r.state === "abandoned";
+    if (terminal) date(r.terminalAt); else if (r.terminalAt !== undefined) return false;
+    const wake = object(r.wake); const owner = object(wake.owner); const keys = object(wake.keys);
+    if (!["settled", "working", "other", "unknown"].includes(String(owner.status)) || !natural(owner.episode) || !nonnegative(owner.updatedAtMs)) return false;
+    if (owner.settledSince !== undefined && !nonnegative(owner.settledSince)) return false;
+    if (!nonnegative(object(wake.undelivered).settledMs) || Object.keys(keys).length > 64) return false;
+    for (const [key, value] of Object.entries(keys)) {
+      const k = object(value); const parts = key.split(":");
+      if (key !== "dead:complete") {
+        if (parts.length !== 3 || !["outcome", "attempt", "ended", "overdue", "step", "dead"].includes(parts[0]!)) return false;
+        const node = [...items, ...steps].find(n => object(n).id === parts[1]);
+        if (!node) return false;
+        if (["outcome", "overdue", "step", "dead"].includes(parts[0]!) && !/^[1-9]\d*$/.test(parts[2]!)) return false;
+        if (["attempt", "ended"].includes(parts[0]!)) id(parts[2]);
+      }
+      if (!natural(k.attempts) || Number(k.attempts) > 2 || !natural(k.episode) || !["attempting", "written"].includes(String(k.phase)) || !nonnegative(k.settledMsSinceAttempt)) return false;
+      if (k.sendOutcome !== undefined && !["submitted", "pasted_not_submitted", "unverified"].includes(String(k.sendOutcome))) return false;
+      date(k.lastAttemptAt);
+    }
+    const outcome = (v: unknown) => {
+      const o = object(v); status(o.status); if (!["child", "owner", "owner-plugin"].includes(String(o.by))) invalid("invalid reporter"); date(o.at);
+      if (o.digest !== undefined && !/^[a-f0-9]{64}$/.test(text(o.digest, 64))) invalid("invalid digest");
+    };
+    for (const v of items) {
+      const i = object(v); id(i.id);
+      if (!Number.isSafeInteger(i.gen) || Number(i.gen) < 1) return false;
+      if (i.childSessionId !== undefined) id(i.childSessionId);
+      if (i.taskId !== null) id(i.taskId);
+      if (i.deadline !== undefined) date(i.deadline);
+      if (i.resultRef !== undefined && !text(i.resultRef, 4096).startsWith("/")) return false;
+      if (i.outcome !== null) outcome(i.outcome);
+      if (i.consumed !== null) {
+        const c = object(i.consumed); status(c.status); id(c.opId); date(c.at);
+        if (i.outcome === null || c.status !== object(i.outcome).status) return false;
+        if (c.digest !== undefined && (!/^[a-f0-9]{64}$/.test(text(c.digest, 64)) || c.digest !== object(i.outcome).digest)) return false;
+      }
+    }
+    for (const v of steps) {
+      const s = object(v); id(s.id); text(s.title, 200); array(s.after).forEach(id);
+      if (!["approved", "human"].includes(String(s.gate)) || !["safe", "never"].includes(String(s.rerun))) return false;
+      if (s.rerun === "never" && s.gate !== "human") return false;
+      if (!Number.isSafeInteger(s.gen) || Number(s.gen) < 1 || !["pending", "started", "succeeded", "failed", "skipped", "unknown"].includes(String(s.status))) return false;
+      if (s.approval !== null) { const a = object(s.approval); if (a.by !== "owner" && a.by !== "human") return false; text(a.ref, 500); date(a.at); }
+      if (s.gate === "approved" && s.approval === null) return false;
+      if (s.attempt !== null) { const a = object(s.attempt); id(a.id); if (!Number.isSafeInteger(a.n) || Number(a.n) < 1) return false; date(a.startedAt); }
+      if (s.status === "started" && s.attempt === null) return false;
+      if (s.outcome !== null) { const o = object(s.outcome); if (o.status !== "succeeded" && o.status !== "failed") return false; date(o.at); if (o.by !== "owner" && o.by !== "human") return false; if (o.ref !== undefined) text(o.ref, 4096); }
+    }
+    let open = 0; let resolved = 0;
+    for (const v of decisions) {
+      const d = object(v); id(d.id); if (!DECISION_ACTIONS[String(d.reason)]) return false;
+      const scope = object(d.scope); if (!["record", "step", "item"].includes(String(scope.kind))) return false;
+      if (scope.kind !== "record" && !(scope.kind === "step" ? steps : items).some(n => object(n).id === scope.id)) return false;
+      date(d.openedAt);
+      if (!natural(d.openedRevision) || Number(d.openedRevision) > Number(r.revision)) return false;
+      if (d.reports !== undefined) { const reports = array(d.reports); if (reports.length > 64) return false; reports.forEach(outcome); }
+      const notify = object(d.notify);
+      if (!["pending", "sent", "no_endpoints", "failed"].includes(String(notify.state)) || !Number.isSafeInteger(notify.attempts) || Number(notify.attempts) < 0) return false;
+      if (d.resolution) { const resolution = object(d.resolution); if (resolution.by !== "human") return false; if (!DECISION_ACTIONS[String(d.reason)]?.includes(String(resolution.action))) return false; id(resolution.opId); date(resolution.at); resolved++; } else open++;
+    }
+    if (open > 16 || resolved > 32) return false;
+    const opIds = new Set<string>();
+    for (const v of ops) {
+      const op = object(v); const opId = id(op.opId); if (opIds.has(opId)) return false; opIds.add(opId);
+      if (!["create", "add", "bind", "start", "finish", "report", "consume", "escalate", "decide", "set-state", "complete"].includes(String(op.verb))) return false;
+      const result = object(op.result);
+      if (!natural(result.revision) || Number(result.revision) < 1 || Number(result.revision) > Number(r.revision)) return false;
+      if (result.duplicate !== undefined && typeof result.duplicate !== "boolean") return false;
+      if (result.attempt !== undefined && result.attempt !== null) { const a = object(result.attempt); id(a.id); if (!natural(a.n) || Number(a.n) < 1) return false; date(a.startedAt); }
+    }
+    if (new Set(decisions.map(d => object(d).id)).size !== decisions.length) return false;
+    const record = value as Continuation;
+    const names = [...record.items, ...record.steps].map(n => n.id);
+    if (new Set(names).size !== names.length) return false;
+    for (const step of record.steps) {
+      if (step.after.some(dep => !names.includes(dep)) || dependencies(record, step.id).has(step.id)) return false;
+      if (step.background !== null && !record.items.some(i => i.id === step.background)) return false;
+    }
+    return Buffer.byteLength(JSON.stringify(value)) <= 64 * 1024;
+  } catch { return false; }
+}
+function dependencies(record: Continuation, nodeId: string, visited = new Set<string>()): Set<string> {
+  const step = record.steps.find(s => s.id === nodeId);
+  for (const dependency of step?.after ?? []) {
+    if (visited.has(dependency)) continue;
+    visited.add(dependency);
+    dependencies(record, dependency, visited);
+  }
+  return visited;
+}
+export function isBlocked(record: Continuation, nodeId: string): boolean {
+  const closure = dependencies(record, nodeId);
+  closure.add(nodeId);
+  return record.decisions.some(d => !d.resolution && (d.scope.kind === "record" || closure.has(d.scope.id!)));
+}
+export function dependencySatisfied(record: Continuation, nodeId: string): boolean {
+  return record.items.some(i => i.id === nodeId && i.consumed?.status === "completed")
+    || record.steps.some(s => s.id === nodeId && s.status === "succeeded");
+}
+export function runnableSteps(record: Continuation): ContinuationStep[] {
+  if (record.state !== "active") return [];
+  return record.steps.filter(s => (s.status === "pending" || (s.status === "failed" && s.rerun === "safe"))
+    && (s.gate === "approved" || s.approval?.by === "human")
+    && s.after.every(dep => dependencySatisfied(record, dep)) && !isBlocked(record, s.id));
+}
+export function continuationSummary(record: Continuation): string {
+  if (record.decisions.some(d => !d.resolution)) return "needs_decision";
+  if (runnableSteps(record).length) return "runnable";
+  if (record.steps.every(s => s.status === "succeeded" || s.status === "skipped") && record.items.every(i => i.consumed)) return "done_pending_complete";
+  if (record.items.some(i => !i.consumed) || record.steps.some(s => s.status === "started")) return "waiting";
+  return "dead_end";
+}
+function progress(record: Continuation, nodeId: string): void {
+  for (const node of [...record.items, ...record.steps]) {
+    if (node.id === nodeId || dependencies(record, node.id).has(nodeId)) node.gen++;
+  }
+}
+function add(record: Continuation, command: Record<string, unknown>, caller: string | null, now: string): void {
+  for (const value of array(command.items ?? [])) {
+    const item = object(value);
+    const deadline = item.deadline === undefined ? undefined : text(item.deadline, 40);
+    if (deadline && (!Number.isFinite(Date.parse(deadline)) || Date.parse(deadline) <= Date.parse(now)
+      || Date.parse(deadline) > Date.parse(now) + 30 * 86400_000)) invalid("deadline must be within the next 30 days");
+    record.items.push({ id: id(item.id), ...(item.childSessionId !== undefined && { childSessionId: id(item.childSessionId) }),
+      ...(deadline && { deadline }), ...(item.resultRef !== undefined && { resultRef: text(item.resultRef, 4096) }),
+      taskId: null, outcome: null, consumed: null, gen: 1 });
+  }
+  for (const value of array(command.steps ?? [])) {
+    const step = object(value);
+    if (step.gate !== "approved" && step.gate !== "human") invalid("invalid gate");
+    if (step.rerun !== "safe" && step.rerun !== "never") invalid("invalid rerun class");
+    if (step.rerun === "never" && step.gate !== "human") invalid("never-rerun steps require a human gate");
+    record.steps.push({ id: id(step.id), title: text(step.title, 200), gate: step.gate, rerun: step.rerun,
+      approval: step.gate === "approved" ? { by: caller === null ? "human" : "owner", ref: text(step.approvalRef, 500), at: now } : null,
+      after: array(step.after ?? []).map(id), background: step.background === undefined ? null : id(step.background),
+      status: "pending", attempt: null, outcome: null, gen: 1 });
+  }
+  for (const value of array(command.edges ?? [])) {
+    const edge = object(value);
+    const step = record.steps.find(s => s.id === edge.stepId);
+    if (!step || step.status !== "pending") conflict("edges require a pending step");
+    step.after = [...new Set([...step.after, ...array(edge.after).map(id)])];
+  }
+  if (record.items.length > 16 || record.steps.length > 32) invalid("continuation node limit exceeded");
+  const names = [...record.items, ...record.steps].map(node => node.id);
+  if (new Set(names).size !== names.length) invalid("duplicate node identifier");
+  for (const step of record.steps) {
+    if (step.after.some(dep => !names.includes(dep)) || dependencies(record, step.id).has(step.id)) invalid("invalid dependency graph");
+    if (step.background && !record.items.some(i => i.id === step.background)) invalid("unknown background item");
+  }
+}
+
+const DECISION_ACTIONS: Readonly<Record<string, readonly string[]>> = {
+  human_gate: ["approve", "reject"], ambiguous_side_effect: ["mark_succeeded", "mark_failed", "retry"],
+  conflicting_outcome: ["accept", "clear"], no_progress_after_wake: ["retry_wake", "pause", "abandon", "retry", "skip"],
+  wake_undelivered: ["retry_wake", "pause"], owner_gone: ["replace_owner", "abandon"],
+  owner_request: ["resume", "approve", "abandon"],
+};
+export function openDecision(record: Continuation, reason: string, scope: Decision["scope"], now: string, decisionId: string): Decision {
+  if (!DECISION_ACTIONS[reason]) invalid("unknown decision reason");
+  if (scope.kind !== "record" && !(scope.kind === "step" ? record.steps : record.items).some(n => n.id === scope.id)) invalid("unknown decision scope");
+  const existing = record.decisions.find(d => !d.resolution && d.reason === reason && d.scope.kind === scope.kind && d.scope.id === scope.id);
+  if (existing) return existing;
+  if (record.decisions.filter(d => !d.resolution).length >= 16) conflict("open decision limit reached");
+  const decision: Decision = { id: id(decisionId), reason, scope: structuredClone(scope), openedAt: now,
+    openedRevision: ++record.revision, notify: { state: "pending", attempts: 0 } };
+  record.decisions.push(decision);
+  return decision;
+}
+function skipBranch(record: Continuation, nodeId: string): void {
+  for (const step of record.steps) {
+    if (step.id === nodeId || dependencies(record, step.id).has(nodeId)) { step.status = "skipped"; step.gen++; }
+  }
+}
+export interface MutationEvidence { deadSessions?: ReadonlySet<string>; liveSessions?: ReadonlySet<string> }
+function decide(record: Continuation, command: Record<string, unknown>, opId: string, now: string, evidence: MutationEvidence): boolean {
+  const decision = record.decisions.find(d => d.id === command.decisionId);
+  if (!decision) invalid("unknown decision");
+  const action = text(command.action, 32);
+  if (decision.resolution) {
+    const resolution = decision.resolution;
+    if (resolution.action !== action || resolution.reportIndex !== command.reportIndex
+      || resolution.newSessionId !== command.newSessionId || resolution.stepId !== command.stepId) conflict("decision already resolved differently");
+    return true;
+  }
+  if (!DECISION_ACTIONS[decision.reason]?.includes(action)) invalid("resolution not allowed for this reason");
+  const step = record.steps.find(s => s.id === (decision.scope.id ?? command.stepId));
+  const item = record.items.find(i => i.id === decision.scope.id);
+  switch (action) {
+    case "approve":
+      if (!step || step.gate !== "human") invalid("approval requires a human-gated step");
+      step.approval = { by: "human", ref: "human decision", at: now }; progress(record, step.id); break;
+    case "reject": case "skip":
+      if (!step) invalid("skip requires a step");
+      skipBranch(record, step.id); break;
+    case "mark_succeeded": case "mark_failed": case "retry":
+      if (!step) invalid("resolution requires a step");
+      step.status = action === "mark_succeeded" ? "succeeded" : action === "mark_failed" ? "failed" : "pending";
+      step.outcome = action === "retry" ? null : { status: step.status as "succeeded" | "failed", by: "human", at: now };
+      progress(record, step.id); break;
+    case "clear": case "accept": {
+      if (!item) invalid("resolution requires an item");
+      const report = decision.reports?.[Number(command.reportIndex)];
+      if (action === "accept" && (!Number.isInteger(command.reportIndex) || !report)) invalid("unknown report index");
+      item.outcome = action === "clear" ? null : structuredClone(report!);
+      item.consumed = null; progress(record, item.id); break;
+    }
+    case "replace_owner": {
+      const newSessionId = id(command.newSessionId);
+      if (!evidence.deadSessions?.has(record.owner.sessionId) || !evidence.liveSessions?.has(newSessionId)) conflict("replacement requires a dead owner and live replacement");
+      record.ownerHistory.push({ sessionId: record.owner.sessionId, replacedAt: now, decisionId: decision.id });
+      record.owner.sessionId = newSessionId;
+      record.wake.owner = { status: "unknown", updatedAtMs: 0, episode: record.wake.owner.episode + 1 };
+      for (const started of record.steps.filter(s => s.status === "started")) {
+        started.status = started.rerun === "safe" ? "pending" : "unknown";
+        progress(record, started.id);
+        if (started.rerun === "never") openDecision(record, "ambiguous_side_effect", { kind: "step", id: started.id }, now, Bun.randomUUIDv7());
+      }
+      break;
+    }
+    case "retry_wake": {
+      if (decision.reason === "wake_undelivered") record.wake.undelivered.settledMs = 0;
+      else for (const key of Object.keys(record.wake.keys)) {
+        if (decision.scope.kind === "record" ? key === "dead:complete" : key.split(":")[1] === decision.scope.id) delete record.wake.keys[key];
+      }
+      break;
+    }
+    case "pause": record.state = "paused"; break;
+    case "abandon": record.state = "abandoned"; break;
+    case "resume": record.state = "active"; break;
+    default: invalid("resolution requires runtime evidence");
+  }
+  decision.resolution = { action, by: "human", at: now, opId,
+    ...(action === "accept" && { reportIndex: Number(command.reportIndex) }),
+    ...(action === "replace_owner" && { newSessionId: id(command.newSessionId) }),
+    ...(command.stepId !== undefined && { stepId: id(command.stepId) }),
+  };
+  const resolved = record.decisions.filter(d => d.resolution);
+  const retire = new Set(resolved.slice(0, Math.max(0, resolved.length - 32)).map(d => d.id));
+  record.decisions = record.decisions.filter(d => !retire.has(d.id));
+  return false;
+}
+
+/** Pure in-memory transition. Digest and live-session validation belong to the server boundary. */
+export function mutateContinuation(record: Continuation, command: Record<string, unknown>, caller: string | null, now: string, evidence: MutationEvidence = {}): MutationResult {
+  const verb = text(command.verb, 32);
+  const item = record.items.find(i => i.id === command.itemId);
+  const owner = caller === record.owner.sessionId;
+  const human = caller === null;
+  const allowed = human ? ["add", "set-state", "decide"].includes(verb)
+    : owner ? !["set-state", "decide"].includes(verb) : verb === "report" && caller === item?.childSessionId;
+  if (!allowed) throw new ContinuationError(403, "CONTINUATION_CALLER_NOT_ALLOWED", "caller is not allowed; a shell with WOLFPACK_SESSION_ID is an agent, not a human");
+  const opId = id(command.opId);
+  const previous = record.ops.find(op => op.opId === opId);
+  if (previous) return structuredClone(previous.result);
+  if (record.state === "complete" || record.state === "abandoned") conflict("terminal continuation cannot be mutated");
+  if (command.expectRevision !== undefined && command.expectRevision !== record.revision) conflict("stale revision");
+  const next = structuredClone(record);
+  const target = next.items.find(i => i.id === command.itemId);
+  const step = next.steps.find(s => s.id === command.stepId);
+  let duplicate = false;
+  let attempt: ContinuationStep["attempt"] | undefined;
+  switch (verb) {
+    case "add": add(next, command, caller, now); break;
+    case "decide": duplicate = decide(next, command, opId, now, evidence); break;
+    case "escalate": {
+      const scope = object(command.scope);
+      if (scope.kind !== "record" && scope.kind !== "item" && scope.kind !== "step") invalid("invalid scope");
+      const reason = text(command.reason, 64);
+      if (!["owner_request", "ambiguous_side_effect"].includes(reason)) invalid("owner cannot open this decision reason");
+      openDecision(next, reason, { kind: scope.kind, ...(scope.id !== undefined && { id: id(scope.id) }) }, now, opId);
+      break;
+    }
+    case "set-state": {
+      if (!["paused", "active", "abandoned"].includes(String(command.state))) invalid("invalid state");
+      next.state = command.state as "paused" | "active" | "abandoned";
+      break;
+    }
+    case "start": {
+      if (!step || !runnableSteps(next).includes(step)) conflict("step is not runnable");
+      step.attempt = { id: opId, n: (step.attempt?.n ?? 0) + 1, startedAt: now };
+      step.status = "started"; step.outcome = null; progress(next, step.id); attempt = step.attempt;
+      break;
+    }
+    case "finish": {
+      if (!step || step.attempt?.id !== command.attemptId) conflict("attempt does not match");
+      if (command.status !== "succeeded" && command.status !== "failed") invalid("invalid step outcome");
+      const ref = command.ref === undefined ? undefined : text(command.ref, 4096);
+      if (step.outcome) {
+        if (step.outcome.status !== command.status || step.outcome.ref !== ref) conflict("step outcome conflicts");
+        duplicate = true; break;
+      }
+      step.status = command.status;
+      step.outcome = { status: command.status, ...(ref && { ref }), by: "owner", at: now };
+      progress(next, step.id); break;
+    }
+    case "report": {
+      if (!target) invalid("unknown item");
+      const reportedStatus = status(command.status);
+      const digest = command.digest === undefined ? undefined : text(command.digest, 64);
+      if (digest && !/^[a-f0-9]{64}$/.test(digest)) invalid("invalid internal digest");
+      const outcome: Outcome = { status: reportedStatus, ...(digest && { digest }), by: owner ? "owner" : "child", at: now };
+      if (target.outcome) {
+        if (target.outcome.status !== reportedStatus || (digest && target.outcome.digest && target.outcome.digest !== digest)) {
+          let decision = record.decisions.find(d => !d.resolution && d.reason === "conflicting_outcome" && d.scope.id === target.id);
+          if (!decision) {
+            if (record.decisions.filter(d => !d.resolution).length >= 16) conflict("open decision limit reached");
+            decision = { id: opId, reason: "conflicting_outcome", scope: { kind: "item", id: target.id }, openedAt: now,
+              openedRevision: record.revision + 1, reports: [target.outcome], notify: { state: "pending", attempts: 0 } };
+            record.decisions.push(decision);
+          }
+          const reports = decision.reports!;
+          if (!reports.some(report => report.status === outcome.status && report.digest === outcome.digest)) {
+            if (reports.length >= 64) conflict("conflicting report limit reached");
+            const candidate = structuredClone(record);
+            candidate.decisions.find(d => d.id === decision!.id)!.reports!.push(outcome);
+            candidate.revision++;
+            if (Buffer.byteLength(JSON.stringify(candidate)) > 64 * 1024) conflict("record exceeds 64 KiB");
+            Object.assign(record, candidate);
+          }
+          throw new ContinuationError(409, "CONTINUATION_CONFLICTING_OUTCOME", "reported outcome conflicts");
+        }
+        duplicate = true;
+        if (digest && !target.outcome.digest) { target.outcome = outcome; duplicate = !!target.consumed; }
+      } else { target.outcome = outcome; progress(next, target.id); }
+      break;
+    }
+    case "consume": {
+      if (!target?.outcome) conflict("item has no outcome");
+      const expected = target.outcome;
+      if (expected.status !== command.status || expected.digest !== command.digest) conflict("outcome changed; reread before consuming");
+      if (target.consumed) { duplicate = true; break; }
+      target.consumed = { status: target.outcome.status, ...(target.outcome.digest && { digest: target.outcome.digest }), opId, at: now };
+      progress(next, target.id); break;
+    }
+    case "bind": {
+      if (!target) invalid("unknown item");
+      const taskId = id(command.taskId);
+      if (target.taskId && target.taskId !== taskId) conflict("item is already bound");
+      duplicate = target.taskId === taskId; target.taskId = taskId; break;
+    }
+    case "complete": {
+      if (!next.steps.every(s => s.status === "succeeded" || s.status === "skipped") || !next.items.every(i => i.consumed)) conflict("approved work remains");
+      next.state = "complete"; break;
+    }
+    default: invalid("unsupported continuation verb");
+  }
+  const semanticChange = JSON.stringify(next) !== JSON.stringify(record);
+  if (semanticChange) next.revision = Math.max(next.revision, record.revision + 1);
+  if (["complete", "abandoned"].includes(next.state) && !next.terminalAt) next.terminalAt = now;
+  const result: MutationResult = { revision: next.revision, ...(duplicate && { duplicate: true }), ...(attempt && { attempt }) };
+  next.ops.push({ opId, verb, result: structuredClone(result) });
+  next.ops = next.ops.slice(-64);
+  if (Buffer.byteLength(JSON.stringify(next)) > 64 * 1024) conflict("record exceeds 64 KiB");
+  Object.assign(record, next);
+  return structuredClone(result);
+}
