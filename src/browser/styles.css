@@ -500,6 +500,8 @@ body.session-order-pointer-active * {
 .delegation-sidebar-toggle.descendant-fail { --delegation-status-color: var(--danger); }
 .delegation-sidebar-toggle.descendant-need { --delegation-status-color: var(--attn); }
 .delegation-sidebar-toggle.descendant-work { --delegation-status-color: var(--accent); }
+.continuation-badge { display: inline-block; margin-left: 6px; color: var(--warning-hot); font-size: 11px; }
+
 .triage-badge {
   font-family: var(--font-ui);
   font-size: 10px;

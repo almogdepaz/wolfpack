@@ -1,4 +1,5 @@
 import { sessionMetaHtml } from "./session-meta";
+import { continuationBadgeHtml } from "./continuation-badge";
 import type { SessionMeta } from "../src/session-meta-contract";
 import {
   esc, escAttr, loadStoredJson, isDesktop,
@@ -1948,7 +1949,7 @@ function renderDashboardSessionCardHtml(
       <div class="card-name"><span class="card-name-text">${esc(s.name)}</span>${chip}${collapsible ? sidebarDelegationToggleHtml(row, machineUrl) : ""}</div>
       ${pinned ? "" : delegationParentMissingHtml(row)}
       <div class="card-preview">${esc(s.lastLine || "")}</div>
-      <div class="card-meta"><span class="status st-${tier}" title="${escAttr(ui.title)}">${sessionStatusContent(s, machineUrl)}</span>${activityHtml(s)}</div>
+      <div class="card-meta"><span class="status st-${tier}" title="${escAttr(ui.title)}">${sessionStatusContent(s, machineUrl)}</span>${continuationBadgeHtml(s.continuation)}${activityHtml(s)}</div>
     </div>
     ${organizationHtml(s, machineUrl)}
     <svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
@@ -5581,7 +5582,7 @@ function sidebarCardHtml(row: DelegationSessionRow<DelegationSessionLike>, machi
     <div class="dot ${ui.dot}" title="${ui.title}"></div>
     <div class="card-info">
       <div class="card-name"><span class="card-name-text">${esc(s.name)}</span>${harnessIconHtml(s.identity?.agentKind)}${sidebarDelegationToggleHtml(row, machineUrl)}</div>
-      <div class="card-status"><span class="triage-badge ${ui.badge}">${ui.label}</span></div>
+      <div class="card-status"><span class="triage-badge ${ui.badge}">${ui.label}</span>${continuationBadgeHtml(s.continuation)}</div>
       ${delegationParentMissingHtml(row)}
       <div class="card-preview">${esc(lastLine)}</div>
       ${sessionActivityHtml(s)}

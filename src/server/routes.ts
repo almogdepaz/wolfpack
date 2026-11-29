@@ -30,7 +30,7 @@ import {
 } from "./http.js";
 import type { CascadedChild } from "../session-cascade-contract.js";
 import { createTaskRoutes } from "./task-routes.ts";
-import { createContinuationRoutes } from "./continuation-routes.js";
+import { createContinuationRoutes, projectSessionContinuations } from "./continuation-routes.js";
 import { createVolatileRelayRoutes } from "./volatile-relay-routes.ts";
 import { createProjectSettingsRoutes } from "./project-settings-routes.js";
 import { resolveActiveSession, createSessionControlRoutes } from "./session-control-routes.js";
@@ -98,7 +98,9 @@ return {
 
   "GET /api/sessions": async (_req, res) => {
     const sessions = await ctx.sessionObservation.observeDashboardSessions();
+    const continuations = await projectSessionContinuations(ctx, sessions.flatMap(s => s.identity ? [s.identity.wolfpackSessionId] : []));
     json(res, { sessions: sessions.map(session => ({ ...session,
+      ...(session.identity && { continuation: continuations.get(session.identity.wolfpackSessionId) }),
       organization: session.identity ? ctx.sessionOrganization.project(session.identity.wolfpackSessionId) : { status: "unavailable" },
     })) });
   },

@@ -169,6 +169,7 @@ export function createServerContext(overrides: ServerContextOptions = {}): Serve
         store: context.continuationGateway.options.store, sessions: continuationSessions, sessionDeath,
         seed: async id => backend.seedContinuationSession?.(id), typedNotes: childEventTypedNotesEnabled,
         lastViewerInputAt: viewerInput.lastViewerInputAt, flush: id => context.childEventDelivery.flush(id),
+        push: { getSubscriptionCount: () => context.push.getSubscriptionCount(), sendPush: (payload, delivery) => context.push.sendPush(payload, delivery) },
       });
     },
     get taskGateway() {

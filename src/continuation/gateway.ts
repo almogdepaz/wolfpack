@@ -1,6 +1,7 @@
 import { createContinuation, mutateContinuation, runnableSteps, continuationSummary, ContinuationError, type Continuation, type MutationResult } from "./domain.js";
 import { digestContinuationArtifact } from "./digest.js";
 import { ContinuationStore } from "./store.js";
+import { projectContinuationOwner } from "./projection.js";
 
 export const CONTINUATION_MUTATION_FIELDS: Readonly<Record<string, readonly string[]>> = {
   create: ["ownerSessionId", "goal", "items", "steps"], add: ["items", "steps", "edges"], bind: ["itemId", "taskId"],
@@ -30,6 +31,11 @@ export class ContinuationGateway {
   async list(owner?: string) {
     const result = await this.options.store.list();
     return { ...result, records: result.records.filter(r => owner === undefined || r.owner.sessionId === owner).map(record => this.view(record)) };
+  }
+  async projectOwners(owners: readonly string[]) {
+    const listed = await this.options.store.list();
+    const unavailable = listed.uncertain.length > 0 || listed.quarantined.length > 0;
+    return new Map(owners.map(owner => [owner, projectContinuationOwner(listed.records, owner, unavailable)]));
   }
   private caller(body: Record<string, unknown>): string | null {
     if (body.callerSession === undefined || body.callerSession === null) return null;

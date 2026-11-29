@@ -1,0 +1,91 @@
+import { afterEach, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { ContinuationRuntime } from "../../src/continuation/runtime";
+import { ContinuationGateway } from "../../src/continuation/gateway";
+import { ContinuationStore } from "../../src/continuation/store";
+import { createSessionDeath } from "../../src/server/session-death";
+import { createPushService, type PushPayload } from "../../src/server/push";
+import { createECDH, randomBytes } from "node:crypto";
+import type { ContinuationPush } from "../../src/continuation/notifications";
+import { notifyProgramStatusChanged } from "../../src/server/program-status-signal";
+const cleanup: (() => void)[] = [];
+afterEach(() => { for (const fn of cleanup.splice(0)) fn(); });
+async function fixture(endpoints = 0, sent = 0, provider?: ContinuationPush) {
+  const root = mkdtempSync(join(tmpdir(), "continuation-push-")), owner = crypto.randomUUID();
+  const store = new ContinuationStore(root), calls: PushPayload[] = [];
+  let now = Date.now();
+  const push = { getSubscriptionCount: () => endpoints, sendPush: async (payload: PushPayload) => { calls.push(payload); return { sent, failed: sent ? 0 : 1, pruned: 0 }; } };
+  const previous = process.env.WOLFPACK_TEST; process.env.WOLFPACK_TEST = "1";
+  let runtime = new ContinuationRuntime({ store, sessions: new Map(), sessionDeath: createSessionDeath(), push: provider ?? push,
+    seed: async id => ({ sessionId: id, name: "owner", alive: true, projectPath: root, programStatus: { id: "", state: "working", updatedAtMs: now } }),
+    now: () => now, typedNotes: () => true, lastViewerInputAt: () => undefined, flush: async () => ({ kind: "busy" }) });
+  if (previous === undefined) delete process.env.WOLFPACK_TEST; else process.env.WOLFPACK_TEST = previous;
+  cleanup.push(() => { runtime.dispose(); rmSync(root, { recursive: true, force: true }); });
+  await runtime.initialize();
+  const gateway = new ContinuationGateway({ store, session: id => ({ sessionId: id, projectPath: root, alive: true }), now: () => now, committed: (id, owner) => runtime.mutated(id, owner) });
+  const created = await gateway.execute("create", { opId: crypto.randomUUID(), callerSession: owner, goal: "publish", steps: [{ id: "publish", title: "publish", gate: "human", rerun: "never" }] });
+  await runtime.idle();
+  return { get runtime() { return runtime; }, gateway, calls, store, id: created.record.id, owner,
+    restart: async () => {
+      runtime.dispose(); const previous = process.env.WOLFPACK_TEST; process.env.WOLFPACK_TEST = "1";
+      runtime = new ContinuationRuntime(runtime.options);
+      if (previous === undefined) delete process.env.WOLFPACK_TEST; else process.env.WOLFPACK_TEST = previous;
+      await runtime.initialize();
+    }, notify: async () => (await store.get(created.record.id)).decisions[0]!.notify,
+    advance: async (ms: number) => { now += ms; await runtime.testHooks!.advance(0); }, endpoints: (n: number) => { endpoints = n; } };
+}
+test("no subscriptions produce durable no_endpoints, zero attempts and no timer", async () => {
+  const f = await fixture();
+  expect(await f.notify()).toEqual({ state: "no_endpoints", attempts: 0 });
+  expect(f.calls).toHaveLength(0); expect(f.runtime.testHooks!.snapshot().timerAt).toBeUndefined();
+  const before = f.runtime.testHooks!.snapshot(); await f.advance(3_600_000);
+  expect(f.runtime.testHooks!.snapshot()).toEqual(before);
+  await f.restart();
+  expect(await f.notify()).toEqual({ state: "no_endpoints", attempts: 0 });
+  expect(f.runtime.testHooks!.snapshot().timerAt).toBeUndefined();
+});
+test("provider failures retry at 1, 10 and 60 minutes then fail after four attempts", async () => {
+  const f = await fixture(1);
+  expect(f.calls).toHaveLength(1);
+  for (const delay of [60_000, 600_000, 3_600_000]) {
+    const count = f.calls.length; await f.advance(delay - 1); expect(f.calls).toHaveLength(count);
+    await f.advance(1); expect(f.calls).toHaveLength(count + 1);
+  }
+  expect(await f.notify()).toMatchObject({ state: "failed", attempts: 4 });
+  expect(new Set(f.calls.map(call => call.tag)).size).toBe(1);
+  expect(f.calls[0]!.tag).toStartWith(`wolfpack-continuation-${f.id}-`);
+  expect(f.calls[0]!.url).toContain(`sessionId=${f.owner}`);
+  expect(f.runtime.testHooks!.snapshot().timerAt).toBeUndefined();
+});
+test("acceptance marks sent and stops retries; disappearing endpoints stop without consuming an attempt", async () => {
+  const sent = await fixture(1, 1);
+  expect(await sent.notify()).toMatchObject({ state: "sent", attempts: 1 });
+  await sent.advance(3_600_000); expect(sent.calls).toHaveLength(1);
+  const gone = await fixture(1); gone.endpoints(0); await gone.advance(60_000);
+  expect(await gone.notify()).toMatchObject({ state: "no_endpoints", attempts: 1 });
+  expect(gone.calls).toHaveLength(1); expect(gone.runtime.testHooks!.snapshot().timerAt).toBeUndefined();
+});
+test("restart rebuilds retry deadlines and resolving a decision cancels its retry", async () => {
+  const f = await fixture(1); await f.restart();
+  await f.advance(59_999); expect(f.calls).toHaveLength(1);
+  await f.advance(1); expect(f.calls).toHaveLength(2);
+  notifyProgramStatusChanged(f.owner, { id: "", state: "working", updatedAtMs: Date.now() }, f.runtime.options.sessionDeath);
+  await f.runtime.idle();
+  const decision = (await f.store.get(f.id)).decisions[0]!;
+  await f.gateway.execute("decide", { id: f.id, opId: crypto.randomUUID(), decisionId: decision.id, action: "approve" });
+  await f.runtime.idle(); await f.advance(600_000);
+  expect(f.calls).toHaveLength(2); expect(f.runtime.testHooks!.snapshot().timerAt).toBeUndefined();
+});
+test("real push service with injected fetch makes four bounded provider attempts", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "continuation-web-push-"));
+  let requests = 0;
+  const push = createPushService({ directory, fetch: async () => { requests++; return new Response(null, { status: 503 }); } });
+  cleanup.push(() => { push.dispose(); rmSync(directory, { recursive: true, force: true }); });
+  const key = createECDH("prime256v1"); key.generateKeys();
+  push.addSubscription({ endpoint: "https://fcm.googleapis.com/continuation-test", keys: { p256dh: key.getPublicKey().toString("base64url"), auth: randomBytes(16).toString("base64url") } });
+  const f = await fixture(1, 0, push);
+  for (const delay of [60_000, 600_000, 3_600_000]) await f.advance(delay);
+  expect(requests).toBe(4); expect(await f.notify()).toMatchObject({ state: "failed", attempts: 4 });
+}, 15_000);

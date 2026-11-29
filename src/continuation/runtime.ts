@@ -10,6 +10,8 @@ import { CONTINUATION_LIMITS, evaluateContinuation, wakeStillCurrent, nextFuture
 import type { ContinuationSession } from "./gateway.js";
 import { ContinuationStore } from "./store.js";
 
+import { nextNotificationAt, notifyDecisions, type ContinuationPush } from "./notifications.js";
+
 const log = createLogger("continuation");
 interface RecordIndex { record: Continuation; references: Map<string, number>; compared: Set<string> }
 interface CachedStatus { root?: ProgramStatusRecord; stamp: number; eventMark: number; name?: string }
@@ -17,7 +19,7 @@ export interface ContinuationRuntimeOptions {
   store: ContinuationStore; sessions: Map<string, ContinuationSession>; sessionDeath: ReturnType<typeof createSessionDeath>;
   seed(id: string): Promise<ContinuationSessionSeed | undefined>;
   typedNotes(): boolean; lastViewerInputAt(id: string): number | undefined;
-  flush(id: string): Promise<ChildEventFlushResult>; now?(): number;
+  flush(id: string): Promise<ChildEventFlushResult>; now?(): number; push?: ContinuationPush;
 }
 /** Event-driven owner of the wake ledger. No evaluation path can call the broker. */
 export class ContinuationRuntime implements ContinuationProvider {
@@ -30,6 +32,7 @@ export class ContinuationRuntime implements ContinuationProvider {
   private readonly recoveryAttempts = new Map<string, number>();
   private readonly prepared = new Map<string, WakeKey | undefined>();
   private readonly seeds = new Set<Promise<void>>();
+  private readonly notifying = new Set<string>();
   private events = Promise.resolve();
   private readonly stops: (() => void)[] = [];
   private timer?: ReturnType<typeof setTimeout>;
@@ -71,13 +74,15 @@ export class ContinuationRuntime implements ContinuationProvider {
     const listed = await this.options.store.list();
     for (const record of listed.records) {
       this.index(record, 0);
+      const notification = this.options.push ? nextNotificationAt(record) : undefined;
+      if (notification !== undefined) this.deadlines.set(record.id, notification);
       if (record.state === "complete" || record.state === "abandoned") continue;
       try {
         await this.options.store.transact(record.id, r => {
           r.wake.owner.status = "unknown"; delete r.wake.owner.settledSince; r.wake.accountedAtMs = this.now();
         });
         const next = nextFutureWakeAt(record, this.facts(record));
-        if (next !== undefined) this.deadlines.set(record.id, next);
+        if (next !== undefined) this.deadlines.set(record.id, Math.min(next, this.deadlines.get(record.id) ?? Infinity));
       } catch (error) {
         if (error instanceof ContinuationError && error.code === "CONTINUATION_UNCERTAIN") this.recoverLater(record.id);
         else throw error;
@@ -186,6 +191,12 @@ export class ContinuationRuntime implements ContinuationProvider {
             const evaluation = evaluateContinuation(record, this.facts(record));
             return { record: structuredClone(record), evaluation };
           });
+          if (this.options.push) {
+            this.notifying.add(id);
+            try {
+              evaluated.record = await notifyDecisions(this.options.store, id, this.options.push, () => this.now(), this.statuses.get(evaluated.record.owner.sessionId)?.name);
+            } finally { this.notifying.delete(id); }
+          }
           this.publishEvaluation(evaluated.record, evaluated.evaluation);
           if (evaluated.evaluation.ready.length && !this.disposed) await this.options.flush(evaluated.record.owner.sessionId);
         } catch (error) {
@@ -200,7 +211,9 @@ export class ContinuationRuntime implements ContinuationProvider {
     this.index(record, nextSessionFactMark());
     this.recoveryAttempts.delete(record.id);
     this.deadlines.delete(record.id);
-    if (evaluation.nextAt !== undefined) this.deadlines.set(record.id, evaluation.nextAt);
+    const notification = this.options.push && !this.notifying.has(record.id) ? nextNotificationAt(record) : undefined;
+    const next = Math.min(evaluation.nextAt ?? Infinity, notification ?? Infinity);
+    if (Number.isFinite(next)) this.deadlines.set(record.id, next);
     this.arm();
   }
   private recoverLater(id: string): void {

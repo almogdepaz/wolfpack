@@ -5582,6 +5582,76 @@
     }
   },
   "$defs": {
+    "ContinuationOwnerSummary": {
+      "type": "object",
+      "properties": {
+        "state": {
+          "enum": [
+            "none",
+            "active",
+            "paused",
+            "needs_decision",
+            "unavailable"
+          ]
+        },
+        "records": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "summary": {
+                "enum": [
+                  "needs_decision",
+                  "runnable",
+                  "waiting",
+                  "dead_end",
+                  "done_pending_complete"
+                ]
+              },
+              "openDecisions": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "id",
+              "summary",
+              "openDecisions"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "active": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "paused": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "openDecisions": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unavailable": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "state",
+        "records",
+        "active",
+        "paused",
+        "openDecisions",
+        "unavailable"
+      ],
+      "additionalProperties": false
+    },
     "ContinuationRecord": {
       "type": "object",
       "description": "Durable v1 continuation, bounded to 64 KiB. Wake bookkeeping never changes revision; server-computed outcome digests cover artifact bytes.",
@@ -8558,6 +8628,9 @@
         "organization": {
           "$ref": "#/$defs/SessionOrganizationProjection"
         },
+        "continuation": {
+          "$ref": "#/$defs/ContinuationOwnerSummary"
+        },
         "runtimeState": {
           "$ref": "#/$defs/AgentRuntimeState"
         },
@@ -8844,6 +8917,9 @@
         },
         "taskRelay": {
           "$ref": "#/$defs/SessionTaskRelayUnavailable"
+        },
+        "continuation": {
+          "$ref": "#/$defs/ContinuationOwnerSummary"
         },
         "organization": {
           "$ref": "#/$defs/SessionOrganizationProjection"

@@ -858,6 +858,7 @@ export const controlApiSource: ControlApiSource = {
       outputSequence: ref("BrokerOutputSequence"),
       identity: ref("PublicSessionIdentity"),
       organization: ref("SessionOrganizationProjection"),
+      continuation: ref("ContinuationOwnerSummary"),
       runtimeState: ref("AgentRuntimeState"),
       activity: ref("ActivityObservation"),
       quietAlert: ref("QuietAlertFact"),
@@ -932,6 +933,7 @@ export const controlApiSource: ControlApiSource = {
       taskEndpoint: ref("RelayEndpoint"),
       taskTransport: ref("TaskRelayRegistration"),
       taskRelay: ref("SessionTaskRelayUnavailable"),
+      continuation: ref("ContinuationOwnerSummary"),
       organization: ref("SessionOrganizationProjection"),
     }, [
       "ok",

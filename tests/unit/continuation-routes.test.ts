@@ -22,6 +22,34 @@ test("production route registry includes continuation routes on an isolated cont
   finally { await context.close(); }
 });
 
+test("dashboard and session status expose decision summaries without evaluating work", async () => {
+  process.env.WOLFPACK_TEST = "1";
+  const { createServerContext } = await import("../../src/server/context.js");
+  const { createRoutes } = await import("../../src/server/routes.js");
+  const { MockBackend } = await import("../../src/server/mock-backend.js");
+  const root = mkdtempSync(join(tmpdir(), "continuation-projection-")); roots.push(root);
+  const backend = new MockBackend();
+  const owner = Bun.randomUUIDv7();
+  Object.assign(await backend.createSession("owner", root, undefined, () => ({ agentCmd: "shell" })), { wolfpackSessionId: owner });
+  const context = createServerContext({ backend, startSupervisor: false, continuationRoot: join(root, "records"), taskRoot: join(root, "tasks"), taskRelayRoot: join(root, "relay") });
+  try {
+    context.continuationSessions.set(owner, { sessionId: owner, projectPath: root, alive: true });
+    const created = await context.continuationGateway.execute("create", { callerSession: owner, goal: "goal", opId: Bun.randomUUIDv7() });
+    await context.continuationGateway.execute("escalate", { id: created.record.id, callerSession: owner, reason: "owner_request", scope: { kind: "record" }, opId: Bun.randomUUIDv7() });
+    await context.continuationRuntime.idle();
+    const evaluations = context.continuationRuntime.testHooks!.snapshot().evaluations;
+    const routes = createRoutes(context);
+    const server = createServer((req, res) => { void routes[`${req.method} ${new URL(req.url!, "http://localhost").pathname}`]!(req, res); });
+    servers.push(server); await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address(); if (!address || typeof address === "string") throw new Error("no address");
+    const get = async (path: string) => { const response = await fetch(`http://127.0.0.1:${address.port}${path}`); expect(response.status).toBe(200); return response.json(); };
+    expect((await get(`/api/session-control/status?session=${owner}`)).continuation.state).toBe("needs_decision");
+    expect((await get("/api/session-control/list")).sessions[0].continuation.openDecisions).toBe(1);
+    expect((await get("/api/sessions")).sessions[0].continuation.state).toBe("needs_decision");
+    expect(context.continuationRuntime.testHooks!.snapshot().evaluations).toBe(evaluations);
+  } finally { await context.close(); }
+});
+
 test("HTTP continuation routes preserve errors, caller identity and owner listing", async () => {
   const root = mkdtempSync(join(tmpdir(), "continuation-routes-")); roots.push(root);
   const owner = Bun.randomUUIDv7();

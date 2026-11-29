@@ -2,6 +2,18 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { ContinuationError } from "../continuation/domain.js";
 import { CONTINUATION_MUTATION_FIELDS, type ContinuationGateway } from "../continuation/gateway.js";
 import { json, parseBody } from "./http.js";
+import { createLogger, errMsg } from "../log.js";
+import { projectContinuationOwner } from "../continuation/projection.js";
+
+const log = createLogger("continuation");
+
+export async function projectSessionContinuations(context: { readonly continuationGateway: ContinuationGateway }, owners: readonly string[]) {
+  try { return await context.continuationGateway.projectOwners(owners); }
+  catch (error) {
+    log.warn("session continuation projection unavailable", { error: errMsg(error) });
+    return new Map(owners.map(owner => [owner, projectContinuationOwner([], owner, true)]));
+  }
+}
 
 type Handler = (req: IncomingMessage, res: ServerResponse) => Promise<void>;
 export function createContinuationRoutes(context: { readonly continuationGateway: ContinuationGateway }): Record<string, Handler> {

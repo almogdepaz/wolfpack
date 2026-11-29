@@ -14,6 +14,17 @@ function fixture() {
   const invoke = (verb: string, body: Record<string, unknown>) => gateway.execute(verb, { callerSession: owner, opId: Bun.randomUUIDv7(), ...body });
   return { root, gateway, invoke };
 }
+test("session projections expose decisions without changing durable records", async () => {
+  const f = fixture();
+  const { record } = await f.invoke("create", { ownerSessionId: owner, goal: "goal" });
+  await f.invoke("escalate", { id: record.id, reason: "owner_request", scope: { kind: "record" } });
+  const before = await f.gateway.get(record.id);
+  const projected = await f.gateway.projectOwners([owner, child]);
+  expect(projected.get(owner)?.state).toBe("needs_decision");
+  expect(projected.get(child)?.state).toBe("none");
+  expect(await f.gateway.get(record.id)).toEqual(before);
+});
+
 test("gateway creates idempotently and computes report digest, never accepting caller digest", async () => {
   const f = fixture();
   const command = { ownerSessionId: owner, goal: "goal", opId: Bun.randomUUIDv7() };

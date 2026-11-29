@@ -27,6 +27,9 @@ const required: Readonly<Record<string, readonly string[]>> = {
 const viewProperties = { record: ref("ContinuationRecord"), summary: { enum: ["needs_decision", "runnable", "waiting", "dead_end", "done_pending_complete"] },
   runnable: { type: "array", items: nodeId }, result: { type: "object" } };
 export const continuationDefinitions: Record<string, Schema> = {
+  ContinuationOwnerSummary: object({ state: { enum: ["none", "active", "paused", "needs_decision", "unavailable"] },
+    records: { type: "array", maxItems: 8, items: object({ id: uuid, summary: viewProperties.summary, openDecisions: integer }, ["id", "summary", "openDecisions"]) },
+    active: integer, paused: integer, openDecisions: integer, unavailable: { type: "boolean" } }, ["state", "records", "active", "paused", "openDecisions", "unavailable"]),
   ContinuationRecord: {
     type: "object", description: "Durable v1 continuation, bounded to 64 KiB. Wake bookkeeping never changes revision; server-computed outcome digests cover artifact bytes.",
     required: ["format", "id", "revision", "owner", "state", "goal", "items", "steps", "decisions", "wake", "ops", "ownerHistory"],
