@@ -293,7 +293,7 @@ export class MockBackend implements SessionBackend, PtyBackendMethods, SessionPr
         observedMs: 0,
       };
     }
-    if (options.writeGuard && !options.writeGuard(this._programStatus.get(identity.wolfpackSessionName))) {
+    if (options.writeGuard && !await options.writeGuard(this._programStatus.get(identity.wolfpackSessionName))) {
       return {
         delivery: SESSION_SEND_DELIVERY.NOT_DELIVERED,
         outcome: SESSION_SEND_OUTCOME.NOT_DELIVERED,

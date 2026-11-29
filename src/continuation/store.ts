@@ -9,6 +9,11 @@ interface StoreOptions { write?: (path: string, bytes: string) => void; now?: ()
 export class ContinuationStore {
   private readonly records = new Map<string, Continuation>();
   private readonly uncertain = new Set<string>();
+  private readonly uncertainListeners = new Set<(id: string, error: unknown) => void>();
+  onUncertain(listener: (id: string, error: unknown) => void): () => void {
+    this.uncertainListeners.add(listener);
+    return () => { this.uncertainListeners.delete(listener); };
+  }
   private readonly tails = new Map<string, Promise<void>>();
   private readonly write: (path: string, bytes: string) => void;
   private readonly quarantined: string[] = [];
@@ -87,8 +92,9 @@ export class ContinuationStore {
     const bytes = `${JSON.stringify(record)}\n`;
     if (Buffer.byteLength(bytes) > 64 * 1024) throw new ContinuationError(409, "CONTINUATION_LIMIT", "record exceeds 64 KiB");
     try { this.write(this.path(record.id), bytes); }
-    catch {
+    catch (error) {
       this.uncertain.add(record.id);
+      for (const listener of this.uncertainListeners) listener(record.id, error);
       throw new ContinuationError(503, "CONTINUATION_UNCERTAIN", "continuation write is uncertain");
     }
     this.records.set(record.id, structuredClone(record));

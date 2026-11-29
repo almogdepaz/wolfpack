@@ -1,0 +1,160 @@
+import { afterEach, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { ContinuationRuntime } from "../../src/continuation/runtime.js";
+import { ContinuationGateway, type ContinuationSession } from "../../src/continuation/gateway.js";
+import { ContinuationStore } from "../../src/continuation/store.js";
+import { createContinuation } from "../../src/continuation/domain.js";
+import { writePrivateFile } from "../../src/persistence.js";
+import { createSessionDeath } from "../../src/server/session-death.js";
+import { notifyProgramStatusChanged, notifySessionTable, nextSessionFactMark } from "../../src/server/program-status-signal.js";
+const cleanup: (() => void)[] = [];
+afterEach(() => { for (const fn of cleanup.splice(0)) fn(); });
+async function fixture() {
+  const root = mkdtempSync(join(tmpdir(), "continuation-runtime-"));
+  const owner = Bun.randomUUIDv7(), death = createSessionDeath(), store = new ContinuationStore(root);
+  const sessions = new Map<string, ContinuationSession>([[owner, { sessionId: owner, alive: true, projectPath: root }]]);
+  let now = 1_800_000_000_000, enabled = true;
+  const calls: string[] = [];
+  const previousTest = process.env.WOLFPACK_TEST; process.env.WOLFPACK_TEST = "1";
+  const runtime = new ContinuationRuntime({ store, sessions, sessionDeath: death, now: () => now,
+    seed: async id => ({ sessionId: id, name: "owner", projectPath: root, alive: true, programStatus: { id: "", state: "idle", updatedAtMs: now } }),
+    typedNotes: () => enabled, lastViewerInputAt: () => undefined, flush: async id => { calls.push(id); return { kind: "busy" }; } });
+  if (previousTest === undefined) delete process.env.WOLFPACK_TEST; else process.env.WOLFPACK_TEST = previousTest;
+  cleanup.push(() => { runtime.dispose(); rmSync(root, { recursive: true, force: true }); });
+  await runtime.initialize();
+  const gateway = new ContinuationGateway({ store, session: id => sessions.get(id), now: () => now, committed: (id, owner) => runtime.mutated(id, owner) });
+  const created = await gateway.execute("create", { callerSession: owner, opId: Bun.randomUUIDv7(), goal: "goal", steps: [{ id: "check", title: "check", gate: "approved", rerun: "safe", approvalRef: "approved" }] });
+  await runtime.idle();
+  const table = (mark: number, state: "idle" | "working" | null = "idle", stamp = now) => notifySessionTable([{ name: "owner", alive: true,
+    identity: { wolfpackSessionId: owner, wolfpackSessionName: "owner", projectPath: root, agentKind: "shell", createdAt: new Date(now).toISOString(), updatedAt: new Date(now).toISOString() },
+    ...(state && { programStatus: { id: "", state, updatedAtMs: stamp } }) }], mark, death);
+  return { root, runtime, gateway, store, sessions, table, owner, death, calls, id: created.record.id, setEnabled: (v: boolean) => { enabled = v; }, advance: async (ms: number, evaluate = true) => { now += ms; if (evaluate) runtime.evaluate(created.record.id); await runtime.idle(); }, now: () => now };
+}
+test("an uncertain create schedules recovery even before the record enters the runtime index", async () => {
+  const root = mkdtempSync(join(tmpdir(), "continuation-uncertain-runtime-"));
+  let fail = true;
+  const store = new ContinuationStore(root, { write: (path, bytes) => { writePrivateFile(path, bytes, true); if (fail) { fail = false; throw new Error("after rename"); } } });
+  const previous = process.env.WOLFPACK_TEST; process.env.WOLFPACK_TEST = "1";
+  const runtime = new ContinuationRuntime({ store, sessions: new Map(), sessionDeath: createSessionDeath(), seed: async () => undefined,
+    typedNotes: () => true, lastViewerInputAt: () => undefined, flush: async () => ({ kind: "nothing_due" }), now: () => 1_800_000_000_000 });
+  if (previous === undefined) delete process.env.WOLFPACK_TEST; else process.env.WOLFPACK_TEST = previous;
+  cleanup.push(() => { runtime.dispose(); rmSync(root, { recursive: true, force: true }); });
+  await runtime.initialize();
+  const record = createContinuation({ id: Bun.randomUUIDv7(), owner: Bun.randomUUIDv7(), goal: "goal", now: new Date(runtime.now()).toISOString() });
+  await expect(store.create(record)).rejects.toThrow("uncertain");
+  expect(runtime.testHooks!.snapshot().timerAt).toBe(runtime.now() + 1000);
+  await runtime.testHooks!.advance(1000);
+  expect((await store.list()).uncertain).toEqual([]);
+});
+
+test("module timer rebuilds grace and fires only actionable deadlines", async () => {
+  const f = await fixture();
+  expect(f.runtime.testHooks!.snapshot().timerAt).toBe(f.now() + 60_000);
+  await f.runtime.testHooks!.advance(60_000);
+  expect(f.calls).toEqual([f.owner]);
+  expect(f.runtime.testHooks!.snapshot().timerFires).toBe(1);
+});
+
+test("unchanged repair tables do not evaluate records after their startup comparison", async () => {
+  const f = await fixture();
+  const stamp = f.now();
+  const table = [{ name: "owner", alive: true, identity: { wolfpackSessionId: f.owner, wolfpackSessionName: "owner", projectPath: "/tmp", agentKind: "shell", createdAt: new Date(stamp).toISOString(), updatedAt: new Date(stamp).toISOString() }, programStatus: { id: "", state: "idle" as const, updatedAtMs: stamp } }];
+  notifySessionTable(table, nextSessionFactMark(), f.death); await f.runtime.idle();
+  const accounted = (await f.store.get(f.id)).wake.accountedAtMs;
+  await f.advance(1000, false);
+  notifySessionTable(table, nextSessionFactMark(), f.death); await f.runtime.idle();
+  expect((await f.store.get(f.id)).wake.accountedAtMs).toBe(accounted);
+});
+
+test("mutation seed, grace and provider write-ahead run without observation subscribers", async () => {
+  const f = await fixture(); expect(f.calls).toEqual([]);
+  await f.advance(60_000); expect(f.calls).toEqual([f.owner]);
+  const pointers = await f.runtime.take(f.owner, f.now()); expect(pointers).toHaveLength(1);
+  expect((await f.store.get(f.id)).wake.keys[pointers[0]!.key]!.phase).toBe("attempting");
+  await f.runtime.commit(f.owner, pointers, { delivery: "delivered", outcome: "pasted_not_submitted", observedMs: 0 });
+  await f.advance(600_000);
+  expect((await f.store.get(f.id)).decisions[0]!.reason).toBe("no_progress_after_wake");
+});
+test("restart rebuilds a future item deadline without inventing owner absence", async () => {
+  const f = await fixture();
+  const deadline = f.now() + 120_000;
+  await f.gateway.execute("add", { id: f.id, callerSession: f.owner, opId: Bun.randomUUIDv7(), items: [{ id: "deadline", deadline: new Date(deadline).toISOString() }] });
+  await f.runtime.idle(); f.runtime.dispose();
+  const previous = process.env.WOLFPACK_TEST; process.env.WOLFPACK_TEST = "1";
+  const store = new ContinuationStore(f.root);
+  const restarted = new ContinuationRuntime({ ...f.runtime.options, store });
+  if (previous === undefined) delete process.env.WOLFPACK_TEST; else process.env.WOLFPACK_TEST = previous;
+  cleanup.push(() => restarted.dispose()); await restarted.initialize();
+  expect(restarted.testHooks!.snapshot().timerAt).toBe(deadline);
+  expect((await store.get(f.id)).decisions).toEqual([]);
+});
+
+test("a cleared repair row cannot overwrite any later status event, including a duplicate", async () => {
+  const f = await fixture(); f.table(nextSessionFactMark()); await f.runtime.idle();
+  const readMark = nextSessionFactMark();
+  notifyProgramStatusChanged(f.owner, { id: "", state: "idle", updatedAtMs: f.now() }, f.death);
+  f.table(readMark, null); await f.runtime.idle();
+  expect((await f.store.get(f.id)).wake.owner.status).toBe("settled");
+});
+
+test("startup comparison ignores new references until a later successful table", async () => {
+  const f = await fixture(), child = Bun.randomUUIDv7();
+  const readMark = nextSessionFactMark();
+  f.sessions.set(child, { sessionId: child, alive: true, projectPath: "/tmp" });
+  await f.gateway.execute("add", { id: f.id, callerSession: f.owner, opId: Bun.randomUUIDv7(), items: [{ id: "child", childSessionId: child }] });
+  await f.runtime.idle(); f.table(readMark); await f.runtime.idle();
+  expect(f.runtime.dead.has(child)).toBe(false);
+  f.table(nextSessionFactMark()); await f.runtime.idle();
+  expect(f.runtime.dead.has(child)).toBe(true);
+});
+
+test("session death stays authoritative after later status or table frames", async () => {
+  const f = await fixture(); f.death.noteSessionAlive(f.owner); f.death.noteSessionExit(f.owner); await f.runtime.idle();
+  notifyProgramStatusChanged(f.owner, { id: "", state: "idle", updatedAtMs: f.now() + 1 }, f.death);
+  f.table(nextSessionFactMark()); await f.runtime.idle();
+  expect(f.runtime.parent(f.owner)).toBeUndefined();
+  expect((await f.store.get(f.id)).decisions[0]!.reason).toBe("owner_gone");
+});
+
+test("long deadlines clamp to one hour and earlier work re-arms the module timer", async () => {
+  const f = await fixture();
+  notifyProgramStatusChanged(f.owner, { id: "", state: "working", updatedAtMs: f.now() + 1 }, f.death); await f.runtime.idle();
+  await f.gateway.execute("add", { id: f.id, callerSession: f.owner, opId: Bun.randomUUIDv7(), items: [{ id: "later", deadline: new Date(f.now() + 5 * 3_600_000).toISOString() }] });
+  await f.runtime.idle();
+  expect(f.runtime.testHooks!.snapshot().timerAt).toBe(f.now() + 3_600_000);
+  const before = f.runtime.testHooks!.snapshot().evaluations;
+  await f.runtime.testHooks!.advance(3_600_000);
+  expect(f.runtime.testHooks!.snapshot().evaluations).toBe(before + 1);
+  const sooner = f.runtime.now() + 120_000;
+  await f.gateway.execute("add", { id: f.id, callerSession: f.owner, opId: Bun.randomUUIDv7(), items: [{ id: "sooner", deadline: new Date(sooner).toISOString() }] });
+  await f.runtime.idle();
+  expect(f.runtime.testHooks!.snapshot().timerAt).toBe(sooner);
+});
+
+test("provider refusal re-arms deadlines when writability changes after evaluation", async () => {
+  const f = await fixture(); await f.advance(60_000); f.setEnabled(false);
+  expect(await f.runtime.take(f.owner, f.now())).toEqual([]);
+  expect(f.runtime.testHooks!.snapshot().timerAt).toBe(f.now() + 1_800_000);
+});
+
+test("pause after preparation refuses the late write guard without erasing its budget", async () => {
+  const f = await fixture(); await f.advance(60_000);
+  const pointers = await f.runtime.take(f.owner, f.now());
+  await f.gateway.execute("set-state", { id: f.id, opId: Bun.randomUUIDv7(), state: "paused" });
+  await f.runtime.idle();
+  expect(await f.runtime.allows(f.owner, pointers)).toBe(false);
+  expect((await f.store.get(f.id)).wake.keys[pointers[0]!.key]!.attempts).toBe(1);
+});
+
+test("clean refusal restores the write budget and older status cannot overwrite working", async () => {
+  const f = await fixture(); await f.advance(60_000);
+  const pointers = await f.runtime.take(f.owner, f.now());
+  await f.runtime.commit(f.owner, pointers, { delivery: "not_delivered", outcome: "not_delivered", observedMs: 0, writeRefused: true });
+  expect((await f.store.get(f.id)).wake.keys).toEqual({});
+  notifyProgramStatusChanged(f.owner, { id: "", state: "working", updatedAtMs: f.now() + 2 }, f.death);
+  notifyProgramStatusChanged(f.owner, { id: "", state: "idle", updatedAtMs: f.now() + 1 }, f.death);
+  await f.runtime.idle();
+  expect((await f.store.get(f.id)).wake.owner.status).toBe("working");
+});

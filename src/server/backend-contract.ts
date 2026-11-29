@@ -1,5 +1,6 @@
 import type { SessionInspectionResult } from "../session-status-contract.js";
 import type { ProgramStatusRecord } from "../program-status-contract.js";
+import type { ContinuationSessionSeed } from "./program-status-signal.js";
 import type { TaskWorkerLaunch } from "./task-worker-readiness.js";
 import type {
   AgentKind,
@@ -82,6 +83,8 @@ export interface SessionBackend {
   list(): Promise<string[]>;
   /** Authoritative complete session table for canonical runtime projection. */
   listSessionFacts(): Promise<SessionListFact[]>;
+  /** One request-triggered status seed; never called by continuation evaluation or timers. */
+  seedContinuationSession?(sessionId: string): Promise<ContinuationSessionSeed>;
   listIdentities(): Promise<Record<string, PublicSessionIdentity>>;
   inspectSession(selector: string): Promise<SessionInspectionResult>;
   /** Observe raw lifecycle facts for an exact UUID, even before any name cache is populated. */

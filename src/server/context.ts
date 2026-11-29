@@ -17,7 +17,8 @@ import { SessionIdentityStore } from "./session-identity.js";
 import { SessionOrganizationService } from "./session-organization.ts";
 import { TaskStore } from "../tasks/store.ts";
 import { join } from "node:path";
-import { WOLFPACK_DIR } from "../config.js";
+import { WOLFPACK_DIR, childEventTypedNotesEnabled } from "../config.js";
+import { ContinuationRuntime } from "../continuation/runtime.js";
 import { ContinuationStore } from "../continuation/store.js";
 import { ContinuationGateway, type ContinuationSession } from "../continuation/gateway.js";
 import { TaskGateway } from "../tasks/gateway.ts";
@@ -62,6 +63,7 @@ export interface ServerContext {
   readonly supervisor?: BrokerSupervisor;
   readonly taskGateway: TaskGateway;
   readonly continuationGateway: ContinuationGateway;
+  readonly continuationRuntime: ContinuationRuntime;
   readonly continuationSessions: Map<string, ContinuationSession>;
   readonly taskRelayGateway: RelayGateway;
   readonly relayPeerTransport: ReturnType<typeof createRelayPeerTransport>;
@@ -90,6 +92,7 @@ interface ServiceCache {
   childEventDelivery?: ReturnType<typeof createChildEventDeliveryOwner>;
   taskGateway?: TaskGateway;
   continuationGateway?: ContinuationGateway;
+  continuationRuntime?: ContinuationRuntime;
   taskRelayGateway?: RelayGateway;
   relayPeerTransport?: ReturnType<typeof createRelayPeerTransport>;
   extensionRouteService?: ExtensionRouteService;
@@ -121,7 +124,7 @@ export function createServerContext(overrides: ServerContextOptions = {}): Serve
     sessionObservation: overrides.sessionObservation,
     childEventDelivery: overrides.childEventDelivery,
     taskGateway: overrides.taskGateway, taskRelayGateway: overrides.taskRelayGateway,
-    continuationGateway: overrides.continuationGateway,
+    continuationGateway: overrides.continuationGateway, continuationRuntime: overrides.continuationRuntime,
     extensionRouteService: overrides.extensionRouteService,
     agentRuntimeStateStore: overrides.agentRuntimeStateStore, sessionIdentityStore: overrides.sessionIdentityStore,
   };
@@ -156,6 +159,16 @@ export function createServerContext(overrides: ServerContextOptions = {}): Serve
       return cache.continuationGateway ??= new ContinuationGateway({
         store: new ContinuationStore(overrides.continuationRoot ?? join(WOLFPACK_DIR, "continuations", "v1")),
         session: id => continuationSessions.get(id),
+        dead: id => context.continuationRuntime.dead.has(id),
+        committed: (id, owner) => context.continuationRuntime.mutated(id, owner),
+        now: () => context.continuationRuntime.now(),
+      });
+    },
+    get continuationRuntime() {
+      return cache.continuationRuntime ??= new ContinuationRuntime({
+        store: context.continuationGateway.options.store, sessions: continuationSessions, sessionDeath,
+        seed: async id => backend.seedContinuationSession?.(id), typedNotes: childEventTypedNotesEnabled,
+        lastViewerInputAt: viewerInput.lastViewerInputAt, flush: id => context.childEventDelivery.flush(id),
       });
     },
     get taskGateway() {
@@ -188,6 +201,7 @@ export function createServerContext(overrides: ServerContextOptions = {}): Serve
     async close() {
       cache.terminals?.dispose();
       cache.sessionCascade?.dispose();
+      cache.continuationRuntime?.dispose();
       cache.childEventDelivery?.dispose();
       await cache.sessionObservation?.dispose();
       cache.push?.dispose();
@@ -234,6 +248,7 @@ export const defaultServerContext: ServerContext = {
   get supervisor() { return getDefaultServerContext().supervisor; },
   get taskGateway() { return getDefaultServerContext().taskGateway; },
   get continuationGateway() { return getDefaultServerContext().continuationGateway; },
+  get continuationRuntime() { return getDefaultServerContext().continuationRuntime; },
   get continuationSessions() { return getDefaultServerContext().continuationSessions; },
   get taskRelayGateway() { return getDefaultServerContext().taskRelayGateway; },
   get relayPeerTransport() { return getDefaultServerContext().relayPeerTransport; },

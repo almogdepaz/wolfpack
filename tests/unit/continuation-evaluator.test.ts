@@ -1,0 +1,55 @@
+import { expect, test } from "bun:test";
+import { createContinuation, mutateContinuation } from "../../src/continuation/domain.js";
+import { evaluateContinuation, CONTINUATION_LIMITS } from "../../src/continuation/evaluator.js";
+const start = 1_800_000_000_000, owner = Bun.randomUUIDv7();
+function fixture() {
+  const record = createContinuation({ id: Bun.randomUUIDv7(), owner, goal: "goal", now: new Date(start).toISOString() });
+  mutateContinuation(record, { verb: "add", opId: Bun.randomUUIDv7(), steps: [{ id: "check", title: "check", gate: "approved", rerun: "safe", approvalRef: "approved" }] }, owner, new Date(start).toISOString());
+  return record;
+}
+const facts = (now: number, stamp = start) => ({ now, owner: { alive: true, status: "settled" as const, updatedAtMs: stamp, rootPresent: true }, dead: new Set<string>(), quietUntil: start, typedNotes: true });
+test("settle grace arms a deadline and delivers no key before it", () => {
+  const r = fixture();
+  const first = evaluateContinuation(r, facts(start));
+  expect(first.ready).toEqual([]); expect(first.nextAt).toBe(start + CONTINUATION_LIMITS.SETTLE_MS);
+  expect(evaluateContinuation(r, facts(start + CONTINUATION_LIMITS.SETTLE_MS)).ready.map(p => p.key)).toEqual(["step:check:1"]);
+});
+test("human gates open independently while approved work remains runnable", () => {
+  const r = fixture();
+  mutateContinuation(r, { verb: "add", opId: Bun.randomUUIDv7(), steps: [{ id: "publish", title: "publish", gate: "human", rerun: "never" }] }, owner, new Date(start).toISOString());
+  evaluateContinuation(r, facts(start));
+  expect(r.decisions[0]!.reason).toBe("human_gate");
+  expect(evaluateContinuation(r, facts(start + 45_000)).ready[0]!.nodeId).toBe("check");
+});
+test("persisted attempting budgets are retained and escalate after settled no-progress time", () => {
+  const r = fixture(); evaluateContinuation(r, facts(start));
+  r.wake.keys["step:check:1"] = { attempts: 1, phase: "attempting", episode: r.wake.owner.episode, settledMsSinceAttempt: 0, lastAttemptAt: new Date(start).toISOString() };
+  expect(evaluateContinuation(r, facts(start + 45_000)).ready).toEqual([]);
+  evaluateContinuation(r, facts(start + 600_000));
+  expect(r.decisions[0]!.reason).toBe("no_progress_after_wake");
+  expect(r.decisions[0]!.scope).toEqual({ kind: "step", id: "check" });
+});
+test("paused settled time does not consume a suppressed key's no-progress budget", () => {
+  const r = fixture(); evaluateContinuation(r, facts(start));
+  r.wake.keys["step:check:1"] = { attempts: 1, phase: "written", sendOutcome: "pasted_not_submitted", episode: r.wake.owner.episode, settledMsSinceAttempt: 0, lastAttemptAt: new Date(start).toISOString() };
+  r.state = "paused"; evaluateContinuation(r, facts(start));
+  r.state = "active"; evaluateContinuation(r, facts(start + 600_000));
+  expect(r.decisions).toEqual([]);
+  expect(r.wake.keys["step:check:1"]!.settledMsSinceAttempt).toBe(0);
+});
+
+test("a node named complete receives node-scoped no-progress decisions", () => {
+  const r = fixture(); r.steps[0]!.id = "complete";
+  evaluateContinuation(r, facts(start));
+  r.wake.keys["step:complete:1"] = { attempts: 1, phase: "written", sendOutcome: "submitted", episode: r.wake.owner.episode, settledMsSinceAttempt: 0, lastAttemptAt: new Date(start).toISOString() };
+  evaluateContinuation(r, facts(start + 600_000));
+  expect(r.decisions[0]!.scope).toEqual({ kind: "step", id: "complete" });
+});
+
+test("no program status and authoritative death produce decisions, not sends", () => {
+  const r = fixture();
+  evaluateContinuation(r, { ...facts(start), owner: { alive: true, status: "unknown", updatedAtMs: 0, rootPresent: false } });
+  expect(r.decisions[0]!.reason).toBe("wake_undelivered");
+  const dead = fixture(); evaluateContinuation(dead, { ...facts(start), owner: { ...facts(start).owner, alive: false } });
+  expect(dead.decisions[0]!.reason).toBe("owner_gone");
+});

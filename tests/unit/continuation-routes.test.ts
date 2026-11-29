@@ -13,8 +13,12 @@ test("production route registry includes continuation routes on an isolated cont
   process.env.WOLFPACK_TEST = "1";
   const { createServerContext } = await import("../../src/server/context.js");
   const { createRoutes } = await import("../../src/server/routes.js");
-  const context = createServerContext({ startSupervisor: false });
-  try { expect(createRoutes(context)["POST /api/continuations/v1/create"]).toBeFunction(); }
+  const root = mkdtempSync(join(tmpdir(), "continuation-context-")); roots.push(root);
+  const context = createServerContext({ startSupervisor: false, continuationRoot: root });
+  try {
+    expect(createRoutes(context)["POST /api/continuations/v1/create"]).toBeFunction();
+    expect(context.continuationRuntime).toBeDefined();
+  }
   finally { await context.close(); }
 });
 

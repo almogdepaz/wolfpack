@@ -15,17 +15,18 @@ export interface ContinuationStep {
 export interface Decision {
   id: string; reason: string; scope: { kind: "step" | "item" | "record"; id?: string };
   openedAt: string; openedRevision: number; reports?: Outcome[];
+  detail?: "not_writable" | "no_program_status";
   resolution?: { action: string; by: "human"; at: string; opId: string; reportIndex?: number; newSessionId?: string; stepId?: string };
   notify: { state: "pending" | "sent" | "no_endpoints" | "failed"; attempts: number; lastAt?: string };
 }
 export interface WakeKey {
   attempts: number; episode: number; phase: "attempting" | "written";
   sendOutcome?: "submitted" | "pasted_not_submitted" | "unverified";
-  settledMsSinceAttempt: number; lastAttemptAt: string;
+  settledMsSinceAttempt: number; lastAttemptAt: string; generation?: number; counting?: boolean;
 }
 export interface WakeLedger {
   owner: { status: "settled" | "working" | "other" | "unknown"; updatedAtMs: number; settledSince?: number; episode: number };
-  keys: Record<string, WakeKey>; undelivered: { settledMs: number };
+  keys: Record<string, WakeKey>; undelivered: { settledMs: number; counting?: boolean }; accountedAtMs?: number;
 }
 export interface Continuation {
   format: "wolfpack.continuation/v1"; id: string; revision: number;
@@ -85,6 +86,8 @@ export function validateContinuation(value: unknown): value is Continuation {
     if (!["settled", "working", "other", "unknown"].includes(String(owner.status)) || !natural(owner.episode) || !nonnegative(owner.updatedAtMs)) return false;
     if (owner.settledSince !== undefined && !nonnegative(owner.settledSince)) return false;
     if (!nonnegative(object(wake.undelivered).settledMs) || Object.keys(keys).length > 64) return false;
+    if (wake.accountedAtMs !== undefined && !nonnegative(wake.accountedAtMs)) return false;
+    if (object(wake.undelivered).counting !== undefined && typeof object(wake.undelivered).counting !== "boolean") return false;
     for (const [key, value] of Object.entries(keys)) {
       const k = object(value); const parts = key.split(":");
       if (key !== "dead:complete") {
@@ -96,6 +99,8 @@ export function validateContinuation(value: unknown): value is Continuation {
       }
       if (!natural(k.attempts) || Number(k.attempts) > 2 || !natural(k.episode) || !["attempting", "written"].includes(String(k.phase)) || !nonnegative(k.settledMsSinceAttempt)) return false;
       if (k.sendOutcome !== undefined && !["submitted", "pasted_not_submitted", "unverified"].includes(String(k.sendOutcome))) return false;
+      if (k.generation !== undefined && (!natural(k.generation) || Number(k.generation) < 1)) return false;
+      if (k.counting !== undefined && typeof k.counting !== "boolean") return false;
       date(k.lastAttemptAt);
     }
     const outcome = (v: unknown) => {
