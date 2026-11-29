@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { createContinuation, mutateContinuation, runnableSteps, continuationSummary, ContinuationError, type Continuation, type MutationResult } from "./domain.js";
 import { digestContinuationArtifact } from "./digest.js";
 import { ContinuationStore } from "./store.js";
@@ -21,6 +22,13 @@ export interface ContinuationGatewayOptions {
 }
 export interface ContinuationView {
   record: Continuation; summary: string; runnable: string[]; due: ReturnType<typeof continuationDue>; result?: MutationResult;
+}
+function creationRecordId(owner: string, opId: string): string {
+  const bytes = createHash("sha256").update(JSON.stringify([owner, opId])).digest().subarray(0, 16);
+  bytes[6] = (bytes[6]! & 0x0f) | 0x80;
+  bytes[8] = (bytes[8]! & 0x3f) | 0x80;
+  const hex = bytes.toString("hex");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 export class ContinuationGateway {
   private creationTail = Promise.resolve();
@@ -76,9 +84,21 @@ export class ContinuationGateway {
         const listed = await this.options.store.list();
         const existing = listed.records.find(r => r.owner.sessionId === owner && r.ops.some(op => op.opId === body.opId && op.verb === "create"));
         if (existing) return this.view(existing, existing.ops.find(op => op.opId === body.opId)!.result);
+        const id = creationRecordId(owner, body.opId);
+        if (listed.uncertain.includes(id)) {
+          try {
+            const recovered = await this.options.store.get(id);
+            const receipt = recovered.ops.find(op => op.opId === body.opId && op.verb === "create");
+            if (recovered.owner.sessionId !== owner || !receipt) throw new ContinuationError(409, "CONTINUATION_EXISTS", "creation identity already exists");
+            this.options.committed?.(id, owner);
+            return this.view(recovered, receipt.result);
+          } catch (error) {
+            if (!(error instanceof ContinuationError) || error.code !== "CONTINUATION_NOT_FOUND") throw error;
+          }
+        }
         if (!this.options.session(owner)?.alive) throw new ContinuationError(409, "CONTINUATION_OWNER_NOT_LIVE", "owner must name a known live session");
         this.validateChildren(body);
-        const record = createContinuation({ id: Bun.randomUUIDv7(), owner, goal: body.goal as string, now });
+        const record = createContinuation({ id, owner, goal: body.goal as string, now });
         if (body.items !== undefined || body.steps !== undefined) mutateContinuation(record, { verb: "add", opId: body.opId, items: body.items ?? [], steps: body.steps ?? [] }, caller, now);
         const result = { revision: record.revision };
         record.ops = [{ opId: body.opId, verb, result }];

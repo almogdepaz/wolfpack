@@ -3,6 +3,11 @@ import { join } from "node:path";
 import { PRIVATE_FILE_EXACT_TEMP_SUFFIX_PATTERN, writePrivateFile } from "../persistence.js";
 import { ContinuationError, validateContinuation, type Continuation } from "./domain.js";
 
+function syncPath(path: string): void {
+  const fd = openSync(path, "r");
+  try { fsyncSync(fd); } finally { closeSync(fd); }
+}
+
 interface StoreOptions { write?: (path: string, bytes: string) => void; now?: () => number }
 
 /** One server-owned private ledger per continuation; uncertainty fences every result. */
@@ -76,10 +81,16 @@ export class ContinuationStore {
   private recover(id: string): void {
     if (!this.uncertain.has(id)) return;
     try {
-      for (const path of [this.path(id), this.directory]) {
-        const fd = openSync(path, "r");
-        try { fsyncSync(fd); } finally { closeSync(fd); }
+      try { syncPath(this.path(id)); }
+      catch (error) {
+        if (error instanceof Error && "code" in error && error.code === "ENOENT" && !this.records.has(id)) {
+          // An uncertain first create may have failed before its rename. Make
+          // the absence durable before allowing another write to this identity.
+          syncPath(this.directory); this.uncertain.delete(id); return;
+        }
+        throw error;
       }
+      syncPath(this.directory);
       this.records.set(id, this.read(this.path(id)));
       this.uncertain.delete(id);
     } catch (cause) {
