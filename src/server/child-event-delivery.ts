@@ -263,19 +263,15 @@ export function createChildEventDelivery(deps: ChildEventDeliveryDeps): ChildEve
     const text = [childText, continuationText].filter(Boolean).join(" ");
     lastNoteAt.set(parent.sessionId, deps.now());
     let result: SessionSendObservationResult | undefined;
-    let continuationResult: SessionSendObservationResult | undefined;
     try {
       const guard = writeGuard(parent.sessionId);
       const guarded: SessionSendWriteGuard = pointers.length && deps.continuation?.allows
         ? async root => await deps.continuation!.allows!(parent.sessionId, pointers) && guard(root)
         : guard;
       result = await deps.send(parent.sessionId, parent.name, text, guarded);
-      continuationResult = result;
     } catch (error) {
-      // The backend represents partial writes as delivered observations. A
-      // pre-write exception must release all continuation reservations without
-      // changing the existing child-event exception policy.
-      continuationResult = { delivery: "not_delivered", outcome: "not_delivered", observedMs: 0 };
+      // A thrown guard can follow a paste. Only an explicit backend no-write
+      // observation permits restoration; unknown exceptions retain the attempt.
       log.warn("typed child-event note failed; not retyped", { parent: parent.name, error: errMsg(error) });
     }
     try {
@@ -311,7 +307,7 @@ export function createChildEventDelivery(deps: ChildEventDeliveryDeps): ChildEve
       if (entry.items.length === 0 && pending.get(parent.sessionId) === entry) pending.delete(parent.sessionId);
     } finally {
       // Child-event reconciliation must survive a fenced continuation ledger.
-      if (pointers.length) await deps.continuation?.commit(parent.sessionId, pointers, continuationResult);
+      if (pointers.length) await deps.continuation?.commit(parent.sessionId, pointers, result);
     }
   };
 

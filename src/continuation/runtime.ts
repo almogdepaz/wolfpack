@@ -278,11 +278,16 @@ export class ContinuationRuntime implements ContinuationProvider {
     return pointers;
   }
   async allows(parent: string, pointers: readonly ContinuationPointer[]): Promise<boolean> {
-    for (const pointer of pointers) {
-      const record = await this.options.store.get(pointer.recordId);
-      if (record.owner.sessionId !== parent || !wakeStillCurrent(record, pointer, this.facts(record))) return false;
+    try {
+      for (const pointer of pointers) {
+        const record = await this.options.store.get(pointer.recordId);
+        if (record.owner.sessionId !== parent || !wakeStillCurrent(record, pointer, this.facts(record))) return false;
+      }
+      return !this.disposed;
+    } catch (error) {
+      log.warn("continuation write guard refused after read failure", { parent, error: errMsg(error) });
+      return false;
     }
-    return !this.disposed;
   }
   async commit(parent: string, pointers: readonly ContinuationPointer[], result: SessionSendObservationResult | undefined): Promise<void> {
     const errors: { id: string; key: string; error: string }[] = [];

@@ -2,11 +2,12 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { BrokerBackend } from "../../src/server/broker-backend.js";
 import { createChildEventDelivery } from "../../src/server/child-event-delivery.js";
 import { ContinuationRuntime } from "../../src/continuation/runtime.js";
 import { ContinuationGateway, type ContinuationSession } from "../../src/continuation/gateway.js";
 import { ContinuationStore } from "../../src/continuation/store.js";
-import { createContinuation } from "../../src/continuation/domain.js";
+import { createContinuation, ContinuationError } from "../../src/continuation/domain.js";
 import { writePrivateFile } from "../../src/persistence.js";
 import { createSessionDeath } from "../../src/server/session-death.js";
 import { notifyProgramStatusChanged, notifySessionTable, nextSessionFactMark } from "../../src/server/program-status-signal.js";
@@ -87,7 +88,7 @@ test("a failed first commit does not prevent the later record receiving its deli
   expect((await f.store.get(second.record.id)).wake.keys[later.key]!.sendOutcome).toBe("submitted");
 });
 
-test("a reservation arms no-progress and a pre-byte send exception restores every prepared key", async () => {
+test("a reservation arms no-progress and a generic send exception retains every uncertain attempt", async () => {
   const f = await fixture();
   await f.gateway.execute("create", { callerSession: f.owner, opId: Bun.randomUUIDv7(), goal: "second", steps: [{ id: "check", title: "check", gate: "approved", rerun: "safe", approvalRef: "test" }] });
   await f.runtime.idle(); await f.advance(61_000);
@@ -99,7 +100,47 @@ test("a reservation arms no-progress and a pre-byte send exception restores ever
   try { await service.flush(f.owner); await f.runtime.idle(); }
   finally { service.dispose(); }
   expect(reservedDeadline).toBe(f.now() + 600_000);
-  for (const record of (await f.store.list()).records) expect(record.wake.keys).toEqual({});
+  for (const record of (await f.store.list()).records) expect(Object.values(record.wake.keys)[0]).toMatchObject({ attempts: 1, phase: "written", sendOutcome: "unverified" });
+});
+
+for (const guardAt of [1, 2]) for (const throws of [false, true]) test(`real backend guard ${throws ? "error" : "refusal"} at write ${guardAt} preserves write evidence`, async () => {
+  const f = await fixture(); await f.advance(61_000);
+  const bytes: string[] = [];
+  const backend = Object.create(BrokerBackend.prototype) as BrokerBackend;
+  Object.assign(backend, {
+    client: { writeInput: (_id: string, data: Uint8Array) => { bytes.push(new TextDecoder().decode(data)); } },
+    onSessionLifecycleById: () => () => {}, registerOutputSubscriber: () => ({ ready: Promise.resolve({ ok: true }), unsubscribe: () => {} }),
+    claudeWriteTails: new Map(), idToInfo: new Map([[f.owner, { name: "owner", alive: true }]]), separateEnter: () => true,
+    onProgramStatusById: () => () => {}, rootProgramStatusWithin: async () => ({ alive: true, record: { id: "", state: "idle", updatedAtMs: 1 } }),
+  });
+  const get = f.store.get.bind(f.store); let checks = 0;
+  f.store.get = async id => {
+    if (++checks === guardAt) {
+      if (throws) throw new ContinuationError(503, "CONTINUATION_UNCERTAIN", "guard read fault");
+      const record = await get(id); record.owner.sessionId = Bun.randomUUIDv7(); return record;
+    }
+    return get(id);
+  };
+  const service = createChildEventDelivery({ hostEnvelope: async () => ({ kind: "unsupported" }),
+    send: (id, name, text, guard) => backend.sendAndObserveSubmission(id, { sessionName: name, text, noEnter: false, observeMs: 2000, ensureSubmitted: true, writeGuard: guard }),
+    typedNotesEnabled: () => true, lastViewerInputAt: () => undefined, now: f.now, continuation: f.runtime,
+    resolveParent: () => f.runtime.parent(f.owner) });
+  try { await service.flush(f.owner); await f.runtime.idle(); }
+  finally { service.dispose(); f.store.get = get; }
+  expect(bytes).toHaveLength(guardAt - 1);
+  const keys = (await get(f.id)).wake.keys;
+  if (guardAt === 1) expect(keys).toEqual({});
+  else {
+    expect(Object.values(keys)[0]).toMatchObject({ attempts: 1, phase: "written" });
+    expect(["pasted_not_submitted", "unverified"]).toContain(Object.values(keys)[0]!.sendOutcome ?? "missing");
+    for (let episode = 0; episode < 2; episode++) {
+      notifyProgramStatusChanged(f.owner, { id: "", state: "working", updatedAtMs: f.now() + 1 }, f.death);
+      await f.advance(1000);
+      notifyProgramStatusChanged(f.owner, { id: "", state: "idle", updatedAtMs: f.now() }, f.death);
+      await f.runtime.idle(); await f.advance(61_000);
+      expect(await f.runtime.take(f.owner, f.now())).toEqual([]);
+    }
+  }
 });
 
 test("startup permits the final write for an interrupted attempt but never for recorded uncertain outcomes", async () => {
