@@ -270,13 +270,20 @@ function supersedeOwnerDelivery(record: Continuation, action: OwnerDeliverySuper
   }
   retainResolvedDecisions(record);
 }
+/** Ordinary decisions cannot consume the two owner-recovery slots. */
+export function canOpenDecision(record: Continuation, reason: string, scope: Decision["scope"]): boolean {
+  const open = record.decisions.filter(d => !d.resolution);
+  if (open.some(d => d.reason === reason && d.scope.kind === scope.kind && d.scope.id === scope.id)) return true;
+  const retained = open.filter(d => reason !== "owner_gone" || d.reason !== "wake_undelivered");
+  return retained.length < (reason === "owner_gone" || reason === "wake_undelivered" ? 16 : 14);
+}
 export function openDecision(record: Continuation, reason: string, scope: Decision["scope"], now: string, decisionId: string): Decision {
   if (!DECISION_ACTIONS[reason]) invalid("unknown decision reason");
   if (scope.kind !== "record" && !(scope.kind === "step" ? record.steps : record.items).some(n => n.id === scope.id)) invalid("unknown decision scope");
+  if (!canOpenDecision(record, reason, scope)) conflict("open decision limit reached");
   if (reason === "owner_gone") supersedeOwnerDelivery(record, "superseded_by_owner_gone", now);
   const existing = record.decisions.find(d => !d.resolution && d.reason === reason && d.scope.kind === scope.kind && d.scope.id === scope.id);
   if (existing) return existing;
-  if (record.decisions.filter(d => !d.resolution).length >= 16) conflict("open decision limit reached");
   const decision: Decision = { id: id(decisionId), reason, scope: structuredClone(scope), openedAt: now,
     openedRevision: ++record.revision, notify: { state: "pending", attempts: 0 } };
   record.decisions.push(decision);
@@ -421,7 +428,7 @@ export function mutateContinuation(record: Continuation, command: Record<string,
         if (target.outcome.status !== reportedStatus || (digest && target.outcome.digest && target.outcome.digest !== digest)) {
           let decision = record.decisions.find(d => !d.resolution && d.reason === "conflicting_outcome" && d.scope.id === target.id);
           if (!decision) {
-            if (record.decisions.filter(d => !d.resolution).length >= 16) conflict("open decision limit reached");
+            if (!canOpenDecision(record, "conflicting_outcome", { kind: "item", id: target.id })) conflict("open decision limit reached");
             decision = { id: opId, reason: "conflicting_outcome", scope: { kind: "item", id: target.id }, openedAt: now,
               openedRevision: record.revision + 1, reports: [target.outcome], notify: { state: "pending", attempts: 0 } };
             record.decisions.push(decision);

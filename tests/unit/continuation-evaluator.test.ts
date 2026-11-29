@@ -27,7 +27,9 @@ for (const count of [17, 32]) test(`${count} human gates advance through bounded
 test("full decision capacity does not block independent automatic work and reserves delivery slots", () => {
   const r = fixture();
   mutateContinuation(r, { verb: "add", opId: Bun.randomUUIDv7(), steps: Array.from({ length: 17 }, (_, n) => ({ id: `gate-${n}`, title: "gate", gate: "human", rerun: "never" })) }, owner, new Date(start).toISOString());
-  for (const step of r.steps.slice(1, 17)) openDecision(r, "human_gate", { kind: "step", id: step.id }, new Date(start).toISOString(), Bun.randomUUIDv7());
+  // Model a legacy persisted record: public mutation admission now stops at 14.
+  for (const step of r.steps.slice(1, 15)) openDecision(r, "human_gate", { kind: "step", id: step.id }, new Date(start).toISOString(), Bun.randomUUIDv7());
+  for (const step of r.steps.slice(15, 17)) r.decisions.push({ ...structuredClone(r.decisions[0]!), id: Bun.randomUUIDv7(), scope: { kind: "step", id: step.id } });
   evaluateContinuation(r, facts(start));
   expect(evaluateContinuation(r, facts(start + 45_000)).ready.map(p => p.nodeId)).toEqual(["check"]);
   expect(r.wake.decisionCapacityLimited).toBe(true);

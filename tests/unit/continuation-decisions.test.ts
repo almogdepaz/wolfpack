@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { evaluateContinuation } from "../../src/continuation/evaluator.js";
 import { createContinuation, mutateContinuation, openDecision, runnableSteps, validateContinuation } from "../../src/continuation/domain.js";
 let n = 100;
 const now = "2026-11-29T00:00:00Z";
@@ -13,6 +14,32 @@ function fixture() {
   ] }, owner, now);
   return r;
 }
+
+for (const kind of ["escalate", "report"]) test(`${kind} mutations reserve owner recovery capacity`, () => {
+  const r = createContinuation({ id: op(), owner, goal: "capacity", now });
+  mutateContinuation(r, { verb: "add", opId: op(),
+    steps: Array.from({ length: 16 }, (_, i) => ({ id: `s${i}`, title: "step", gate: "human", rerun: "never" })),
+    items: Array.from({ length: 16 }, (_, i) => ({ id: `i${i}` })) }, owner, now);
+  if (kind === "report") for (const item of r.items) mutateContinuation(r, { verb: "report", opId: op(), itemId: item.id, status: "completed" }, owner, now);
+  const command = (i: number) => kind === "escalate"
+    ? { verb: "escalate", opId: op(), reason: "ambiguous_side_effect", scope: { kind: "step", id: `s${i}` } }
+    : { verb: "report", opId: op(), itemId: `i${i}`, status: "failed" };
+  for (let i = 0; i < 14; i++) {
+    if (kind === "report") expect(() => mutateContinuation(r, command(i), owner, now)).toThrow("reported outcome conflicts");
+    else mutateContinuation(r, command(i), owner, now);
+  }
+  expect(() => mutateContinuation(r, command(14), owner, now)).toThrow("open decision limit reached");
+  expect(r.decisions.filter(d => !d.resolution)).toHaveLength(14);
+  if (kind === "report") {
+    expect(() => mutateContinuation(r, { ...command(0), digest: "a".repeat(64) }, owner, now)).toThrow("reported outcome conflicts");
+    expect(r.decisions[0]!.reports).toHaveLength(3);
+  }
+  evaluateContinuation(r, { now: Date.parse(now), owner: { alive: false, rootPresent: false, status: "unknown", updatedAtMs: 0 }, dead: new Set([owner]), quietUntil: 0, typedNotes: true });
+  const gone = r.decisions.find(d => d.reason === "owner_gone"); expect(gone).toBeDefined();
+  mutateContinuation(r, { verb: "decide", opId: op(), decisionId: gone!.id, action: "replace_owner", newSessionId: "replacement" }, null, now,
+    { deadSessions: new Set([owner]), liveSessions: new Set(["replacement"]) });
+  expect(r.owner.sessionId).toBe("replacement");
+});
 
 test("human gate approval unblocks only its step; same decision is idempotent", () => {
   const r = fixture();
