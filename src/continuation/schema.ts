@@ -54,5 +54,5 @@ export const continuationHttp = Object.fromEntries([
   ["GET /api/continuations/v1/get", { operationId: "continuation_get", stable: true, auth: "jwt-when-configured" as const,
     request: object({ id: uuid }, ["id"]), response: ref("ContinuationResponse"), errors }] as const,
   ["GET /api/continuations/v1/list", { operationId: "continuation_list", stable: true, auth: "jwt-when-configured" as const,
-    request: object({ owner: uuid }), response: object({ ok: { const: true }, records: { type: "array", items: ref("ContinuationView") }, uncertain: { type: "array", items: uuid }, quarantined: { type: "array", items: string() } }, ["ok", "records", "uncertain", "quarantined"]), errors }] as const,
+    request: object({ owner: uuid }), response: object({ ok: { const: true }, records: { type: "array", items: ref("ContinuationView") }, uncertain: { type: "array", items: uuid }, quarantined: { type: "array", items: string() }, capacityLimited: { type: "array", items: uuid } }, ["ok", "records", "uncertain", "quarantined", "capacityLimited"]), errors }] as const,
 ]);

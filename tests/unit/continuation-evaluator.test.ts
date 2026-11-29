@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { createContinuation, mutateContinuation } from "../../src/continuation/domain.js";
+import { createContinuation, mutateContinuation, openDecision } from "../../src/continuation/domain.js";
 import { evaluateContinuation, CONTINUATION_LIMITS } from "../../src/continuation/evaluator.js";
 const start = 1_800_000_000_000, owner = Bun.randomUUIDv7();
 function fixture() {
@@ -8,6 +8,36 @@ function fixture() {
   return record;
 }
 const facts = (now: number, stamp = start) => ({ now, owner: { alive: true, status: "settled" as const, updatedAtMs: stamp, rootPresent: true }, dead: new Set<string>(), quietUntil: start, typedNotes: true });
+for (const count of [17, 32]) test(`${count} human gates advance through bounded decision batches`, () => {
+  const r = createContinuation({ id: Bun.randomUUIDv7(), owner, goal: "gates", now: new Date(start).toISOString() });
+  mutateContinuation(r, { verb: "add", opId: Bun.randomUUIDv7(), steps: Array.from({ length: count }, (_, n) => ({ id: `gate-${n}`, title: "gate", gate: "human", rerun: "never" })) }, owner, new Date(start).toISOString());
+  const seen: string[] = [];
+  while (seen.length < count) {
+    evaluateContinuation(r, facts(start));
+    const open = r.decisions.filter(d => !d.resolution);
+    expect(open.length).toBeGreaterThan(0); expect(open.length).toBeLessThanOrEqual(14);
+    for (const decision of open) {
+      seen.push(decision.scope.id!);
+      mutateContinuation(r, { verb: "decide", opId: Bun.randomUUIDv7(), decisionId: decision.id, action: "approve" }, null, new Date(start).toISOString());
+    }
+  }
+  expect(seen).toEqual(Array.from({ length: count }, (_, n) => `gate-${n}`));
+});
+
+test("full decision capacity does not block independent automatic work and reserves delivery slots", () => {
+  const r = fixture();
+  mutateContinuation(r, { verb: "add", opId: Bun.randomUUIDv7(), steps: Array.from({ length: 17 }, (_, n) => ({ id: `gate-${n}`, title: "gate", gate: "human", rerun: "never" })) }, owner, new Date(start).toISOString());
+  for (const step of r.steps.slice(1, 17)) openDecision(r, "human_gate", { kind: "step", id: step.id }, new Date(start).toISOString(), Bun.randomUUIDv7());
+  evaluateContinuation(r, facts(start));
+  expect(evaluateContinuation(r, facts(start + 45_000)).ready.map(p => p.nodeId)).toEqual(["check"]);
+  expect(r.wake.decisionCapacityLimited).toBe(true);
+  const reserved = structuredClone(r); reserved.decisions.splice(14);
+  evaluateContinuation(reserved, { ...facts(start), owner: { ...facts(start).owner, rootPresent: false } });
+  expect(reserved.decisions.some(d => d.reason === "wake_undelivered")).toBe(true);
+  evaluateContinuation(r, { ...facts(start), owner: { ...facts(start).owner, alive: false } });
+  expect(r.wake.decisionCapacityLimited).toBe(true);
+});
+
 test("settle grace arms a deadline and delivers no key before it", () => {
   const r = fixture();
   const first = evaluateContinuation(r, facts(start));

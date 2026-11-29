@@ -1079,13 +1079,21 @@
             "items": {
               "type": "string"
             }
+          },
+          "capacityLimited": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
           }
         },
         "required": [
           "ok",
           "records",
           "uncertain",
-          "quarantined"
+          "quarantined",
+          "capacityLimited"
         ],
         "additionalProperties": false
       },

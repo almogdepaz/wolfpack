@@ -1,6 +1,10 @@
+import { createLogger } from "../log.js";
 import { dependencySatisfied, isBlocked, openDecision, runnableSteps, type Continuation, type Decision, type WakeLedger } from "./domain.js";
 import type { ContinuationPointer } from "../server/child-event-delivery.js";
 
+const log = createLogger("continuation");
+const OPEN_DECISION_LIMIT = 16, RESERVED_OWNER_DECISIONS = 2;
+const reservedDecision = (reason: string) => reason === "owner_gone" || reason === "wake_undelivered";
 export const CONTINUATION_LIMITS = {
   SETTLE_MS: 45_000, QUIET_MS: 60_000, BOUND_REPORT_MS: 120_000, NO_PROGRESS_MS: 600_000,
   UNDELIVERED_MS: 1_800_000, MAX_TIMER_MS: 3_600_000, MAX_WAKES: 2,
@@ -91,9 +95,21 @@ export function evaluateContinuation(record: Continuation, facts: EvaluationFact
   }
   const undeliveredWasCounting = wake.undelivered.counting;
   wake.undelivered.counting = false;
+  delete wake.decisionCapacityLimited;
   if (record.state !== "active") return { ready: [] };
   const open = (reason: string, nodeId: string | undefined, detail?: Decision["detail"]) => {
-    const decision = openDecision(record, reason, scope(record, nodeId), new Date(now).toISOString(), Bun.randomUUIDv7());
+    const target = scope(record, nodeId);
+    const decisions = record.decisions.filter(d => !d.resolution);
+    const existing = decisions.some(d => d.reason === reason && d.scope.kind === target.kind && d.scope.id === target.id);
+    // Owner death supersedes delivery decisions atomically, freeing those slots.
+    const retained = decisions.filter(d => reason !== "owner_gone" || d.reason !== "wake_undelivered");
+    if (!existing && (retained.length >= OPEN_DECISION_LIMIT || (!reservedDecision(reason)
+      && retained.filter(d => !reservedDecision(d.reason)).length >= OPEN_DECISION_LIMIT - RESERVED_OWNER_DECISIONS))) {
+      if (!wake.decisionCapacityLimited) log.warn("continuation decision capacity reached", { id: record.id, reason, openDecisions: decisions.length });
+      wake.decisionCapacityLimited = true;
+      return;
+    }
+    const decision = openDecision(record, reason, target, new Date(now).toISOString(), Bun.randomUUIDv7());
     if (detail) decision.detail = detail;
   };
   if (!facts.owner.alive) { open("owner_gone", undefined); return { ready: [] }; }

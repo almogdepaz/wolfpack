@@ -33,6 +33,26 @@ async function fixture() {
     ...(state && { programStatus: { id: "", state, updatedAtMs: stamp } }) }], mark, death);
   return { root, runtime, gateway, store, sessions, table, owner, death, calls, id: created.record.id, setEnabled: (v: boolean) => { enabled = v; }, advance: async (ms: number, evaluate = true) => { now += ms; if (evaluate) runtime.evaluate(created.record.id); await runtime.idle(); }, now: () => now };
 }
+for (const count of [17, 32]) test(`${count} durable gates drain through resolution mutations and expose capacity health`, async () => {
+  const f = await fixture();
+  const created = await f.gateway.execute("create", { callerSession: f.owner, opId: Bun.randomUUIDv7(), goal: "gates",
+    steps: Array.from({ length: count }, (_, n) => ({ id: `gate-${n}`, title: "gate", gate: "human", rerun: "never" })) });
+  await f.runtime.idle();
+  expect((await f.gateway.list(f.owner)).capacityLimited).toContain(created.record.id);
+  let resolved = 0;
+  while (resolved < count) {
+    const record = await f.store.get(created.record.id), open = record.decisions.filter(d => !d.resolution);
+    expect(open.length).toBeGreaterThan(0); expect(open.length).toBeLessThanOrEqual(14);
+    for (const decision of open) {
+      await f.gateway.execute("decide", { id: record.id, opId: Bun.randomUUIDv7(), decisionId: decision.id, action: "approve" });
+      await f.runtime.idle(); resolved++;
+    }
+  }
+  expect((await f.gateway.list(f.owner)).capacityLimited).not.toContain(created.record.id);
+  const restarted = await new ContinuationStore(f.root).get(created.record.id);
+  expect(restarted.steps.filter(step => step.approval?.by === "human")).toHaveLength(count);
+});
+
 test("multi-record preparation isolates a later failure and rebuilds reservation deadlines", async () => {
   const f = await fixture();
   const second = await f.gateway.execute("create", { callerSession: f.owner, opId: Bun.randomUUIDv7(), goal: "second", steps: [{ id: "check", title: "check", gate: "approved", rerun: "safe", approvalRef: "test" }] });

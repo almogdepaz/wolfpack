@@ -41,7 +41,9 @@ export class ContinuationGateway {
   async get(id: string): Promise<ContinuationView> { return this.view(await this.options.store.get(id)); }
   async list(owner?: string) {
     const result = await this.options.store.list();
-    return { ...result, records: result.records.filter(r => owner === undefined || r.owner.sessionId === owner).map(record => this.view(record)) };
+    const records = result.records.filter(r => owner === undefined || r.owner.sessionId === owner);
+    return { ...result, records: records.map(record => this.view(record)),
+      capacityLimited: records.filter(record => record.wake.decisionCapacityLimited).map(record => record.id) };
   }
   async projectOwners(owners: readonly string[]) {
     const listed = await this.options.store.list();

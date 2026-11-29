@@ -28,6 +28,7 @@ export interface WakeKey {
 }
 export interface WakeLedger {
   owner: { status: "settled" | "working" | "other" | "unknown"; updatedAtMs: number; settledSince?: number; episode: number };
+  decisionCapacityLimited?: boolean;
   keys: Record<string, WakeKey>; undelivered: { settledMs: number; counting?: boolean }; accountedAtMs?: number;
 }
 export interface Continuation {
@@ -85,6 +86,7 @@ export function validateContinuation(value: unknown): value is Continuation {
     const terminal = r.state === "complete" || r.state === "abandoned";
     if (terminal) date(r.terminalAt); else if (r.terminalAt !== undefined) return false;
     const wake = object(r.wake); const owner = object(wake.owner); const keys = object(wake.keys);
+    if (wake.decisionCapacityLimited !== undefined && typeof wake.decisionCapacityLimited !== "boolean") return false;
     if (!["settled", "working", "other", "unknown"].includes(String(owner.status)) || !natural(owner.episode) || !nonnegative(owner.updatedAtMs)) return false;
     if (owner.settledSince !== undefined && !nonnegative(owner.settledSince)) return false;
     if (!nonnegative(object(wake.undelivered).settledMs) || Object.keys(keys).length > 64) return false;
