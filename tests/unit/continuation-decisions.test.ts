@@ -41,6 +41,37 @@ for (const kind of ["escalate", "report"]) test(`${kind} mutations reserve owner
   expect(r.owner.sessionId).toBe("replacement");
 });
 
+for (const startedCount of [1, 2]) test(`replacement admits the final open set with ${startedCount} started never-rerun steps`, () => {
+  const r = createContinuation({ id: op(), owner, goal: "replacement capacity", now });
+  mutateContinuation(r, { verb: "add", opId: op(), steps: Array.from({ length: startedCount }, (_, i) => ({ id: `started-${i}`, title: "started", gate: "human", rerun: "never" })) }, owner, now);
+  const facts = { now: Date.parse(now), owner: { alive: true, rootPresent: true, status: "settled" as const, updatedAtMs: 1 }, dead: new Set<string>(), quietUntil: 0, typedNotes: true };
+  evaluateContinuation(r, facts);
+  for (const gate of r.decisions.filter(d => d.reason === "human_gate")) {
+    mutateContinuation(r, { verb: "decide", opId: op(), decisionId: gate.id, action: "approve" }, null, now);
+    mutateContinuation(r, { verb: "start", opId: op(), stepId: gate.scope.id }, owner, now);
+  }
+  mutateContinuation(r, { verb: "add", opId: op(), steps: Array.from({ length: 13 }, (_, i) => ({ id: `ordinary-${i}`, title: "ordinary", gate: "human", rerun: "never" })) }, owner, now);
+  for (let i = 0; i < 13; i++) mutateContinuation(r, { verb: "escalate", opId: op(), reason: "ambiguous_side_effect", scope: { kind: "step", id: `ordinary-${i}` } }, owner, now);
+  evaluateContinuation(r, { ...facts, owner: { ...facts.owner, alive: false }, dead: new Set([owner]) });
+  const gone = r.decisions.find(d => d.reason === "owner_gone")!;
+  expect(r.decisions.filter(d => !d.resolution)).toHaveLength(14);
+  const command = { verb: "decide", opId: op(), decisionId: gone.id, action: "replace_owner", newSessionId: "replacement" };
+  const before = structuredClone(r);
+  const replace = () => mutateContinuation(r, command, null, now, { deadSessions: new Set([owner]), liveSessions: new Set(["replacement"]) });
+  if (startedCount === 2) {
+    expect(replace).toThrow(expect.objectContaining({ status: 409, code: "CONTINUATION_CONFLICT", message: "open decision limit reached" }));
+    expect(r).toEqual(before);
+  } else {
+    replace();
+    expect(r.owner.sessionId).toBe("replacement");
+    expect(r.steps.find(step => step.id === "started-0")!.status).toBe("unknown");
+    const open = r.decisions.filter(d => !d.resolution);
+    expect(open).toHaveLength(14);
+    expect(open.every(d => d.reason === "ambiguous_side_effect")).toBe(true);
+    expect(r.decisions.find(d => d.id === gone.id)!.resolution).toEqual({ action: "replace_owner", by: "human", at: now, opId: command.opId, newSessionId: "replacement" });
+  }
+});
+
 test("human gate approval unblocks only its step; same decision is idempotent", () => {
   const r = fixture();
   const decision = openDecision(r, "human_gate", { kind: "step", id: "publish" }, now, op());

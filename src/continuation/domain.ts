@@ -309,6 +309,13 @@ function decide(record: Continuation, command: Record<string, unknown>, opId: st
   if (!DECISION_ACTIONS[decision.reason]?.includes(action)) invalid("resolution not allowed for this reason");
   const step = record.steps.find(s => s.id === (decision.scope.id ?? command.stepId));
   const item = record.items.find(i => i.id === decision.scope.id);
+  const resolve = () => {
+    decision.resolution = { action, by: "human", at: now, opId,
+      ...(action === "accept" && { reportIndex: Number(command.reportIndex) }),
+      ...(action === "replace_owner" && { newSessionId: id(command.newSessionId) }),
+      ...(command.stepId !== undefined && { stepId: id(command.stepId) }),
+    };
+  };
   switch (action) {
     case "approve":
       if (!step || step.gate !== "human") invalid("approval requires a human-gated step");
@@ -331,6 +338,9 @@ function decide(record: Continuation, command: Record<string, unknown>, opId: st
     case "replace_owner": {
       const newSessionId = id(command.newSessionId);
       if (!evidence.deadSessions?.has(record.owner.sessionId) || !evidence.liveSessions?.has(newSessionId)) conflict("replacement requires a dead owner and live replacement");
+      // Admission must see the final open set. The caller's cloned mutation
+      // rolls this resolution back too if replacement exceeds capacity.
+      resolve();
       record.ownerHistory.push({ sessionId: record.owner.sessionId, replacedAt: now, decisionId: decision.id });
       record.owner.sessionId = newSessionId;
       record.wake.owner = { status: "unknown", updatedAtMs: 0, episode: record.wake.owner.episode + 1 };
@@ -355,11 +365,7 @@ function decide(record: Continuation, command: Record<string, unknown>, opId: st
     case "resume": record.state = "active"; break;
     default: invalid("resolution requires runtime evidence");
   }
-  decision.resolution = { action, by: "human", at: now, opId,
-    ...(action === "accept" && { reportIndex: Number(command.reportIndex) }),
-    ...(action === "replace_owner" && { newSessionId: id(command.newSessionId) }),
-    ...(command.stepId !== undefined && { stepId: id(command.stepId) }),
-  };
+  if (action !== "replace_owner") resolve();
   retainResolvedDecisions(record);
   return false;
 }
