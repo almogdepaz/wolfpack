@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ContinuationGateway } from "../../src/continuation/gateway.js";
@@ -85,6 +85,35 @@ test("gateway creates idempotently and computes report digest, never accepting c
   const reported = await f.invoke("report", { id, callerSession: child, itemId: "review", status: "completed", resultRef });
   expect(reported.record.items[0]!.outcome!.digest).toHaveLength(64);
 });
+test("report references survive presence upgrades, conflicts, acceptance and restart", async () => {
+  const f = fixture(), first = join(f.root, "first.json"), second = join(f.root, "second.json");
+  writeFileSync(first, "first"); writeFileSync(second, "second");
+  const { record } = await f.invoke("create", { goal: "report", items: [{ id: "review" }] });
+  await f.invoke("report", { id: record.id, itemId: "review", status: "completed" });
+  const consumed = await f.invoke("consume", { id: record.id, itemId: "review", status: "completed" });
+  const upgraded = await f.invoke("report", { id: record.id, itemId: "review", status: "completed", resultRef: first });
+  expect(upgraded.record.items[0]!.outcome!.resultRef).toBe(realpathSync(first));
+  expect(upgraded.record.items[0]!.consumed).toEqual(consumed.record.items[0]!.consumed);
+  expect((await new ContinuationStore(join(f.root, "records")).get(record.id)).items[0]!.outcome!.resultRef).toBe(realpathSync(first));
+  await expect(f.invoke("report", { id: record.id, itemId: "review", status: "failed", resultRef: second })).rejects.toMatchObject({ code: "CONTINUATION_CONFLICTING_OUTCOME" });
+  const decision = (await f.gateway.get(record.id)).record.decisions[0]!;
+  expect(decision.reports!.map(report => report.resultRef)).toEqual([realpathSync(first), realpathSync(second)]);
+  await f.invoke("decide", { id: record.id, callerSession: null, decisionId: decision.id, action: "accept", reportIndex: 1 });
+  const restarted = await new ContinuationStore(join(f.root, "records")).get(record.id);
+  expect(restarted.items[0]!.outcome!.resultRef).toBe(realpathSync(second));
+  expect(restarted.items[0]!.outcome!.digest).toBe(new Bun.CryptoHasher("sha256").update("second").digest("hex"));
+});
+
+test("a report cannot attach another artifact to a predeclared path", async () => {
+  const f = fixture(), declared = join(f.root, "declared"), other = join(f.root, "other");
+  writeFileSync(declared, "declared"); writeFileSync(other, "different");
+  const { record } = await f.invoke("create", { goal: "report", items: [{ id: "review", resultRef: declared }] });
+  await expect(f.invoke("report", { id: record.id, itemId: "review", status: "completed", resultRef: other })).rejects.toMatchObject({ status: 400, code: "CONTINUATION_ARTIFACT_MISMATCH" });
+  expect((await f.gateway.get(record.id)).record.items[0]!.outcome).toBeNull();
+  const reported = await f.invoke("report", { id: record.id, itemId: "review", status: "completed", resultRef: declared });
+  expect(reported.record.items[0]!.outcome!.resultRef).toBe(realpathSync(declared));
+});
+
 test("gateway refuses foreign create, dead child and stale revision with latest record", async () => {
   const f = fixture();
   await expect(f.invoke("create", { ownerSessionId: child, goal: "goal" })).rejects.toThrow();

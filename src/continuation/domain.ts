@@ -1,6 +1,8 @@
+import { isAbsolute } from "node:path";
+
 export type OutcomeStatus = "completed" | "failed";
 export type StepStatus = "pending" | "started" | "succeeded" | "failed" | "skipped" | "unknown";
-export interface Outcome { status: OutcomeStatus; digest?: string; by: string; at: string }
+export interface Outcome { status: OutcomeStatus; digest?: string; resultRef?: string; by: string; at: string }
 export interface ContinuationItem {
   id: string; childSessionId?: string; taskId: string | null; resultRef?: string; deadline?: string;
   outcome: Outcome | null; consumed: { status: OutcomeStatus; digest?: string; opId: string; at: string } | null; gen: number;
@@ -110,6 +112,7 @@ export function validateContinuation(value: unknown): value is Continuation {
     const outcome = (v: unknown) => {
       const o = object(v); status(o.status); if (!["child", "owner", "owner-plugin"].includes(String(o.by))) invalid("invalid reporter"); date(o.at);
       if (o.digest !== undefined && !/^[a-f0-9]{64}$/.test(text(o.digest, 64))) invalid("invalid digest");
+      if (o.resultRef !== undefined && (!o.digest || !isAbsolute(text(o.resultRef, 4096)))) invalid("invalid artifact reference");
     };
     for (const v of items) {
       const i = object(v); id(i.id);
@@ -412,7 +415,8 @@ export function mutateContinuation(record: Continuation, command: Record<string,
       const reportedStatus = status(command.status);
       const digest = command.digest === undefined ? undefined : text(command.digest, 64);
       if (digest && !/^[a-f0-9]{64}$/.test(digest)) invalid("invalid internal digest");
-      const outcome: Outcome = { status: reportedStatus, ...(digest && { digest }), by: owner ? "owner" : "child", at: now };
+      const resultRef = digest && command.resultRef !== undefined ? text(command.resultRef, 4096) : undefined;
+      const outcome: Outcome = { status: reportedStatus, ...(digest && { digest }), ...(resultRef && { resultRef }), by: owner ? "owner" : "child", at: now };
       if (target.outcome) {
         if (target.outcome.status !== reportedStatus || (digest && target.outcome.digest && target.outcome.digest !== digest)) {
           let decision = record.decisions.find(d => !d.resolution && d.reason === "conflicting_outcome" && d.scope.id === target.id);

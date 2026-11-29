@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { createContinuation, mutateContinuation, runnableSteps, continuationSummary, ContinuationError, type Continuation, type MutationResult } from "./domain.js";
-import { digestContinuationArtifact } from "./digest.js";
+import { canonicalContinuationArtifactPath, inspectContinuationArtifact } from "./digest.js";
 import { ContinuationStore } from "./store.js";
 import { projectContinuationOwner } from "./projection.js";
 import { continuationDue } from "./evaluator.js";
@@ -122,12 +122,17 @@ export class ContinuationGateway {
         if (caller !== null && !owner && !reportingChild) throw new ContinuationError(403, "CONTINUATION_CALLER_NOT_ALLOWED", "unrelated agents are read-only; WOLFPACK_SESSION_ID identifies an agent, not a human");
         if (body.expectRevision !== undefined && body.expectRevision !== record.revision) throw new ContinuationError(409, "CONTINUATION_CONFLICT", "stale revision");
         if (verb === "add") this.validateChildren(body);
-        const command = { ...body, verb };
+        const command: Record<string, unknown> = { ...body, verb };
         if (verb === "report" && body.resultRef !== undefined) {
           if (typeof body.resultRef !== "string") throw new ContinuationError(400, "CONTINUATION_INVALID", "invalid resultRef");
           const roots = [this.options.session(record.owner.sessionId)?.projectPath, reportingChild ? this.options.session(caller!)?.projectPath : undefined].filter((p): p is string => !!p);
-          try { Object.assign(command, { digest: digestContinuationArtifact(body.resultRef, roots) }); }
-          catch (error) { throw new ContinuationError(400, "CONTINUATION_ARTIFACT_INVALID", error instanceof Error ? error.message : "invalid artifact"); }
+          let declared: string | undefined;
+          try {
+            Object.assign(command, inspectContinuationArtifact(body.resultRef, roots));
+            const reference = record.items.find(item => item.id === body.itemId)?.resultRef;
+            if (reference) declared = canonicalContinuationArtifactPath(reference);
+          } catch (error) { throw new ContinuationError(400, "CONTINUATION_ARTIFACT_INVALID", error instanceof Error ? error.message : "invalid artifact"); }
+          if (declared !== undefined && declared !== command.resultRef) throw new ContinuationError(400, "CONTINUATION_ARTIFACT_MISMATCH", "reported artifact differs from the predeclared result reference");
         }
         const replacement = typeof body.newSessionId === "string" ? body.newSessionId : undefined;
         const result = mutateContinuation(record, command, caller, now, {

@@ -9,11 +9,16 @@ function contained(root: string, path: string): boolean {
   return suffix !== "" && suffix !== ".." && !suffix.startsWith(`..${sep}`) && !isAbsolute(suffix);
 }
 
-/** Hash the opened regular file, never a caller-provided digest or a final symlink. */
-export function digestContinuationArtifact(path: string, projectDirectories: readonly string[]): string {
+export function canonicalContinuationArtifactPath(path: string): string {
   if (!isAbsolute(path)) throw new Error("continuation artifact must be an absolute path");
-  const canonicalParent = realpathSync(dirname(path));
-  const canonicalPath = resolve(canonicalParent, relative(dirname(path), path));
+  return resolve(realpathSync(dirname(path)), relative(dirname(path), path));
+}
+export function digestContinuationArtifact(path: string, projectDirectories: readonly string[]): string {
+  return inspectContinuationArtifact(path, projectDirectories).digest;
+}
+/** Return the opened file reference with its byte digest; never follow a final symlink. */
+export function inspectContinuationArtifact(path: string, projectDirectories: readonly string[]): { digest: string; resultRef: string } {
+  const canonicalPath = canonicalContinuationArtifactPath(path);
   if (!projectDirectories.some(project => contained(realpathSync(project), canonicalPath))) {
     throw new Error("continuation artifact must be inside an authorized project");
   }
@@ -37,7 +42,7 @@ export function digestContinuationArtifact(path: string, projectDirectories: rea
     if (before.size !== after.size || before.mtimeMs !== after.mtimeMs || before.ctimeMs !== after.ctimeMs) {
       throw new Error("continuation artifact changed while being read");
     }
-    return hash.digest("hex");
+    return { digest: hash.digest("hex"), resultRef: canonicalPath };
   } finally {
     closeSync(fd);
   }
