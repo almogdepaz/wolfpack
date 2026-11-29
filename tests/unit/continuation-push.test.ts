@@ -8,7 +8,8 @@ import { ContinuationStore } from "../../src/continuation/store";
 import { createSessionDeath } from "../../src/server/session-death";
 import { createPushService, type PushPayload } from "../../src/server/push";
 import { createECDH, randomBytes } from "node:crypto";
-import type { ContinuationPush } from "../../src/continuation/notifications";
+import { notifyDecisions, type ContinuationPush } from "../../src/continuation/notifications";
+import { openDecision } from "../../src/continuation/domain";
 import { notifyProgramStatusChanged } from "../../src/server/program-status-signal";
 const cleanup: (() => void)[] = [];
 afterEach(() => { for (const fn of cleanup.splice(0)) fn(); });
@@ -36,6 +37,25 @@ async function fixture(endpoints = 0, sent = 0, provider?: ContinuationPush) {
     }, notify: async () => (await store.get(created.record.id)).decisions[0]!.notify,
     advance: async (ms: number) => { now += ms; await runtime.testHooks!.advance(0); }, endpoints: (n: number) => { endpoints = n; } };
 }
+test("superseded delivery decisions do not send or retry and retain sent notification audit", async () => {
+  for (const sent of [false, true]) {
+    const f = await fixture(1, 1); f.runtime.dispose();
+    let deliveryId = "", ownerGoneId = "";
+    await f.store.transact(f.id, record => {
+      const now = new Date().toISOString();
+      const delivery = openDecision(record, "wake_undelivered", { kind: "record" }, now, crypto.randomUUID());
+      deliveryId = delivery.id;
+      delivery.notify = { state: sent ? "sent" : "pending", attempts: sent ? 1 : 0 };
+      ownerGoneId = openDecision(record, "owner_gone", { kind: "record" }, now, crypto.randomUUID()).id;
+    });
+    const calls: PushPayload[] = [];
+    const record = await notifyDecisions(f.store, f.id, { getSubscriptionCount: () => 1,
+      sendPush: async payload => { calls.push(payload); return { sent: 1, failed: 0, pruned: 0 }; } }, Date.now);
+    expect(calls.map(call => call.tag)).toEqual([`wolfpack-continuation-${f.id}-${ownerGoneId}`]);
+    expect(record.decisions.find(d => d.id === deliveryId)!.notify).toEqual({ state: sent ? "sent" : "pending", attempts: sent ? 1 : 0 });
+  }
+});
+
 test("no subscriptions produce durable no_endpoints, zero attempts and no timer", async () => {
   const f = await fixture();
   expect(await f.notify()).toEqual({ state: "no_endpoints", attempts: 0 });

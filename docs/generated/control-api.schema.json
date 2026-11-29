@@ -5773,6 +5773,47 @@
             "pattern": "^(?:[a-z0-9-]{1,32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$"
           }
         },
+        "due": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "recordId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "revision": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "key": {
+                "type": "string"
+              },
+              "nodeId": {
+                "type": "string",
+                "pattern": "^(?:[a-z0-9-]{1,32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$"
+              },
+              "reason": {
+                "enum": [
+                  "outcome_ready",
+                  "open_attempt",
+                  "child_ended",
+                  "item_overdue",
+                  "approved_step",
+                  "dead_end"
+                ]
+              }
+            },
+            "required": [
+              "recordId",
+              "revision",
+              "key",
+              "nodeId",
+              "reason"
+            ],
+            "additionalProperties": false
+          }
+        },
         "result": {
           "type": "object"
         }
@@ -5807,6 +5848,47 @@
           "items": {
             "type": "string",
             "pattern": "^(?:[a-z0-9-]{1,32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$"
+          }
+        },
+        "due": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "recordId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "revision": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "key": {
+                "type": "string"
+              },
+              "nodeId": {
+                "type": "string",
+                "pattern": "^(?:[a-z0-9-]{1,32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$"
+              },
+              "reason": {
+                "enum": [
+                  "outcome_ready",
+                  "open_attempt",
+                  "child_ended",
+                  "item_overdue",
+                  "approved_step",
+                  "dead_end"
+                ]
+              }
+            },
+            "required": [
+              "recordId",
+              "revision",
+              "key",
+              "nodeId",
+              "reason"
+            ],
+            "additionalProperties": false
           }
         },
         "result": {

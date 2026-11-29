@@ -32,6 +32,28 @@ async function fixture() {
     ...(state && { programStatus: { id: "", state, updatedAtMs: stamp } }) }], mark, death);
   return { root, runtime, gateway, store, sessions, table, owner, death, calls, id: created.record.id, setEnabled: (v: boolean) => { enabled = v; }, advance: async (ms: number, evaluate = true) => { now += ms; if (evaluate) runtime.evaluate(created.record.id); await runtime.idle(); }, now: () => now };
 }
+test("startup permits the final write for an interrupted attempt but never for recorded uncertain outcomes", async () => {
+  for (const outcome of [undefined, "pasted_not_submitted", "unverified"] as const) {
+    const f = await fixture(); await f.advance(61_000);
+    const first = await f.runtime.take(f.owner, f.now()); expect(first).toHaveLength(1);
+    if (outcome) await f.store.transact(f.id, record => {
+      record.wake.keys[first[0]!.key]!.phase = "written";
+      record.wake.keys[first[0]!.key]!.sendOutcome = outcome;
+    });
+    f.runtime.dispose();
+    const restarted = new ContinuationRuntime(f.runtime.options); cleanup.unshift(() => restarted.dispose());
+    await restarted.initialize();
+    f.table(nextSessionFactMark()); await restarted.idle();
+    await f.advance(61_000, false); restarted.evaluate(f.id); await restarted.idle();
+    const next = await restarted.take(f.owner, f.now());
+    expect(next).toHaveLength(outcome ? 0 : 1);
+    const ledger = (await f.store.get(f.id)).wake.keys[first[0]!.key]!;
+    expect(ledger.attempts).toBe(outcome ? 1 : 2);
+    expect(ledger.sendOutcome).toBe(outcome);
+    expect(await restarted.take(f.owner, f.now())).toHaveLength(0);
+  }
+});
+
 test("an uncertain create schedules recovery even before the record enters the runtime index", async () => {
   const root = mkdtempSync(join(tmpdir(), "continuation-uncertain-runtime-"));
   let fail = true;

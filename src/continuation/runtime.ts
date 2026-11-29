@@ -80,6 +80,10 @@ export class ContinuationRuntime implements ContinuationProvider {
       try {
         await this.options.store.transact(record.id, r => {
           r.wake.owner.status = "unknown"; delete r.wake.owner.settledSince; r.wake.accountedAtMs = this.now();
+          // A crash consumed an attempt, not a live delivery verdict. The next
+          // settle episode may spend the remaining budget without retyping a
+          // recorded pasted_not_submitted or unverified outcome.
+          for (const key of Object.values(r.wake.keys)) if (key.phase === "attempting") key.phase = "interrupted";
         });
         const next = nextFutureWakeAt(record, this.facts(record));
         if (next !== undefined) this.deadlines.set(record.id, Math.min(next, this.deadlines.get(record.id) ?? Infinity));

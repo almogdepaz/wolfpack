@@ -2,6 +2,7 @@ import { createContinuation, mutateContinuation, runnableSteps, continuationSumm
 import { digestContinuationArtifact } from "./digest.js";
 import { ContinuationStore } from "./store.js";
 import { projectContinuationOwner } from "./projection.js";
+import { continuationDue } from "./evaluator.js";
 
 export const CONTINUATION_MUTATION_FIELDS: Readonly<Record<string, readonly string[]>> = {
   create: ["ownerSessionId", "goal", "items", "steps"], add: ["items", "steps", "edges"], bind: ["itemId", "taskId"],
@@ -19,13 +20,15 @@ export interface ContinuationGatewayOptions {
   committed?(id: string, seedOwner?: string): void;
 }
 export interface ContinuationView {
-  record: Continuation; summary: string; runnable: string[]; result?: MutationResult;
+  record: Continuation; summary: string; runnable: string[]; due: ReturnType<typeof continuationDue>; result?: MutationResult;
 }
 export class ContinuationGateway {
   private creationTail = Promise.resolve();
   constructor(readonly options: ContinuationGatewayOptions) {}
   private view(record: Continuation, result?: MutationResult): ContinuationView {
-    return { record, summary: continuationSummary(record), runnable: runnableSteps(record).map(s => s.id), ...(result && { result }) };
+    const dead = new Set(record.items.flatMap(item => item.childSessionId && this.options.dead?.(item.childSessionId) ? [item.childSessionId] : []));
+    return { record, summary: continuationSummary(record), runnable: runnableSteps(record).map(s => s.id),
+      due: continuationDue(record, { now: (this.options.now ?? Date.now)(), dead }), ...(result && { result }) };
   }
   async get(id: string): Promise<ContinuationView> { return this.view(await this.options.store.get(id)); }
   async list(owner?: string) {

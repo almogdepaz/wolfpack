@@ -14,7 +14,7 @@ function scope(record: Continuation, nodeId: string | undefined): Decision["scop
   if (nodeId === undefined) return { kind: "record" };
   return { kind: record.items.some(i => i.id === nodeId) ? "item" : "step", id: nodeId };
 }
-function candidates(record: Continuation, facts: EvaluationFacts): Candidate[] {
+function candidates(record: Continuation, facts: Pick<EvaluationFacts, "now" | "dead">): Candidate[] {
   const keys: Candidate[] = [];
   const add = (reason: Candidate["reason"], key: string, nodeId: string, at = facts.now) => {
     if (!isBlocked(record, nodeId)) keys.push({ recordId: record.id, revision: record.revision, key, nodeId, reason, at });
@@ -43,6 +43,11 @@ function candidates(record: Continuation, facts: EvaluationFacts): Candidate[] {
     else if (done(record)) add("dead_end", "dead:complete", "complete");
   }
   return keys;
+}
+/** Read-only due work for owners; delivery eligibility remains a separate gate. */
+export function continuationDue(record: Continuation, facts: Pick<EvaluationFacts, "now" | "dead">): ContinuationPointer[] {
+  if (record.state !== "active") return [];
+  return candidates(record, facts).filter(key => key.at <= facts.now).map(({ at: _at, ...pointer }) => pointer);
 }
 /** Rebuild future deadlines before startup has any authoritative owner status. */
 export function nextFutureWakeAt(record: Continuation, facts: EvaluationFacts): number | undefined {

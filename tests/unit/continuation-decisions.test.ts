@@ -51,6 +51,41 @@ test("owner escalation is scoped; human resume resolves it", () => {
   expect(runnableSteps(r).map(s => s.id)).toEqual(["independent"]);
 });
 
+test("owner death supersedes only delivery decisions and retains their notification audit", () => {
+  for (const state of ["pending", "sent"] as const) {
+    const r = fixture();
+    const delivery = openDecision(r, "wake_undelivered", { kind: "record" }, now, op());
+    delivery.notify = { state, attempts: state === "sent" ? 1 : 0 };
+    const gate = openDecision(r, "human_gate", { kind: "step", id: "publish" }, now, op());
+    const stalled = openDecision(r, "no_progress_after_wake", { kind: "step", id: "independent" }, now, op());
+    const unchanged = structuredClone([gate, stalled]);
+    openDecision(r, "owner_gone", { kind: "record" }, now, op());
+    expect(delivery.resolution).toEqual({ action: "superseded_by_owner_gone", by: "server", at: now });
+    expect(delivery.notify).toEqual({ state, attempts: state === "sent" ? 1 : 0 });
+    expect([gate, stalled]).toEqual(unchanged);
+    expect(r.decisions.filter(d => !d.resolution && d.scope.kind === "record").map(d => d.reason)).toEqual(["owner_gone"]);
+    expect(validateContinuation(r)).toBe(true);
+  }
+});
+
+test("replacement resets owner delivery state, supersedes a remaining delivery decision and preserves key budgets", () => {
+  const r = fixture();
+  const gone = openDecision(r, "owner_gone", { kind: "record" }, now, op());
+  const delivery = openDecision(r, "wake_undelivered", { kind: "record" }, now, op());
+  const stalled = openDecision(r, "no_progress_after_wake", { kind: "step", id: "independent" }, now, op());
+  r.wake.owner = { status: "settled", updatedAtMs: 99, settledSince: 50, episode: 3 };
+  r.wake.undelivered = { settledMs: 900_000, counting: true };
+  r.wake.keys["step:independent:1"] = { attempts: 2, episode: 3, phase: "written", sendOutcome: "unverified", settledMsSinceAttempt: 600_000, lastAttemptAt: now };
+  const keys = structuredClone(r.wake.keys), unchanged = structuredClone(stalled);
+  mutateContinuation(r, { verb: "decide", decisionId: gone.id, action: "replace_owner", newSessionId: "replacement", opId: op() }, null, now,
+    { deadSessions: new Set([owner]), liveSessions: new Set(["replacement"]) });
+  expect(r.decisions.find(d => d.id === delivery.id)!.resolution).toEqual({ action: "superseded_by_owner_replaced", by: "server", at: now });
+  expect(r.wake.owner).toEqual({ status: "unknown", updatedAtMs: 0, episode: 4 });
+  expect(r.wake.undelivered).toEqual({ settledMs: 0, counting: false });
+  expect(r.wake.keys).toEqual(keys); expect(r.decisions.find(d => d.id === stalled.id)).toEqual(unchanged);
+  expect(validateContinuation(r)).toBe(true);
+});
+
 test("owner replacement requires authoritative death and preserves ambiguous never attempt", () => {
   const r = fixture();
   const gate = openDecision(r, "human_gate", { kind: "step", id: "publish" }, now, op());

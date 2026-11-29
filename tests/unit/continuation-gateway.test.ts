@@ -14,6 +14,17 @@ function fixture() {
   const invoke = (verb: string, body: Record<string, unknown>) => gateway.execute(verb, { callerSession: owner, opId: Bun.randomUUIDv7(), ...body });
   return { root, gateway, invoke };
 }
+test("due work is server-derived, read-only and excludes conflicted items", async () => {
+  const f = fixture();
+  const created = await f.invoke("create", { goal: "independent work", items: [{ id: "review" }], steps: [{ id: "check", title: "check", gate: "approved", rerun: "safe", approvalRef: "test" }] });
+  await f.invoke("report", { id: created.record.id, itemId: "review", status: "completed" });
+  expect((await f.gateway.get(created.record.id)).due).toContainEqual(expect.objectContaining({ nodeId: "review", reason: "outcome_ready" }));
+  await expect(f.invoke("report", { id: created.record.id, itemId: "review", status: "failed" })).rejects.toThrow();
+  const before = await f.gateway.options.store.get(created.record.id), view = await f.gateway.get(created.record.id);
+  expect(view.due.map(pointer => pointer.nodeId)).toEqual(["check"]);
+  expect(await f.gateway.options.store.get(created.record.id)).toEqual(before);
+});
+
 test("session projections expose decisions without changing durable records", async () => {
   const f = fixture();
   const { record } = await f.invoke("create", { ownerSessionId: owner, goal: "goal" });

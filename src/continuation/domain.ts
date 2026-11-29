@@ -12,15 +12,17 @@ export interface ContinuationStep {
   attempt: { id: string; n: number; startedAt: string } | null;
   outcome: { status: "succeeded" | "failed"; ref?: string; by: string; at: string } | null; gen: number;
 }
+type OwnerDeliverySupersession = "superseded_by_owner_gone" | "superseded_by_owner_replaced";
 export interface Decision {
   id: string; reason: string; scope: { kind: "step" | "item" | "record"; id?: string };
   openedAt: string; openedRevision: number; reports?: Outcome[];
   detail?: "not_writable" | "no_program_status";
-  resolution?: { action: string; by: "human"; at: string; opId: string; reportIndex?: number; newSessionId?: string; stepId?: string };
+  resolution?: { action: string; by: "human"; at: string; opId: string; reportIndex?: number; newSessionId?: string; stepId?: string }
+    | { action: OwnerDeliverySupersession; by: "server"; at: string };
   notify: { state: "pending" | "sent" | "no_endpoints" | "failed"; attempts: number; lastAt?: string };
 }
 export interface WakeKey {
-  attempts: number; episode: number; phase: "attempting" | "written";
+  attempts: number; episode: number; phase: "attempting" | "interrupted" | "written";
   sendOutcome?: "submitted" | "pasted_not_submitted" | "unverified";
   settledMsSinceAttempt: number; lastAttemptAt: string; generation?: number; counting?: boolean;
 }
@@ -97,7 +99,7 @@ export function validateContinuation(value: unknown): value is Continuation {
         if (["outcome", "overdue", "step", "dead"].includes(parts[0]!) && !/^[1-9]\d*$/.test(parts[2]!)) return false;
         if (["attempt", "ended"].includes(parts[0]!)) id(parts[2]);
       }
-      if (!natural(k.attempts) || Number(k.attempts) > 2 || !natural(k.episode) || !["attempting", "written"].includes(String(k.phase)) || !nonnegative(k.settledMsSinceAttempt)) return false;
+      if (!natural(k.attempts) || Number(k.attempts) > 2 || !natural(k.episode) || !["attempting", "interrupted", "written"].includes(String(k.phase)) || !nonnegative(k.settledMsSinceAttempt)) return false;
       if (k.sendOutcome !== undefined && !["submitted", "pasted_not_submitted", "unverified"].includes(String(k.sendOutcome))) return false;
       if (k.generation !== undefined && (!natural(k.generation) || Number(k.generation) < 1)) return false;
       if (k.counting !== undefined && typeof k.counting !== "boolean") return false;
@@ -142,7 +144,15 @@ export function validateContinuation(value: unknown): value is Continuation {
       if (d.reports !== undefined) { const reports = array(d.reports); if (reports.length > 64) return false; reports.forEach(outcome); }
       const notify = object(d.notify);
       if (!["pending", "sent", "no_endpoints", "failed"].includes(String(notify.state)) || !Number.isSafeInteger(notify.attempts) || Number(notify.attempts) < 0) return false;
-      if (d.resolution) { const resolution = object(d.resolution); if (resolution.by !== "human") return false; if (!DECISION_ACTIONS[String(d.reason)]?.includes(String(resolution.action))) return false; id(resolution.opId); date(resolution.at); resolved++; } else open++;
+      if (d.resolution) {
+        const resolution = object(d.resolution);
+        if (resolution.by === "human") {
+          if (!DECISION_ACTIONS[String(d.reason)]?.includes(String(resolution.action))) return false;
+          id(resolution.opId);
+        } else if (resolution.by !== "server" || d.reason !== "wake_undelivered"
+          || !["superseded_by_owner_gone", "superseded_by_owner_replaced"].includes(String(resolution.action))) return false;
+        date(resolution.at); resolved++;
+      } else open++;
     }
     if (open > 16 || resolved > 32) return false;
     const opIds = new Set<string>();
@@ -242,9 +252,23 @@ const DECISION_ACTIONS: Readonly<Record<string, readonly string[]>> = {
   wake_undelivered: ["retry_wake", "pause"], owner_gone: ["replace_owner", "abandon"],
   owner_request: ["resume", "approve", "abandon"],
 };
+function retainResolvedDecisions(record: Continuation): void {
+  const resolved = record.decisions.filter(d => d.resolution);
+  const retire = new Set(resolved.slice(0, Math.max(0, resolved.length - 32)).map(d => d.id));
+  record.decisions = record.decisions.filter(d => !retire.has(d.id));
+}
+function supersedeOwnerDelivery(record: Continuation, action: OwnerDeliverySupersession, now: string): void {
+  for (const decision of record.decisions) {
+    if (decision.reason !== "wake_undelivered" || decision.resolution) continue;
+    decision.resolution = { action, by: "server", at: now };
+    record.revision++;
+  }
+  retainResolvedDecisions(record);
+}
 export function openDecision(record: Continuation, reason: string, scope: Decision["scope"], now: string, decisionId: string): Decision {
   if (!DECISION_ACTIONS[reason]) invalid("unknown decision reason");
   if (scope.kind !== "record" && !(scope.kind === "step" ? record.steps : record.items).some(n => n.id === scope.id)) invalid("unknown decision scope");
+  if (reason === "owner_gone") supersedeOwnerDelivery(record, "superseded_by_owner_gone", now);
   const existing = record.decisions.find(d => !d.resolution && d.reason === reason && d.scope.kind === scope.kind && d.scope.id === scope.id);
   if (existing) return existing;
   if (record.decisions.filter(d => !d.resolution).length >= 16) conflict("open decision limit reached");
@@ -265,6 +289,7 @@ function decide(record: Continuation, command: Record<string, unknown>, opId: st
   const action = text(command.action, 32);
   if (decision.resolution) {
     const resolution = decision.resolution;
+    if (resolution.by !== "human") conflict("decision already superseded by the server");
     if (resolution.action !== action || resolution.reportIndex !== command.reportIndex
       || resolution.newSessionId !== command.newSessionId || resolution.stepId !== command.stepId) conflict("decision already resolved differently");
     return true;
@@ -297,6 +322,8 @@ function decide(record: Continuation, command: Record<string, unknown>, opId: st
       record.ownerHistory.push({ sessionId: record.owner.sessionId, replacedAt: now, decisionId: decision.id });
       record.owner.sessionId = newSessionId;
       record.wake.owner = { status: "unknown", updatedAtMs: 0, episode: record.wake.owner.episode + 1 };
+      record.wake.undelivered = { settledMs: 0, counting: false };
+      supersedeOwnerDelivery(record, "superseded_by_owner_replaced", now);
       for (const started of record.steps.filter(s => s.status === "started")) {
         started.status = started.rerun === "safe" ? "pending" : "unknown";
         progress(record, started.id);
@@ -321,9 +348,7 @@ function decide(record: Continuation, command: Record<string, unknown>, opId: st
     ...(action === "replace_owner" && { newSessionId: id(command.newSessionId) }),
     ...(command.stepId !== undefined && { stepId: id(command.stepId) }),
   };
-  const resolved = record.decisions.filter(d => d.resolution);
-  const retire = new Set(resolved.slice(0, Math.max(0, resolved.length - 32)).map(d => d.id));
-  record.decisions = record.decisions.filter(d => !retire.has(d.id));
+  retainResolvedDecisions(record);
   return false;
 }
 

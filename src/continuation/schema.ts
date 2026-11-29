@@ -25,7 +25,8 @@ const required: Readonly<Record<string, readonly string[]>> = {
   report: ["itemId", "status"], consume: ["itemId", "status"], escalate: ["reason", "scope"], decide: ["decisionId", "action"], "set-state": ["state"], complete: [],
 };
 const viewProperties = { record: ref("ContinuationRecord"), summary: { enum: ["needs_decision", "runnable", "waiting", "dead_end", "done_pending_complete"] },
-  runnable: { type: "array", items: nodeId }, result: { type: "object" } };
+  runnable: { type: "array", items: nodeId }, due: { type: "array", items: object({ recordId: uuid, revision: { type: "integer", minimum: 0 }, key: string(), nodeId,
+    reason: { enum: ["outcome_ready", "open_attempt", "child_ended", "item_overdue", "approved_step", "dead_end"] } }, ["recordId", "revision", "key", "nodeId", "reason"]) }, result: { type: "object" } };
 export const continuationDefinitions: Record<string, Schema> = {
   ContinuationOwnerSummary: object({ state: { enum: ["none", "active", "paused", "needs_decision", "unavailable"] },
     records: { type: "array", maxItems: 8, items: object({ id: uuid, summary: viewProperties.summary, openDecisions: integer }, ["id", "summary", "openDecisions"]) },
