@@ -14,7 +14,7 @@ import { nextNotificationAt, notifyDecisions, type ContinuationPush } from "./no
 
 const log = createLogger("continuation");
 interface RecordIndex { record: Continuation; references: Map<string, number>; compared: Set<string> }
-interface CachedStatus { root?: ProgramStatusRecord; stamp: number; eventMark: number; name?: string }
+interface CachedStatus { root?: ProgramStatusRecord; stamp: number; eventMark: number; clearMark: number; name?: string }
 export interface ContinuationRuntimeOptions {
   store: ContinuationStore; sessions: Map<string, ContinuationSession>; sessionDeath: ReturnType<typeof createSessionDeath>;
   seed(id: string): Promise<ContinuationSessionSeed | undefined>;
@@ -108,10 +108,13 @@ export class ContinuationRuntime implements ContinuationProvider {
     const cached = this.statuses.get(id);
     if (cached && event) cached.eventMark = mark;
     if (cached && name !== undefined) cached.name = name;
+    // A clear has no program timestamp. Its event mark fences every read that
+    // began before it, including positive responses with a newer timestamp.
+    if (!event && root && cached && mark < cached.clearMark) return false;
     if (root && cached && root.updatedAtMs <= cached.stamp) return false;
     if (!event && !root && cached && cached.eventMark > mark) return false;
     this.statuses.set(id, { ...(root && { root }), stamp: root?.updatedAtMs ?? cached?.stamp ?? 0,
-      eventMark: event ? mark : cached?.eventMark ?? 0, name: name ?? cached?.name });
+      eventMark: event ? mark : cached?.eventMark ?? 0, clearMark: event && !root ? mark : cached?.clearMark ?? 0, name: name ?? cached?.name });
     return !!root || !!cached?.root || !cached;
   }
   private table(facts: readonly SessionListFact[], mark: number): void {

@@ -183,6 +183,31 @@ test("restart rebuilds a future item deadline without inventing owner absence", 
   expect((await store.get(f.id)).decisions).toEqual([]);
 });
 
+for (const source of ["table", "seed"]) test(`a positive ${source} begun before a clear cannot restore the root`, async () => {
+  const f = await fixture();
+  f.table(nextSessionFactMark()); await f.runtime.idle();
+  const readMark = nextSessionFactMark(), stamp = f.now() + 100;
+  let finish: (() => void) | undefined;
+  if (source === "seed") {
+    let started!: () => void;
+    const began = new Promise<void>(resolve => { started = resolve; });
+    f.runtime.options.seed = id => new Promise(resolve => {
+      finish = () => resolve({ sessionId: id, name: "owner", alive: true, projectPath: f.root, programStatus: { id: "", state: "idle", updatedAtMs: stamp } });
+      started();
+    });
+    f.runtime.mutated(f.id, f.owner); await began;
+  }
+  notifyProgramStatusChanged(f.owner, undefined, f.death);
+  if (finish) finish(); else f.table(readMark, "idle", stamp);
+  await f.runtime.idle(); await f.advance(61_000);
+  expect(f.runtime.parent(f.owner)).toBeUndefined();
+  expect((await f.store.get(f.id)).wake.owner.status).toBe("other");
+  expect(f.calls).toEqual([]);
+  f.table(nextSessionFactMark(), "idle", stamp); await f.runtime.idle();
+  expect(f.runtime.parent(f.owner)?.runtimeState.state).toBe("idle");
+  expect((await f.store.get(f.id)).wake.owner.status).toBe("settled");
+});
+
 test("a cleared repair row cannot overwrite any later status event, including a duplicate", async () => {
   const f = await fixture(); f.table(nextSessionFactMark()); await f.runtime.idle();
   const readMark = nextSessionFactMark();
