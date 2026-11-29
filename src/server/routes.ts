@@ -30,6 +30,7 @@ import {
 } from "./http.js";
 import type { CascadedChild } from "../session-cascade-contract.js";
 import { createTaskRoutes } from "./task-routes.ts";
+import { createContinuationRoutes } from "./continuation-routes.js";
 import { createVolatileRelayRoutes } from "./volatile-relay-routes.ts";
 import { createProjectSettingsRoutes } from "./project-settings-routes.js";
 import { resolveActiveSession, createSessionControlRoutes } from "./session-control-routes.js";
@@ -296,6 +297,7 @@ return {
   // ── Agent-triggered notifications ──
 
   ...createTaskRoutes(ctx),
+  ...createContinuationRoutes(ctx),
   ...createVolatileRelayRoutes(ctx),
 
   ...createPushNotifyRoutes(ctx),

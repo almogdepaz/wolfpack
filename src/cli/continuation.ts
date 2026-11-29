@@ -1,0 +1,77 @@
+import { CONTINUATION_MUTATION_FIELDS } from "../continuation/gateway.js";
+import { call } from "./api.js";
+import { print, printError } from "../terminal-output.js";
+
+export const CONTINUATION_USAGE = `Usage: wolfpack continuation show <id> [--json]
+       wolfpack continuation show --owner [--json]
+       wolfpack continuation list [--owner-session <uuid>] [--json]
+       wolfpack continuation create --goal <goal> [--owner-session <uuid>] [--data <json>]
+       wolfpack continuation <add|bind|start|finish|report|consume|escalate|decide|set-state|complete> <id> [--data <json>]
+
+Mutation flags: --op-id <uuid> (reuse for retries), --expect-revision <n>, --json.
+Node flags: --item <id>, --step <id>, --status <value>, --attempt <start-op-id>,
+--result-ref <absolute-path>, --digest <sha256>, --task <uuid>, --ref <text>.
+Decision flags: --decision <id>, --action <value>, --report-index <n>, --new-owner <uuid>.
+Use --data for items, steps, dependency edges and escalation scope objects.
+Same machine only. WOLFPACK_SESSION_ID identifies an agent, not a human.`;
+const FLAGS: Readonly<Record<string, string>> = {
+  "--owner-session": "ownerSessionId", "--goal": "goal", "--item": "itemId", "--step": "stepId", "--status": "status",
+  "--attempt": "attemptId", "--result-ref": "resultRef", "--digest": "digest", "--task": "taskId", "--ref": "ref",
+  "--decision": "decisionId", "--action": "action", "--report-index": "reportIndex", "--new-owner": "newSessionId",
+  "--state": "state", "--reason": "reason", "--op-id": "opId", "--expect-revision": "expectRevision",
+};
+export interface ParsedContinuationCommand { path: string; method: "GET" | "POST"; json: boolean; body?: Record<string, unknown> }
+export function parseContinuationCommand(argv: readonly string[], callerSession: string | undefined): ParsedContinuationCommand {
+  const verb = argv[0];
+  if (!verb) throw new Error(CONTINUATION_USAGE);
+  let id: string | undefined, owner = false, json = false;
+  const fields: Record<string, unknown> = {};
+  const seen = new Set<string>();
+  for (let i = 1; i < argv.length; i++) {
+    const arg = argv[i]!;
+    if (!arg.startsWith("--")) { if (id) throw new Error("only one continuation id is accepted"); id = arg; continue; }
+    if (seen.has(arg)) throw new Error(`duplicate flag ${arg}`);
+    seen.add(arg);
+    if (arg === "--json") { json = true; continue; }
+    if (arg === "--owner") { owner = true; continue; }
+    if (arg !== "--data" && !FLAGS[arg]) throw new Error(`unknown continuation flag ${arg}`);
+    const value = argv[++i]; if (value === undefined) throw new Error(`missing value for ${arg}`);
+    if (arg === "--data") {
+      const data: unknown = JSON.parse(value);
+      if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error("--data must contain an object");
+      if (Object.keys(data).some(key => ["callerSession", "opId", "id", "expectRevision"].includes(key))) throw new Error("identity and operation fields must not occur in --data");
+      Object.assign(fields, data);
+    } else {
+      const key = FLAGS[arg]!;
+      const numeric = key === "expectRevision" || key === "reportIndex";
+      if (numeric && !/^(0|[1-9][0-9]*)$/.test(value)) throw new Error(`invalid number for ${arg}`);
+      fields[key] = numeric ? Number(value) : value;
+    }
+  }
+  if (["show", "get", "list"].includes(verb)) {
+    if (Object.keys(fields).some(key => key !== "ownerSessionId")) throw new Error("mutation flag on a read command");
+    if (owner && !callerSession) throw new Error("--owner requires WOLFPACK_SESSION_ID; humans can use --owner-session");
+    const selectedOwner = owner ? callerSession : fields.ownerSessionId;
+    if (id && selectedOwner) throw new Error("select a record or an owner, not both");
+    if (id) return { path: `/api/continuations/v1/get?id=${encodeURIComponent(id)}`, method: "GET", json };
+    if (verb !== "list" && !selectedOwner) throw new Error("show requires an id or --owner");
+    return { path: `/api/continuations/v1/list${selectedOwner ? `?owner=${encodeURIComponent(String(selectedOwner))}` : ""}`, method: "GET", json };
+  }
+  const allowed = CONTINUATION_MUTATION_FIELDS[verb];
+  if (!allowed || owner || (verb !== "create" && !id) || (verb === "create" && id)) throw new Error(CONTINUATION_USAGE);
+  if (Object.keys(fields).some(key => ![...allowed, "opId", "expectRevision"].includes(key))) throw new Error("flag or data field is not valid for this verb");
+  return { path: `/api/continuations/v1/${verb}`, method: "POST", json,
+    body: { ...(id && { id }), ...fields, ...(callerSession && { callerSession }), opId: fields.opId ?? Bun.randomUUIDv7() } };
+}
+export async function continuationCommand(argv: readonly string[]): Promise<number> {
+  if (argv.includes("--help") || argv[0] === "help") { print(CONTINUATION_USAGE); return 0; }
+  let parsed: ParsedContinuationCommand;
+  try { parsed = parseContinuationCommand(argv, process.env.WOLFPACK_SESSION_ID); }
+  catch (error) { printError(error instanceof Error ? error.message : String(error)); return 2; }
+  try {
+    const response = await call(parsed.path, { method: parsed.method, ...(parsed.body && { body: JSON.stringify(parsed.body) }) });
+    const result: unknown = await response.json();
+    print(JSON.stringify(result, null, parsed.json ? undefined : 2));
+    return response.ok ? 0 : 1;
+  } catch (error) { printError(`continuation request failed: ${String(error)}`); return 1; }
+}

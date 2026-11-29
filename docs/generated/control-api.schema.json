@@ -38,6 +38,1066 @@
     "relay profile metadata identifies the store epoch, not broker/worker readiness or endpoint durability; SQLite relay recovery requires the same live plugin processes with their RAM task state/outbox; plugin restart loses active tasks and never replays session history"
   ],
   "http": {
+    "continuation_create": {
+      "route": "POST /api/continuations/v1/create",
+      "stable": true,
+      "auth": "jwt-when-configured",
+      "requestContentType": "application/json",
+      "request": {
+        "$id": "wolfpack:control-api:http:continuation_create:request",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "continuation_create request",
+        "type": "object",
+        "properties": {
+          "callerSession": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "opId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "expectRevision": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "ownerSessionId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "goal": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "pattern": "^(?:[a-z0-9-]{1,32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$"
+                },
+                "childSessionId": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "resultRef": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096
+                },
+                "deadline": {
+                  "type": "string",
+                  "format": "date-time"
+                }
+              },
+              "required": [
+                "id"
+              ],
+              "additionalProperties": false
+            },
+            "maxItems": 16
+          },
+          "steps": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "pattern": "^(?:[a-z0-9-]{1,32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$"
+                },
+                "title": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                },
+                "gate": {
+                  "enum": [
+                    "approved",
+                    "human"
+                  ]
+                },
+                "rerun": {
+                  "enum": [
+                    "safe",
+                    "never"
+                  ]
+                },
+                "approvalRef": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 500
+                },
+                "after": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^(?:[a-z0-9-]{1,32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$"
+                  },
+                  "uniqueItems": true,
+                  "maxItems": 48
+                },
+                "background": {
+                  "type": "string",
+                  "pattern": "^(?:[a-z0-9-]{1,32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$"
+                }
+              },
+              "required": [
+                "id",
+                "title",
+                "gate",
+                "rerun"
+              ],
+              "additionalProperties": false
+            },
+            "maxItems": 32
+          }
+        },
+        "required": [
+          "opId",
+          "goal"
+        ],
+        "additionalProperties": false
+      },
+      "response": {
+        "$id": "wolfpack:control-api:http:continuation_create:response",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "continuation_create response",
+        "$ref": "#/$defs/ContinuationResponse"
+      },
+      "errors": [
+        "400 ContinuationApiError",
+        "403 ContinuationApiError",
+        "404 ContinuationApiError",
+        "409 ContinuationApiError",
+        "413 ContinuationApiError",
+        "503 ContinuationApiError"
+      ]
+    },
+    "continuation_add": {
+      "route": "POST /api/continuations/v1/add",
+      "stable": true,
+      "auth": "jwt-when-configured",
+      "requestContentType": "application/json",
+      "request": {
+        "$id": "wolfpack:control-api:http:continuation_add:request",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "continuation_add request",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "callerSession": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "opId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "expectRevision": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "pattern": "^(?:[a-z0-9-]{1,32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$"
+                },
+                "childSessionId": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "resultRef": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096
+                },
+                "deadline": {
+                  "type": "string",
+                  "format": "date-time"
+                }
+              },
+              "required": [
+                "id"
+              ],
+              "additionalProperties": false
+            },
+            "maxItems": 16
+          },
+          "steps": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "pattern": "^(?:[a-z0-9-]{1,32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$"
+                },
+                "title": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                },
+                "gate": {
+                  "enum": [
+                    "approved",
+                    "human"
+                  ]
+                },
+                "rerun": {
+                  "enum": [
+                    "safe",
+                    "never"
+                  ]
+                },
+                "approvalRef": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 500
+                },
+                "after": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^(?:[a-z0-9-]{1,32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$"
+                  },
+                  "uniqueItems": true,
+                  "maxItems": 48
+                },
+                "background": {
+                  "type": "string",
+                  "pattern": "^(?:[a-z0-9-]{1,32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$"
+                }
+              },
+              "required": [
+                "id",
+                "title",
+                "gate",
+                "rerun"
+              ],
+              "additionalProperties": false
+            },
+            "maxItems": 32
+          },
+          "edges": {
+            "type": "array",
+            "maxItems": 32,
+            "items": {
+              "type": "object",
+              "properties": {
+                "stepId": {
+                  "type": "string",
+                  "pattern": "^(?:[a-z0-9-]{1,32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$"
+                },
+                "after": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^(?:[a-z0-9-]{1,32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$"
+                  },
+                  "maxItems": 48
+                }
+              },
+              "required": [
+                "stepId",
+                "after"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "id",
+          "opId"
+        ],
+        "additionalProperties": false
+      },
+      "response": {
+        "$id": "wolfpack:control-api:http:continuation_add:response",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "continuation_add response",
+        "$ref": "#/$defs/ContinuationResponse"
+      },
+      "errors": [
+        "400 ContinuationApiError",
+        "403 ContinuationApiError",
+        "404 ContinuationApiError",
+        "409 ContinuationApiError",
+        "413 ContinuationApiError",
+        "503 ContinuationApiError"
+      ]
+    },
+    "continuation_bind": {
+      "route": "POST /api/continuations/v1/bind",
+      "stable": true,
+      "auth": "jwt-when-configured",
+      "requestContentType": "application/json",
+      "request": {
+        "$id": "wolfpack:control-api:http:continuation_bind:request",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "continuation_bind request",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "callerSession": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "opId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "expectRevision": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "itemId": {
+            "type": "string",
+            "pattern": "^(?:[a-z0-9-]{1,32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$"
+          },
+          "taskId": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "required": [
+          "id",
+          "opId",
+          "itemId",
+          "taskId"
+        ],
+        "additionalProperties": false
+      },
+      "response": {
+        "$id": "wolfpack:control-api:http:continuation_bind:response",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "continuation_bind response",
+        "$ref": "#/$defs/ContinuationResponse"
+      },
+      "errors": [
+        "400 ContinuationApiError",
+        "403 ContinuationApiError",
+        "404 ContinuationApiError",
+        "409 ContinuationApiError",
+        "413 ContinuationApiError",
+        "503 ContinuationApiError"
+      ]
+    },
+    "continuation_start": {
+      "route": "POST /api/continuations/v1/start",
+      "stable": true,
+      "auth": "jwt-when-configured",
+      "requestContentType": "application/json",
+      "request": {
+        "$id": "wolfpack:control-api:http:continuation_start:request",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "continuation_start request",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "callerSession": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "opId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "expectRevision": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "stepId": {
+            "type": "string",
+            "pattern": "^(?:[a-z0-9-]{1,32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$"
+          }
+        },
+        "required": [
+          "id",
+          "opId",
+          "stepId"
+        ],
+        "additionalProperties": false
+      },
+      "response": {
+        "$id": "wolfpack:control-api:http:continuation_start:response",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "continuation_start response",
+        "$ref": "#/$defs/ContinuationResponse"
+      },
+      "errors": [
+        "400 ContinuationApiError",
+        "403 ContinuationApiError",
+        "404 ContinuationApiError",
+        "409 ContinuationApiError",
+        "413 ContinuationApiError",
+        "503 ContinuationApiError"
+      ]
+    },
+    "continuation_finish": {
+      "route": "POST /api/continuations/v1/finish",
+      "stable": true,
+      "auth": "jwt-when-configured",
+      "requestContentType": "application/json",
+      "request": {
+        "$id": "wolfpack:control-api:http:continuation_finish:request",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "continuation_finish request",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "callerSession": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "opId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "expectRevision": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "stepId": {
+            "type": "string",
+            "pattern": "^(?:[a-z0-9-]{1,32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$"
+          },
+          "attemptId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "status": {
+            "enum": [
+              "completed",
+              "failed",
+              "succeeded"
+            ]
+          },
+          "ref": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          }
+        },
+        "required": [
+          "id",
+          "opId",
+          "stepId",
+          "attemptId",
+          "status"
+        ],
+        "additionalProperties": false
+      },
+      "response": {
+        "$id": "wolfpack:control-api:http:continuation_finish:response",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "continuation_finish response",
+        "$ref": "#/$defs/ContinuationResponse"
+      },
+      "errors": [
+        "400 ContinuationApiError",
+        "403 ContinuationApiError",
+        "404 ContinuationApiError",
+        "409 ContinuationApiError",
+        "413 ContinuationApiError",
+        "503 ContinuationApiError"
+      ]
+    },
+    "continuation_report": {
+      "route": "POST /api/continuations/v1/report",
+      "stable": true,
+      "auth": "jwt-when-configured",
+      "requestContentType": "application/json",
+      "request": {
+        "$id": "wolfpack:control-api:http:continuation_report:request",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "continuation_report request",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "callerSession": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "opId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "expectRevision": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "itemId": {
+            "type": "string",
+            "pattern": "^(?:[a-z0-9-]{1,32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$"
+          },
+          "status": {
+            "enum": [
+              "completed",
+              "failed",
+              "succeeded"
+            ]
+          },
+          "resultRef": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          }
+        },
+        "required": [
+          "id",
+          "opId",
+          "itemId",
+          "status"
+        ],
+        "additionalProperties": false
+      },
+      "response": {
+        "$id": "wolfpack:control-api:http:continuation_report:response",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "continuation_report response",
+        "$ref": "#/$defs/ContinuationResponse"
+      },
+      "errors": [
+        "400 ContinuationApiError",
+        "403 ContinuationApiError",
+        "404 ContinuationApiError",
+        "409 ContinuationApiError",
+        "413 ContinuationApiError",
+        "503 ContinuationApiError"
+      ]
+    },
+    "continuation_consume": {
+      "route": "POST /api/continuations/v1/consume",
+      "stable": true,
+      "auth": "jwt-when-configured",
+      "requestContentType": "application/json",
+      "request": {
+        "$id": "wolfpack:control-api:http:continuation_consume:request",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "continuation_consume request",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "callerSession": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "opId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "expectRevision": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "itemId": {
+            "type": "string",
+            "pattern": "^(?:[a-z0-9-]{1,32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$"
+          },
+          "status": {
+            "enum": [
+              "completed",
+              "failed",
+              "succeeded"
+            ]
+          },
+          "digest": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          }
+        },
+        "required": [
+          "id",
+          "opId",
+          "itemId",
+          "status"
+        ],
+        "additionalProperties": false
+      },
+      "response": {
+        "$id": "wolfpack:control-api:http:continuation_consume:response",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "continuation_consume response",
+        "$ref": "#/$defs/ContinuationResponse"
+      },
+      "errors": [
+        "400 ContinuationApiError",
+        "403 ContinuationApiError",
+        "404 ContinuationApiError",
+        "409 ContinuationApiError",
+        "413 ContinuationApiError",
+        "503 ContinuationApiError"
+      ]
+    },
+    "continuation_escalate": {
+      "route": "POST /api/continuations/v1/escalate",
+      "stable": true,
+      "auth": "jwt-when-configured",
+      "requestContentType": "application/json",
+      "request": {
+        "$id": "wolfpack:control-api:http:continuation_escalate:request",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "continuation_escalate request",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "callerSession": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "opId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "expectRevision": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "reason": {
+            "enum": [
+              "owner_request",
+              "ambiguous_side_effect"
+            ]
+          },
+          "scope": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "enum": [
+                  "record",
+                  "step",
+                  "item"
+                ]
+              },
+              "id": {
+                "type": "string",
+                "pattern": "^(?:[a-z0-9-]{1,32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "id",
+          "opId",
+          "reason",
+          "scope"
+        ],
+        "additionalProperties": false
+      },
+      "response": {
+        "$id": "wolfpack:control-api:http:continuation_escalate:response",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "continuation_escalate response",
+        "$ref": "#/$defs/ContinuationResponse"
+      },
+      "errors": [
+        "400 ContinuationApiError",
+        "403 ContinuationApiError",
+        "404 ContinuationApiError",
+        "409 ContinuationApiError",
+        "413 ContinuationApiError",
+        "503 ContinuationApiError"
+      ]
+    },
+    "continuation_decide": {
+      "route": "POST /api/continuations/v1/decide",
+      "stable": true,
+      "auth": "jwt-when-configured",
+      "requestContentType": "application/json",
+      "request": {
+        "$id": "wolfpack:control-api:http:continuation_decide:request",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "continuation_decide request",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "callerSession": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "opId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "expectRevision": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "decisionId": {
+            "type": "string",
+            "pattern": "^(?:[a-z0-9-]{1,32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$"
+          },
+          "action": {
+            "enum": [
+              "approve",
+              "reject",
+              "mark_succeeded",
+              "mark_failed",
+              "retry",
+              "accept",
+              "clear",
+              "retry_wake",
+              "pause",
+              "abandon",
+              "skip",
+              "replace_owner",
+              "resume"
+            ]
+          },
+          "reportIndex": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "newSessionId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "stepId": {
+            "type": "string",
+            "pattern": "^(?:[a-z0-9-]{1,32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$"
+          }
+        },
+        "required": [
+          "id",
+          "opId",
+          "decisionId",
+          "action"
+        ],
+        "additionalProperties": false
+      },
+      "response": {
+        "$id": "wolfpack:control-api:http:continuation_decide:response",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "continuation_decide response",
+        "$ref": "#/$defs/ContinuationResponse"
+      },
+      "errors": [
+        "400 ContinuationApiError",
+        "403 ContinuationApiError",
+        "404 ContinuationApiError",
+        "409 ContinuationApiError",
+        "413 ContinuationApiError",
+        "503 ContinuationApiError"
+      ]
+    },
+    "continuation_set-state": {
+      "route": "POST /api/continuations/v1/set-state",
+      "stable": true,
+      "auth": "jwt-when-configured",
+      "requestContentType": "application/json",
+      "request": {
+        "$id": "wolfpack:control-api:http:continuation_set-state:request",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "continuation_set-state request",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "callerSession": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "opId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "expectRevision": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "state": {
+            "enum": [
+              "paused",
+              "active",
+              "abandoned"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "opId",
+          "state"
+        ],
+        "additionalProperties": false
+      },
+      "response": {
+        "$id": "wolfpack:control-api:http:continuation_set-state:response",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "continuation_set-state response",
+        "$ref": "#/$defs/ContinuationResponse"
+      },
+      "errors": [
+        "400 ContinuationApiError",
+        "403 ContinuationApiError",
+        "404 ContinuationApiError",
+        "409 ContinuationApiError",
+        "413 ContinuationApiError",
+        "503 ContinuationApiError"
+      ]
+    },
+    "continuation_complete": {
+      "route": "POST /api/continuations/v1/complete",
+      "stable": true,
+      "auth": "jwt-when-configured",
+      "requestContentType": "application/json",
+      "request": {
+        "$id": "wolfpack:control-api:http:continuation_complete:request",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "continuation_complete request",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "callerSession": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "opId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "expectRevision": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "id",
+          "opId"
+        ],
+        "additionalProperties": false
+      },
+      "response": {
+        "$id": "wolfpack:control-api:http:continuation_complete:response",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "continuation_complete response",
+        "$ref": "#/$defs/ContinuationResponse"
+      },
+      "errors": [
+        "400 ContinuationApiError",
+        "403 ContinuationApiError",
+        "404 ContinuationApiError",
+        "409 ContinuationApiError",
+        "413 ContinuationApiError",
+        "503 ContinuationApiError"
+      ]
+    },
+    "continuation_get": {
+      "route": "GET /api/continuations/v1/get",
+      "stable": true,
+      "auth": "jwt-when-configured",
+      "request": {
+        "$id": "wolfpack:control-api:http:continuation_get:request",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "continuation_get request",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": false
+      },
+      "response": {
+        "$id": "wolfpack:control-api:http:continuation_get:response",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "continuation_get response",
+        "$ref": "#/$defs/ContinuationResponse"
+      },
+      "errors": [
+        "400 ContinuationApiError",
+        "403 ContinuationApiError",
+        "404 ContinuationApiError",
+        "409 ContinuationApiError",
+        "413 ContinuationApiError",
+        "503 ContinuationApiError"
+      ]
+    },
+    "continuation_list": {
+      "route": "GET /api/continuations/v1/list",
+      "stable": true,
+      "auth": "jwt-when-configured",
+      "request": {
+        "$id": "wolfpack:control-api:http:continuation_list:request",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "continuation_list request",
+        "type": "object",
+        "properties": {
+          "owner": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "response": {
+        "$id": "wolfpack:control-api:http:continuation_list:response",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "continuation_list response",
+        "type": "object",
+        "properties": {
+          "ok": {
+            "const": true
+          },
+          "records": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/ContinuationView"
+            }
+          },
+          "uncertain": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "quarantined": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "ok",
+          "records",
+          "uncertain",
+          "quarantined"
+        ],
+        "additionalProperties": false
+      },
+      "errors": [
+        "400 ContinuationApiError",
+        "403 ContinuationApiError",
+        "404 ContinuationApiError",
+        "409 ContinuationApiError",
+        "413 ContinuationApiError",
+        "503 ContinuationApiError"
+      ]
+    },
     "getInfo": {
       "route": "GET /api/info",
       "stable": true,
@@ -4522,6 +5582,211 @@
     }
   },
   "$defs": {
+    "ContinuationRecord": {
+      "type": "object",
+      "description": "Durable v1 continuation, bounded to 64 KiB. Wake bookkeeping never changes revision; server-computed outcome digests cover artifact bytes.",
+      "required": [
+        "format",
+        "id",
+        "revision",
+        "owner",
+        "state",
+        "goal",
+        "items",
+        "steps",
+        "decisions",
+        "wake",
+        "ops",
+        "ownerHistory"
+      ],
+      "properties": {
+        "format": {
+          "const": "wolfpack.continuation/v1"
+        },
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "owner": {
+          "type": "object",
+          "properties": {
+            "sessionId": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "required": [
+            "sessionId"
+          ],
+          "additionalProperties": false
+        },
+        "state": {
+          "enum": [
+            "active",
+            "paused",
+            "complete",
+            "abandoned"
+          ]
+        },
+        "goal": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "items": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "type": "object"
+          }
+        },
+        "steps": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "type": "object"
+          }
+        },
+        "decisions": {
+          "type": "array",
+          "maxItems": 48,
+          "items": {
+            "type": "object"
+          }
+        },
+        "wake": {
+          "type": "object"
+        },
+        "ops": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "object"
+          }
+        },
+        "ownerHistory": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "terminalAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "additionalProperties": false
+    },
+    "ContinuationView": {
+      "type": "object",
+      "properties": {
+        "record": {
+          "$ref": "#/$defs/ContinuationRecord"
+        },
+        "summary": {
+          "enum": [
+            "needs_decision",
+            "runnable",
+            "waiting",
+            "dead_end",
+            "done_pending_complete"
+          ]
+        },
+        "runnable": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^(?:[a-z0-9-]{1,32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$"
+          }
+        },
+        "result": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "record",
+        "summary",
+        "runnable"
+      ],
+      "additionalProperties": false
+    },
+    "ContinuationResponse": {
+      "type": "object",
+      "properties": {
+        "ok": {
+          "const": true
+        },
+        "record": {
+          "$ref": "#/$defs/ContinuationRecord"
+        },
+        "summary": {
+          "enum": [
+            "needs_decision",
+            "runnable",
+            "waiting",
+            "dead_end",
+            "done_pending_complete"
+          ]
+        },
+        "runnable": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^(?:[a-z0-9-]{1,32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$"
+          }
+        },
+        "result": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "ok",
+        "record",
+        "summary",
+        "runnable"
+      ],
+      "additionalProperties": false
+    },
+    "ContinuationApiError": {
+      "type": "object",
+      "properties": {
+        "ok": {
+          "const": false
+        },
+        "error": {
+          "type": "object",
+          "properties": {
+            "code": {
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            },
+            "retryable": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "code",
+            "message",
+            "retryable"
+          ],
+          "additionalProperties": false
+        },
+        "record": {
+          "$ref": "#/$defs/ContinuationRecord"
+        }
+      },
+      "required": [
+        "ok",
+        "error"
+      ],
+      "additionalProperties": false
+    },
     "ParentNotification": {
       "type": "object",
       "properties": {
