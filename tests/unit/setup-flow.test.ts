@@ -183,6 +183,7 @@ function runSetupFlow(home: string, fixture?: SetupFlowFixture): SetupFlowResult
     env: {
       ...process.env,
       HOME: home,
+      CLAUDE_CONFIG_DIR: join(home, ".claude"),
       NO_COLOR: "1",
       PATH: providerPath,
     },
@@ -365,6 +366,34 @@ describe("first-run setup", () => {
     const existingConfig = { devDir: home, port: 18790, childEventTypedNotes: false };
     const result = runSetupFlow(home, { existingConfig, serviceInstalled: true, serviceRunning: true });
     expectSuccessfulSetup(result);
+    expect(JSON.parse(readFileSync(join(home, ".wolfpack", "config.json"), "utf-8"))).toEqual(existingConfig);
+  });
+
+  test.each([
+    ["warns, without installing, when the plugin is only installed outside user scope", ["local"], true],
+    ["stays quiet when the plugin is installed at user scope", ["local", "user"], false],
+  ] as const)("non-interactive setup with the Claude task integration on %s", (_name, scopes, warns) => {
+    const home = mkdtempSync(join(tmpdir(), "wolfpack-setup-flow-"));
+    temporaryHomes.push(home);
+    mkdirSync(join(home, ".claude", "plugins"), { recursive: true });
+    writeFileSync(join(home, ".claude", "plugins", "installed_plugins.json"), JSON.stringify({
+      version: 2,
+      plugins: {
+        "wolfpack-tasks@wolfpack-tasks": scopes.map(scope => scope === "user" ? { scope } : { scope, projectPath: "/Users/someone/project" }),
+      },
+    }));
+    const existingConfig = { devDir: home, port: 18790, claudeTaskIntegration: true };
+    const result = runSetupFlow(home, { providerCommands: ["claude"], existingConfig, serviceInstalled: true, serviceRunning: true });
+    expectSuccessfulSetup(result);
+    expect(result.stdout).toContain("Claude task integration is on; non-interactive mode skipped its checks.");
+    const warning = "Claude plugin wolfpack-tasks@wolfpack-tasks is not installed in Claude's user scope";
+    if (warns) {
+      expect(result.stdout).toContain(warning);
+      expect(result.stdout).toContain("claude plugin install wolfpack-tasks@wolfpack-tasks --scope user");
+    } else {
+      expect(result.stdout).not.toContain(warning);
+    }
+    expect(result.stdout).not.toContain("CLAUDE_ENABLE");
     expect(JSON.parse(readFileSync(join(home, ".wolfpack", "config.json"), "utf-8"))).toEqual(existingConfig);
   });
 

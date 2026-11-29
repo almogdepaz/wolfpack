@@ -43,7 +43,12 @@ export const CLAUDE_THIRD_PARTY_PROVIDER_ENV = ["CLAUDE_CODE_USE_BEDROCK", "CLAU
 
 const CLAUDE = AGENT_KIND.CLAUDE.cmd;
 const MARKETPLACE_ADD_ARGS = ["plugin", "marketplace", "add", CLAUDE_INTEGRATION.marketplaceSource] as const;
-const PLUGIN_INSTALL_ARGS = ["plugin", "install", CLAUDE_INTEGRATION.pluginSpec] as const;
+/**
+ * The scope is explicit so the result does not depend on the Claude CLI's default: user scope makes the plugin
+ * available in every project of this OS account. `claudePluginInstalled` checks the same scope.
+ */
+const PLUGIN_SCOPE_ARGS = ["--scope", "user"] as const;
+const PLUGIN_INSTALL_ARGS = ["plugin", "install", CLAUDE_INTEGRATION.pluginSpec, ...PLUGIN_SCOPE_ARGS] as const;
 const RERUN_SETUP = "wolfpack setup";
 
 /** Printed commands that add the marketplace and install the plugin, in order. */
@@ -97,7 +102,7 @@ export function claudeIntegrationDisableLines(dropInDirectory: string | undefine
   }
   lines.push(
     "  To remove the plugin, run:",
-    `    ${commandLine(CLAUDE, ["plugin", "uninstall", CLAUDE_INTEGRATION.pluginSpec])}`,
+    `    ${commandLine(CLAUDE, ["plugin", "uninstall", CLAUDE_INTEGRATION.pluginSpec, ...PLUGIN_SCOPE_ARGS])}`,
   );
   return lines;
 }
@@ -129,7 +134,10 @@ export function claudeMarketplaceInstalled(configDirectory: string): boolean {
   return marketplaces !== undefined && Object.hasOwn(marketplaces, CLAUDE_INTEGRATION.marketplace);
 }
 
-/** Reads `plugins/installed_plugins.json` (`plugins["plugin@marketplace"]` is a list of scoped installs). */
+/**
+ * Reads `plugins/installed_plugins.json` (`plugins["plugin@marketplace"]` is a list of scoped installs). Only a
+ * user-scope install counts: a local or project install is available only in its own project.
+ */
 export function claudePluginInstalled(configDirectory: string): boolean {
   const installed = readJsonRecord(join(configDirectory, "plugins", "installed_plugins.json"));
   const plugins = installed?.plugins;
@@ -230,6 +238,18 @@ function installDropIn(options: ClaudeIntegrationEnableOptions): StepFailure | u
   return undefined;
 }
 
+/** A zero exit alone does not prove the install: the registry must list a user-scope install afterward. */
+function verifyPluginInstalled(options: ClaudeIntegrationEnableOptions): StepFailure | undefined {
+  if (claudePluginInstalled(options.claudeConfigDirectory)) return undefined;
+  const command = commandLine(CLAUDE, PLUGIN_INSTALL_ARGS);
+  return {
+    status: "failed",
+    reason: `${command} succeeded, but ${join(options.claudeConfigDirectory, "plugins", "installed_plugins.json")} lists no user scope install of ${CLAUDE_INTEGRATION.pluginSpec}`,
+    failedCommand: command,
+    retry: `${command}, then ${RERUN_SETUP}`,
+  };
+}
+
 /**
  * Runs the opt-in steps in order and stops at the first failure. Satisfied steps are skipped, so re-runs are
  * idempotent. The caller persists the config flag only after `enabled`.
@@ -246,9 +266,10 @@ export function enableClaudeTaskIntegration(options: ClaudeIntegrationEnableOpti
   }
 
   if (claudePluginInstalled(options.claudeConfigDirectory)) {
-    options.report(`  Claude plugin ${CLAUDE_INTEGRATION.pluginSpec} already installed.`);
+    options.report(`  Claude plugin ${CLAUDE_INTEGRATION.pluginSpec} already installed in user scope.`);
   } else {
-    const failure = runStep(options, CLAUDE, PLUGIN_INSTALL_ARGS, `could not install the ${CLAUDE_INTEGRATION.pluginSpec} plugin`);
+    const failure = runStep(options, CLAUDE, PLUGIN_INSTALL_ARGS, `could not install the ${CLAUDE_INTEGRATION.pluginSpec} plugin`)
+      ?? verifyPluginInstalled(options);
     if (failure) return failure;
   }
 

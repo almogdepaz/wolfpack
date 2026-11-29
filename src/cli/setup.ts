@@ -38,14 +38,16 @@ import {
 } from "./pi-integration.js";
 import {
   acceptsClaudeIntegrationPrompt,
+  CLAUDE_PLUGIN_INSTALL_COMMAND,
   claudeConfigDirectory,
   claudeIntegrationDisableLines,
   claudeIntegrationDisclosureLines,
+  claudePluginInstalled,
   defaultClaudeSetupRunner,
   enableClaudeTaskIntegration,
   planClaudeIntegrationSetup,
 } from "./claude-integration-setup.js";
-import { claudeManagedSettingsDropInDirectory } from "../claude-integration.js";
+import { CLAUDE_INTEGRATION, claudeManagedSettingsDropInDirectory } from "../claude-integration.js";
 import { configureTailscaleRemoteAccess, inspectTailscaleSelf } from "./tailscale-remote-setup.js";
 import pkg from "../../package.json";
 
@@ -306,6 +308,11 @@ function handleOptionalClaudeIntegration(interactive: boolean, config: Config): 
       ? "  Claude task integration is on; non-interactive mode skipped its checks."
       : "  Claude detected; non-interactive mode skipped the optional Claude task integration."));
     print(dim(`  Run 'wolfpack setup' interactively to ${enabled ? "verify or disable" : "enable"} it.`));
+    // read-only: non-interactive setup changes nothing, but must not hide a plugin that other projects cannot use
+    if (enabled && !claudePluginInstalled(claudeConfigDirectory())) {
+      print(yellow(`  Claude plugin ${CLAUDE_INTEGRATION.pluginSpec} is not installed in Claude's user scope.`));
+      print(dim(`  Install it for all projects with: ${CLAUDE_PLUGIN_INSTALL_COMMAND}`));
+    }
     return;
   }
   print(bold("  Optional Claude task integration:"));

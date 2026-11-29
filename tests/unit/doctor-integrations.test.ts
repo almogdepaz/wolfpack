@@ -114,7 +114,19 @@ describe("doctor Claude task integration checks", () => {
     rmSync(join(options.claudeConfigDirectory, "plugins", "installed_plugins.json"));
     const plugin = byName(checkClaudeTaskIntegration(options), "claude plugin");
     expect(plugin?.status).toBe("fail");
-    expect(plugin?.fixHint).toContain("claude plugin install wolfpack-tasks@wolfpack-tasks");
+    expect(plugin?.fixHint).toContain("claude plugin install wolfpack-tasks@wolfpack-tasks --scope user");
+  });
+
+  test("fails a local-only plugin install with the explicit user-scope install command", () => {
+    const options = healthy();
+    writeFileSync(join(options.claudeConfigDirectory, "plugins", "installed_plugins.json"), JSON.stringify({
+      version: 2,
+      plugins: { "wolfpack-tasks@wolfpack-tasks": [{ scope: "local", projectPath: "/Users/someone/project" }] },
+    }));
+    const plugin = byName(checkClaudeTaskIntegration(options), "claude plugin");
+    expect(plugin?.status).toBe("fail");
+    expect(plugin?.detail).toContain("not installed in user scope");
+    expect(plugin?.fixHint).toContain("claude plugin install wolfpack-tasks@wolfpack-tasks --scope user");
   });
 
   test.each([

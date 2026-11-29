@@ -73,8 +73,12 @@ these steps in order and stops at the first failure:
    are unset).
 2. Run `claude plugin marketplace add almogdepaz/wolfpack-tasks`, unless the
    marketplace is already known to Claude.
-3. Run `claude plugin install wolfpack-tasks@wolfpack-tasks` (user scope),
-   unless it is already installed.
+3. Run `claude plugin install wolfpack-tasks@wolfpack-tasks --scope user`,
+   unless Claude's `plugins/installed_plugins.json` already lists a user-scope
+   install. User scope makes the plugin available in every project of the
+   current OS account. A local or project install does not count, because it is
+   available only in its own project. After the command exits, setup reads the
+   file again and fails if it still lists no user-scope install.
 4. After an explicit confirmation, write the machine-wide managed-settings
    drop-in `wolfpack.json` with `sudo mkdir -p` and `sudo install -m 0644`, unless
    the file already has the expected content. The directory is
@@ -96,9 +100,10 @@ flag off. Wolfpack writes only `wolfpack.json` and never edits other managed
 settings. Re-running setup while the integration is on offers to disable it; if
 you keep it, setup verifies every step again and repairs only what is missing.
 Disabling clears the flag and prints, but does not run, the commands that remove
-the drop-in (`sudo rm`) and the plugin (`claude plugin uninstall`).
+the drop-in (`sudo rm`) and the plugin (`claude plugin uninstall --scope user`).
 Non-interactive setup changes nothing and directs Claude users to rerun
-`wolfpack setup` interactively. While the flag is on, Wolfpack launches the stock
+`wolfpack setup` interactively. While the flag is on, it also warns, and prints
+the install command, when the plugin has no user-scope install. While the flag is on, Wolfpack launches the stock
 `claude` command with `--channels plugin:wolfpack-tasks@wolfpack-tasks`; see
 [Claude task workers](session-control.md#claude-task-workers).
 
