@@ -55,6 +55,18 @@ test("owner and human can withdraw only wholly pending branches and supersede sc
   expect(() => apply(graph(), { verb: "withdraw", stepId: "check" }, child)).toThrow();
 });
 
+test("only human approval permits pre-approved never-rerun steps and survives loading", () => {
+  const r = record();
+  const command = { verb: "add", steps: [{ id: "once", title: "once", gate: "approved", rerun: "never", approvalRef: "human authorized once" }] };
+  expect(() => apply(r, command)).toThrow("never-rerun steps require a human gate");
+  apply(r, command, null);
+  expect(r.steps[0]!.approval?.by).toBe("human");
+  expect(runnableSteps(r).map(s => s.id)).toEqual(["once"]);
+  expect(validateContinuation(r)).toBe(true);
+  r.steps[0]!.approval!.by = "owner";
+  expect(validateContinuation(r)).toBe(false);
+});
+
 test("consume preserves approved work and human publication gate", () => {
   const r = graph();
   expect(runnableSteps(r)).toEqual([]);

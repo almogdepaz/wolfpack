@@ -45,7 +45,7 @@ export function continuationHelp(verb?: string): string {
     const shape = Object.fromEntries(Object.entries(CONTINUATION_NODE_INPUT_FIELDS).map(([kind, names]) => [kind, [Object.fromEntries(names.map(name => [name, name === "after" ? ["dependency-id"] : `<${name}>`]))]]));
     lines.push(`--data shape: ${JSON.stringify(shape)}`, "items require id; childSessionId, deadline and resultRef are optional. deadline: future, within 30 days; resultRef: absolute path. items do not have titles.",
       "steps require id, title, gate (approved|human), rerun (safe|never). approved requires approvalRef; after and background are optional. background names an item.",
-      "never-rerun steps require a human gate. human gates open only when dependencies are satisfied; owners cannot approve them.",
+      "owners must use a human gate for never-rerun steps; a human caller may pre-approve never-rerun steps with gate approved and approvalRef. human gates open only when dependencies are satisfied; owners cannot approve them.",
       "Limits: 16 items, 32 steps, 16 open decisions, 32 resolved decisions; 8 non-terminal records per owner; 64 KiB per record. Unknown item/step properties are rejected.");
     if (verb === "add") lines.push('Optional edges: {"edges":[{"stepId":"pending-step","after":["dependency-id"]}]}');
   }

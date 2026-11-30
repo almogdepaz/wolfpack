@@ -131,7 +131,7 @@ export function validateContinuation(value: unknown): value is Continuation {
     for (const v of steps) {
       const s = object(v); id(s.id); text(s.title, 200); array(s.after).forEach(id);
       if (!["approved", "human"].includes(String(s.gate)) || !["safe", "never"].includes(String(s.rerun))) return false;
-      if (s.rerun === "never" && s.gate !== "human") return false;
+      if (s.rerun === "never" && s.gate !== "human" && (s.approval === null || object(s.approval).by !== "human")) return false;
       if (!Number.isSafeInteger(s.gen) || Number(s.gen) < 1 || !["pending", "started", "succeeded", "failed", "skipped", "unknown"].includes(String(s.status))) return false;
       if (s.approval !== null) { const a = object(s.approval); if (a.by !== "owner" && a.by !== "human") return false; text(a.ref, 500); date(a.at); }
       if (s.gate === "approved" && s.approval === null) return false;
@@ -244,7 +244,7 @@ function add(record: Continuation, command: Record<string, unknown>, caller: str
     const step = object(value);
     if (step.gate !== "approved" && step.gate !== "human") invalid("invalid gate");
     if (step.rerun !== "safe" && step.rerun !== "never") invalid("invalid rerun class");
-    if (step.rerun === "never" && step.gate !== "human") invalid("never-rerun steps require a human gate");
+    if (step.rerun === "never" && step.gate !== "human" && caller !== null) invalid("never-rerun steps require a human gate");
     record.steps.push({ id: id(step.id), title: text(step.title, 200), gate: step.gate, rerun: step.rerun,
       approval: step.gate === "approved" ? { by: caller === null ? "human" : "owner", ref: text(step.approvalRef, 500), at: now } : null,
       after: array(step.after ?? []).map(id), background: step.background === undefined ? null : id(step.background),
