@@ -21,7 +21,7 @@ const fields: Record<string, Schema> = {
   reportIndex: integer, newSessionId: uuid, state: { enum: ["paused", "active", "abandoned"] },
 };
 const required: Readonly<Record<string, readonly string[]>> = {
-  create: ["goal"], add: [], bind: ["itemId", "taskId"], start: ["stepId"], finish: ["stepId", "attemptId", "status"],
+  create: ["goal"], add: [], withdraw: ["stepId"], bind: ["itemId", "taskId"], start: ["stepId"], finish: ["stepId", "attemptId", "status"],
   report: ["itemId", "status"], consume: ["itemId", "status"], escalate: ["reason", "scope"], decide: ["decisionId", "action"], "set-state": ["state"], complete: [],
 };
 const viewProperties = { record: ref("ContinuationRecord"), summary: { enum: ["needs_decision", "runnable", "waiting", "dead_end", "done_pending_complete"] },

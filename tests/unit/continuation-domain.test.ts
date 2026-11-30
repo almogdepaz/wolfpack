@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { createContinuation, mutateContinuation, runnableSteps, continuationSummary } from "../../src/continuation/domain.js";
+import { createContinuation, mutateContinuation, runnableSteps, continuationSummary, openDecision, validateContinuation } from "../../src/continuation/domain.js";
 
 const owner = "01900000-0000-7000-8000-000000000001";
 const child = "01900000-0000-7000-8000-000000000002";
@@ -30,6 +30,29 @@ test("add rejects unknown node input fields instead of silently discarding them"
     expect(r.items).toEqual([]);
     expect(r.steps).toEqual([]);
   }
+});
+
+test("owner and human can withdraw only wholly pending branches and supersede scoped decisions", () => {
+  for (const caller of [owner, null]) {
+    const r = graph();
+    openDecision(r, "human_gate", { kind: "step", id: "publish" }, now, op());
+    const command = { verb: "withdraw", stepId: "check", opId: op() };
+    const result = mutateContinuation(r, command, caller, now);
+    expect(r.steps.map(s => s.status)).toEqual(["skipped", "skipped"]);
+    expect(r.decisions[0]!.resolution?.action).toBe("superseded_by_withdrawal");
+    expect(mutateContinuation(r, command, caller, now)).toEqual(result);
+    expect(validateContinuation(r)).toBe(true);
+    apply(r, { verb: "report", itemId: "review", status: "completed" });
+    apply(r, { verb: "consume", itemId: "review", status: "completed" });
+    expect(continuationSummary(r)).toBe("done_pending_complete");
+  }
+  for (const status of ["started", "succeeded", "failed", "skipped", "unknown"] as const) {
+    const r = graph(); r.steps[1]!.status = status;
+    const before = structuredClone(r);
+    expect(() => apply(r, { verb: "withdraw", stepId: "check" })).toThrow();
+    expect(r).toEqual(before);
+  }
+  expect(() => apply(graph(), { verb: "withdraw", stepId: "check" }, child)).toThrow();
 });
 
 test("consume preserves approved work and human publication gate", () => {

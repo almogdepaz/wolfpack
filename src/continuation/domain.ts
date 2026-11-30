@@ -20,7 +20,7 @@ export interface Decision {
   openedAt: string; openedRevision: number; reports?: Outcome[];
   detail?: "not_writable" | "no_program_status";
   resolution?: { action: string; by: "human"; at: string; opId: string; reportIndex?: number; newSessionId?: string; stepId?: string }
-    | { action: OwnerDeliverySupersession; by: "server"; at: string };
+    | { action: OwnerDeliverySupersession | "superseded_by_withdrawal"; by: "server"; at: string };
   notify: { state: "pending" | "sent" | "no_endpoints" | "failed"; attempts: number; lastAt?: string };
 }
 export interface WakeKey {
@@ -154,8 +154,9 @@ export function validateContinuation(value: unknown): value is Continuation {
         if (resolution.by === "human") {
           if (!DECISION_ACTIONS[String(d.reason)]?.includes(String(resolution.action))) return false;
           id(resolution.opId);
-        } else if (resolution.by !== "server" || d.reason !== "wake_undelivered"
-          || !["superseded_by_owner_gone", "superseded_by_owner_replaced"].includes(String(resolution.action))) return false;
+        } else if (resolution.by !== "server" || !(resolution.action === "superseded_by_withdrawal"
+          ? scope.kind === "step" && steps.some(s => object(s).id === scope.id && object(s).status === "skipped")
+          : d.reason === "wake_undelivered" && ["superseded_by_owner_gone", "superseded_by_owner_replaced"].includes(String(resolution.action)))) return false;
         date(resolution.at); resolved++;
       } else open++;
     }
@@ -163,7 +164,7 @@ export function validateContinuation(value: unknown): value is Continuation {
     const opIds = new Set<string>();
     for (const v of ops) {
       const op = object(v); const opId = id(op.opId); if (opIds.has(opId)) return false; opIds.add(opId);
-      if (!["create", "add", "bind", "start", "finish", "report", "consume", "escalate", "decide", "set-state", "complete"].includes(String(op.verb))) return false;
+      if (!["create", "add", "bind", "start", "finish", "report", "consume", "escalate", "decide", "set-state", "complete", "withdraw"].includes(String(op.verb))) return false;
       const result = object(op.result);
       if (!natural(result.revision) || Number(result.revision) < 1 || Number(result.revision) > Number(r.revision)) return false;
       if (result.duplicate !== undefined && typeof result.duplicate !== "boolean") return false;
@@ -389,7 +390,7 @@ export function mutateContinuation(record: Continuation, command: Record<string,
   const item = record.items.find(i => i.id === command.itemId);
   const owner = caller === record.owner.sessionId;
   const human = caller === null;
-  const allowed = human ? ["add", "set-state", "decide"].includes(verb)
+  const allowed = human ? ["add", "set-state", "decide", "withdraw"].includes(verb)
     : owner ? !["set-state", "decide"].includes(verb) : verb === "report" && caller === item?.childSessionId;
   if (!allowed) throw new ContinuationError(403, "CONTINUATION_CALLER_NOT_ALLOWED", "caller is not allowed; a shell with WOLFPACK_SESSION_ID is an agent, not a human");
   const opId = id(command.opId);
@@ -404,6 +405,19 @@ export function mutateContinuation(record: Continuation, command: Record<string,
   let attempt: ContinuationStep["attempt"] | undefined;
   switch (verb) {
     case "add": add(next, command, caller, now); break;
+    case "withdraw": {
+      if (!step) invalid("unknown step");
+      const branch = next.steps.filter(s => s.id === step.id || dependencies(next, s.id).has(step.id));
+      if (branch.some(s => s.status !== "pending")) conflict("withdraw requires the step and every dependent to be pending");
+      skipBranch(next, step.id);
+      for (const decision of next.decisions) {
+        if (!decision.resolution && decision.scope.kind === "step" && branch.some(s => s.id === decision.scope.id)) {
+          decision.resolution = { action: "superseded_by_withdrawal", by: "server", at: now };
+        }
+      }
+      retainResolvedDecisions(next);
+      break;
+    }
     case "decide": duplicate = decide(next, command, opId, now, evidence); break;
     case "escalate": {
       const scope = object(command.scope);

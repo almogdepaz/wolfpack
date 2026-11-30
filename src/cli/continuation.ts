@@ -7,7 +7,7 @@ export const CONTINUATION_USAGE = `Usage: wolfpack continuation show <id> [--jso
        wolfpack continuation show --owner [--json]
        wolfpack continuation list [--owner-session <uuid>] [--json]
        wolfpack continuation create --goal <goal> [--owner-session <uuid>] [--data <json>]
-       wolfpack continuation <add|bind|start|finish|report|consume|escalate|decide|set-state|complete> <id> [--data <json>]
+       wolfpack continuation <add|withdraw|bind|start|finish|report|consume|escalate|decide|set-state|complete> <id> [--data <json>]
 
 Mutation flags: --op-id <uuid> (reuse for retries), --expect-revision <n>, --json.
 Node flags: --item <id>, --step <id>, --status <value>, --attempt <start-op-id>,
@@ -28,11 +28,11 @@ export function continuationHelp(verb?: string): string {
   const flags = read ? ["--owner", "--owner-session <uuid>", "--json"] : [
     ...Object.entries(FLAGS).filter(([, field]) => [...fields!, "opId", "expectRevision"].includes(field)).map(([flag]) => `${flag} <value>`), "--data <json>", "--json",
   ];
-  const authority = read ? "any caller (read-only)" : ["decide", "set-state"].includes(verb) ? "human only" : ["create", "add"].includes(verb) ? "owner or human" : verb === "report" ? "owner or reporting child (own item only)" : "owner only";
+  const authority = read ? "any caller (read-only)" : ["decide", "set-state"].includes(verb) ? "human only" : ["create", "add", "withdraw"].includes(verb) ? "owner or human" : verb === "report" ? "owner or reporting child (own item only)" : "owner only";
   const examples: Record<string, string> = {
     create: '--goal "run checks" --data \'{"steps":[{"id":"check","title":"check","gate":"approved","rerun":"safe","approvalRef":"user approved checks"}]}\'',
     add: '<id> --data \'{"items":[{"id":"review"}]}\'', bind: "<id> --item review --task <uuid>",
-    start: "<id> --step check", finish: "<id> --step check --attempt <start-op-id> --status succeeded --ref /project/check.log",
+    withdraw: "<id> --step obsolete", start: "<id> --step check", finish: "<id> --step check --attempt <start-op-id> --status succeeded --ref /project/check.log",
     report: "<id> --item review --status completed --result-ref /project/review.json", consume: "<id> --item review --status completed",
     escalate: '<id> --reason owner_request --data \'{"scope":{"kind":"record"}}\'',
     decide: "<id> --decision <decision-id> --action approve", "set-state": "<id> --state paused", complete: "<id>",

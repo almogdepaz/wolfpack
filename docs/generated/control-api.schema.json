@@ -417,6 +417,67 @@
         "503 ContinuationApiError"
       ]
     },
+    "continuation_withdraw": {
+      "route": "POST /api/continuations/v1/withdraw",
+      "stable": true,
+      "auth": "jwt-when-configured",
+      "requestContentType": "application/json",
+      "request": {
+        "$id": "wolfpack:control-api:http:continuation_withdraw:request",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "continuation_withdraw request",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "callerSession": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "opId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "expectRevision": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "stepId": {
+            "type": "string",
+            "pattern": "^(?:[a-z0-9-]{1,32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$"
+          }
+        },
+        "required": [
+          "id",
+          "opId",
+          "stepId"
+        ],
+        "additionalProperties": false
+      },
+      "response": {
+        "$id": "wolfpack:control-api:http:continuation_withdraw:response",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "continuation_withdraw response",
+        "$ref": "#/$defs/ContinuationResponse"
+      },
+      "errors": [
+        "400 ContinuationApiError",
+        "403 ContinuationApiError",
+        "404 ContinuationApiError",
+        "409 ContinuationApiError",
+        "413 ContinuationApiError",
+        "503 ContinuationApiError"
+      ]
+    },
     "continuation_start": {
       "route": "POST /api/continuations/v1/start",
       "stable": true,
