@@ -27,11 +27,14 @@ test("session projection reports unavailable storage without hiding the session"
   expect(projections.get(owner)?.state).toBe("unavailable");
 });
 
-test("badge preserves the terminal row and exposes decision state without mutation controls", () => {
+test("badge exposes decision state as an accessible details button", () => {
   const r = record(); openDecision(r, "human_gate", { kind: "step", id: "check" }, now, Bun.randomUUIDv7());
   const html = continuationBadgeHtml(projectContinuationOwner([r], owner, false));
+  expect(html).toContain('<button type="button"');
+  expect(html).toContain('aria-haspopup="dialog"');
+  expect(html).toContain('data-continuation-records=');
   expect(html).toContain("needs decision (1)");
   expect(html).toContain("wolfpack continuation show --owner --json");
-  expect(html).not.toContain("button");
+  expect(html).not.toContain("onclick=");
   expect(continuationBadgeHtml(projectContinuationOwner([], owner, false))).toBe("");
 });

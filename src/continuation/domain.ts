@@ -1,4 +1,5 @@
 import { isAbsolute } from "node:path";
+import { DECISION_ACTIONS } from "../continuation-actions.js";
 
 export type OutcomeStatus = "completed" | "failed";
 export type StepStatus = "pending" | "started" | "succeeded" | "failed" | "skipped" | "unknown";
@@ -265,12 +266,7 @@ function add(record: Continuation, command: Record<string, unknown>, caller: str
   }
 }
 
-const DECISION_ACTIONS: Readonly<Record<string, readonly string[]>> = {
-  human_gate: ["approve", "reject"], ambiguous_side_effect: ["mark_succeeded", "mark_failed", "retry"],
-  conflicting_outcome: ["accept", "clear"], no_progress_after_wake: ["retry_wake", "pause", "abandon", "retry", "skip"],
-  wake_undelivered: ["retry_wake", "pause"], owner_gone: ["replace_owner", "abandon"],
-  owner_request: ["resume", "approve", "abandon"],
-};
+
 function retainResolvedDecisions(record: Continuation): void {
   const resolved = record.decisions.filter(d => d.resolution);
   const retire = new Set(resolved.slice(0, Math.max(0, resolved.length - 32)).map(d => d.id));
