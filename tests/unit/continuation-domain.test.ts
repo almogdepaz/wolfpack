@@ -19,6 +19,19 @@ function graph() {
   return r;
 }
 
+test("add rejects unknown node input fields instead of silently discarding them", () => {
+  for (const [kind, node, accepted] of [
+    ["items", { id: "review", title: "ignored", typo: true }, "id, childSessionId, deadline, resultRef"],
+    ["steps", { id: "check", title: "check", gate: "human", rerun: "safe", typo: true, resultRef: "/lost" }, "id, title, gate, rerun, approvalRef, after, background"],
+  ] as const) {
+    const r = record();
+    expect(() => apply(r, { verb: "add", [kind]: [node] })).toThrow(`accepts: ${accepted}`);
+    expect(() => apply(r, { verb: "add", [kind]: [node] })).toThrow(kind === "items" ? "items[0].title, items[0].typo" : "steps[0].typo, steps[0].resultRef");
+    expect(r.items).toEqual([]);
+    expect(r.steps).toEqual([]);
+  }
+});
+
 test("consume preserves approved work and human publication gate", () => {
   const r = graph();
   expect(runnableSteps(r)).toEqual([]);

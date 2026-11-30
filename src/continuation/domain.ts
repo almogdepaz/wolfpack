@@ -216,7 +216,20 @@ function progress(record: Continuation, nodeId: string): void {
     if (node.id === nodeId || dependencies(record, node.id).has(nodeId)) node.gen++;
   }
 }
+export const CONTINUATION_NODE_INPUT_FIELDS = {
+  items: ["id", "childSessionId", "deadline", "resultRef"],
+  steps: ["id", "title", "gate", "rerun", "approvalRef", "after", "background"],
+} as const;
 function add(record: Continuation, command: Record<string, unknown>, caller: string | null, now: string): void {
+  const errors: string[] = [];
+  for (const kind of ["items", "steps"] as const) {
+    const accepted: readonly string[] = CONTINUATION_NODE_INPUT_FIELDS[kind];
+    array(command[kind] ?? []).forEach((value, index) => {
+      const rejected = Object.keys(object(value)).filter(key => !accepted.includes(key));
+      if (rejected.length) errors.push(`${rejected.map(key => `${kind}[${index}].${key}`).join(", ")} not valid; accepts: ${accepted.join(", ")}`);
+    });
+  }
+  if (errors.length) invalid(errors.join("; "));
   for (const value of array(command.items ?? [])) {
     const item = object(value);
     const deadline = item.deadline === undefined ? undefined : text(item.deadline, 40);
