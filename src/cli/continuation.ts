@@ -59,7 +59,13 @@ export function parseContinuationCommand(argv: readonly string[], callerSession:
   }
   const allowed = CONTINUATION_MUTATION_FIELDS[verb];
   if (!allowed || owner || (verb !== "create" && !id) || (verb === "create" && id)) throw new Error(CONTINUATION_USAGE);
-  if (Object.keys(fields).some(key => ![...allowed, "opId", "expectRevision"].includes(key))) throw new Error("flag or data field is not valid for this verb");
+  const rejected = Object.keys(fields).filter(key => ![...allowed, "opId", "expectRevision"].includes(key));
+  if (rejected.length) {
+    const names = rejected.map(key => Object.entries(FLAGS).find(([flag, field]) => field === key && seen.has(flag))?.[0] ?? `--data field ${key}`);
+    const accepted = Object.entries(FLAGS).filter(([, field]) => [...allowed, "opId", "expectRevision"].includes(field)).map(([flag]) => flag);
+    const hint = verb === "finish" && rejected.includes("resultRef") ? "; steps take --ref; --result-ref belongs to report on items" : "";
+    throw new Error(`${names.join(", ")} not valid for ${verb}; accepts: ${[...accepted, "--data", "--json"].join(", ")}${hint}`);
+  }
   return { path: `/api/continuations/v1/${verb}`, method: "POST", json,
     body: { ...(id && { id }), ...fields, ...(callerSession && { callerSession }), opId: fields.opId ?? Bun.randomUUIDv7() } };
 }
