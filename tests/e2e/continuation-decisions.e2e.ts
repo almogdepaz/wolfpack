@@ -5,10 +5,36 @@ let server: TestServer;
 test.beforeAll(async () => { server = await startTestServer(); });
 test.afterAll(async () => { await server?.close(); });
 
+test("owner-request approval availability follows the scoped step gate and record input requirement", async ({ page }) => {
+  await page.route("**/api/sessions", route => route.fulfill({ json: { sessions: [{ name: "owner", triage: "idle", identity: { wolfpackSessionId: "owner" }, continuation: { state: "needs_decision", active: 1, paused: 0, openDecisions: 4, unavailable: false, records: [{ id: "record", summary: "needs_decision", openDecisions: 4 }] } }] } }));
+  await page.route("**/api/continuations/v1/get?id=record", route => route.fulfill({ json: { record: { id: "record", revision: 3,
+    steps: [{ id: "safe", title: "Safe step", gate: "approved" }, { id: "gated", title: "Human step", gate: "human" }],
+    decisions: [
+      { id: "safe-request", reason: "owner_request", scope: { kind: "step", id: "safe" } },
+      { id: "human-request", reason: "owner_request", scope: { kind: "step", id: "gated" } },
+      { id: "item-request", reason: "owner_request", scope: { kind: "item", id: "result" } },
+      { id: "record-request", reason: "owner_request", scope: { kind: "record" } },
+    ],
+  } } }));
+  await page.goto(server.baseUrl);
+  await page.locator("#session-list .continuation-badge").first().click();
+  const dialog = page.getByRole("dialog", { name: "Continuation decisions", exact: true });
+  await expect(dialog.locator("section")).toHaveCount(4);
+  const section = (scope: string) => dialog.locator("section").filter({ has: page.getByRole("heading", { name: scope, exact: true }) });
+  for (const scope of ["owner_request — step: safe — Safe step", "owner_request — item: result"]) {
+    await expect.soft(section(scope).getByRole("button", { name: "Approve", exact: true })).toHaveCount(0);
+    await expect.soft(section(scope).getByText(/--action approve/)).toHaveCount(0);
+    await expect(section(scope).getByRole("button", { name: "Resume", exact: true })).toBeVisible();
+  }
+  await expect(section("owner_request — step: gated — Human step").getByRole("button", { name: "Approve", exact: true })).toBeVisible();
+  await expect(section("owner_request — record").getByRole("button", { name: "Approve", exact: true })).toHaveCount(0);
+  await expect(section("owner_request — record").getByText(/--decision record-request --action approve --step <id>/)).toBeVisible();
+});
+
 test("session badge supports keyboard decisions, confirmation, human identity and visible errors", async ({ page }) => {
   await page.route("**/api/sessions", route => route.fulfill({ json: { sessions: [{ name: "continuation-owner", triage: "idle", lastLine: "ready", identity: { wolfpackSessionId: "owner" }, continuation: { state: "needs_decision", active: 1, paused: 0, openDecisions: 2, unavailable: false, records: [{ id: "record", summary: "needs_decision", openDecisions: 2 }] } }] } }));
   let resolved = false;
-  await page.route("**/api/continuations/v1/get?id=record", route => route.fulfill({ json: { record: { id: "record", revision: 3, steps: [{ id: "publish", title: "Publish release" }], decisions: resolved ? [] : [
+  await page.route("**/api/continuations/v1/get?id=record", route => route.fulfill({ json: { record: { id: "record", revision: 3, steps: [{ id: "publish", title: "Publish release", gate: "human" }], decisions: resolved ? [] : [
     { id: "gate", reason: "human_gate", scope: { kind: "step", id: "publish" } },
     { id: "owner", reason: "owner_gone", scope: { kind: "record" } },
   ] } } }));

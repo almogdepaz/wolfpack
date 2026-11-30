@@ -101,6 +101,24 @@ test("reject skips transitive dependents, not independent work", () => {
   expect(r.steps.map(s => s.status)).toEqual(["skipped", "skipped", "pending"]);
 });
 
+test("owner-request approval preserves scope precedence and only approves human-gated steps", () => {
+  for (const scope of [{ kind: "step", id: "independent" }, { kind: "step", id: "publish" }, { kind: "item", id: "result" }, { kind: "record" }] as const) {
+    const r = fixture();
+    mutateContinuation(r, { verb: "add", items: [{ id: "result" }], opId: op() }, owner, now);
+    const decision = openDecision(r, "owner_request", scope, now, op());
+    const approve = () => mutateContinuation(r, { verb: "decide", decisionId: decision.id, action: "approve", stepId: "publish", opId: op() }, null, now);
+    if (scope.kind === "item" || (scope.kind === "step" && scope.id === "independent")) {
+      const before = structuredClone(r);
+      expect(approve).toThrow("approval requires a human-gated step");
+      expect(r).toEqual(before);
+    } else {
+      if (scope.kind === "record") expect(() => mutateContinuation(r, { verb: "decide", decisionId: decision.id, action: "approve", opId: op() }, null, now)).toThrow("approval requires a human-gated step");
+      approve();
+      expect(r.steps.find(s => s.id === "publish")!.approval?.by).toBe("human");
+    }
+  }
+});
+
 test("owner escalation is scoped; human resume resolves it", () => {
   const r = fixture();
   mutateContinuation(r, { verb: "escalate", reason: "owner_request", scope: { kind: "step", id: "independent" }, opId: op() }, owner, now);

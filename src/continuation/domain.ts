@@ -1,5 +1,5 @@
 import { isAbsolute } from "node:path";
-import { DECISION_ACTIONS } from "../continuation-actions.js";
+import { continuationApprovalTarget, DECISION_ACTIONS } from "../continuation-actions.js";
 
 export type OutcomeStatus = "completed" | "failed";
 export type StepStatus = "pending" | "started" | "succeeded" | "failed" | "skipped" | "unknown";
@@ -327,9 +327,11 @@ function decide(record: Continuation, command: Record<string, unknown>, opId: st
     };
   };
   switch (action) {
-    case "approve":
-      if (!step || step.gate !== "human") invalid("approval requires a human-gated step");
-      step.approval = { by: "human", ref: "human decision", at: now }; progress(record, step.id); break;
+    case "approve": {
+      const target = continuationApprovalTarget(record.steps, decision.scope, command.stepId);
+      if (target.kind !== "ready") invalid("approval requires a human-gated step");
+      target.step.approval = { by: "human", ref: "human decision", at: now }; progress(record, target.step.id); break;
+    }
     case "reject": case "skip":
       if (!step) invalid("skip requires a step");
       skipBranch(record, step.id); break;

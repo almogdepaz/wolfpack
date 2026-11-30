@@ -1,5 +1,5 @@
 import type { Continuation } from "../src/continuation/domain";
-import { DECISION_ACTIONS } from "../src/continuation-actions";
+import { continuationApprovalTarget, DECISION_ACTIONS } from "../src/continuation-actions";
 import { showAppDialog } from "./app-dialog";
 
 type Request = (path: string, options: RequestInit | undefined, machine: string) => Promise<unknown>;
@@ -44,7 +44,9 @@ export function bindContinuationDecisions(request: Request): void {
           section.append(title);
           for (const action of DECISION_ACTIONS[decision.reason] ?? []) {
             if (decision.reason === "no_progress_after_wake" && ["retry", "skip"].includes(action) && !step) continue;
-            const extra = action === "replace_owner" ? "--new-owner <uuid>" : action === "accept" ? "--report-index <n>" : action === "approve" && decision.reason === "owner_request" && !step ? "--step <id>" : "";
+            const approval = action === "approve" ? continuationApprovalTarget(record.steps, decision.scope) : undefined;
+            if (approval?.kind === "unavailable") continue;
+            const extra = action === "replace_owner" ? "--new-owner <uuid>" : action === "accept" ? "--report-index <n>" : approval?.kind === "requires_step" ? "--step <id>" : "";
             if (extra) {
               const command = document.createElement("p");
               command.textContent = `Run on the owning machine: env -u WOLFPACK_SESSION_ID wolfpack continuation decide ${record.id} --decision ${decision.id} --action ${action} ${extra}`;
