@@ -421,6 +421,7 @@ function installWolfpackPiSkill(skillPath: string): ExistingPiSkill | FailedPiSk
     }
     return { status: "skill_write_failed", skillPath, canRetry };
   }
+  return undefined;
 }
 
 export function installPiIntegration(
