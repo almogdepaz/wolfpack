@@ -1,5 +1,33 @@
 import { expect, test } from "bun:test";
 import { parseContinuationCommand } from "../../src/cli/continuation.js";
+function continuationHelp(verb: string): string {
+  const result = Bun.spawnSync([process.execPath, "-e", `import { continuationCommand } from './src/cli/continuation.ts'; await continuationCommand([${JSON.stringify(verb)}, '--help']);`]);
+  expect(result.exitCode).toBe(0);
+  return result.stdout.toString();
+}
+import { CONTINUATION_NODE_INPUT_FIELDS } from "../../src/continuation/domain.js";
+import { CONTINUATION_MUTATION_FIELDS } from "../../src/continuation/gateway.js";
+
+test("per-verb help includes authority, examples and all validated node fields", () => {
+  for (const verb of [...Object.keys(CONTINUATION_MUTATION_FIELDS), "show", "get", "list"]) {
+    const help = continuationHelp(verb);
+    expect(help).toContain(`wolfpack continuation ${verb}`);
+    expect(help).toContain("Authority:");
+    expect(help).toContain("Example:");
+  }
+  for (const verb of ["create", "add"]) {
+    const help = continuationHelp(verb);
+    for (const fields of Object.values(CONTINUATION_NODE_INPUT_FIELDS)) {
+      for (const field of fields) expect(help).toContain(`"${field}"`);
+    }
+    expect(help).toContain("16 items");
+    expect(help).toContain("32 steps");
+    expect(help).toContain("16 open decisions");
+    expect(help).toContain("32 resolved decisions");
+  }
+  expect(continuationHelp("decide")).toContain("env -u WOLFPACK_SESSION_ID");
+  expect(continuationHelp("decide")).toContain("dashboard");
+});
 const owner = Bun.randomUUIDv7(), opId = Bun.randomUUIDv7();
 test("rejected fields name every input and explain accepted finish flags", () => {
   expect(() => parseContinuationCommand(["finish", "record", "--result-ref", "/artifact", "--data", '{"extra":true,"goal":"wrong"}'], owner))

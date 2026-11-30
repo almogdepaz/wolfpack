@@ -1,3 +1,4 @@
+import { CONTINUATION_NODE_INPUT_FIELDS } from "../continuation/domain.js";
 import { CONTINUATION_MUTATION_FIELDS } from "../continuation/gateway.js";
 import { call } from "./api.js";
 import { print, printError } from "../terminal-output.js";
@@ -20,6 +21,37 @@ const FLAGS: Readonly<Record<string, string>> = {
   "--decision": "decisionId", "--action": "action", "--report-index": "reportIndex", "--new-owner": "newSessionId",
   "--state": "state", "--reason": "reason", "--op-id": "opId", "--expect-revision": "expectRevision",
 };
+export function continuationHelp(verb?: string): string {
+  const read = verb === "show" || verb === "get" || verb === "list";
+  const fields = verb && CONTINUATION_MUTATION_FIELDS[verb];
+  if (!verb || (!read && !fields)) return CONTINUATION_USAGE;
+  const flags = read ? ["--owner", "--owner-session <uuid>", "--json"] : [
+    ...Object.entries(FLAGS).filter(([, field]) => [...fields!, "opId", "expectRevision"].includes(field)).map(([flag]) => `${flag} <value>`), "--data <json>", "--json",
+  ];
+  const authority = read ? "any caller (read-only)" : ["decide", "set-state"].includes(verb) ? "human only" : ["create", "add"].includes(verb) ? "owner or human" : verb === "report" ? "owner or reporting child (own item only)" : "owner only";
+  const examples: Record<string, string> = {
+    create: '--goal "run checks" --data \'{"steps":[{"id":"check","title":"check","gate":"approved","rerun":"safe","approvalRef":"user approved checks"}]}\'',
+    add: '<id> --data \'{"items":[{"id":"review"}]}\'', bind: "<id> --item review --task <uuid>",
+    start: "<id> --step check", finish: "<id> --step check --attempt <start-op-id> --status succeeded --ref /project/check.log",
+    report: "<id> --item review --status completed --result-ref /project/review.json", consume: "<id> --item review --status completed",
+    escalate: '<id> --reason owner_request --data \'{"scope":{"kind":"record"}}\'',
+    decide: "<id> --decision <decision-id> --action approve", "set-state": "<id> --state paused", complete: "<id>",
+    show: "<id> --json", get: "<id> --json", list: "--owner-session <uuid>",
+  };
+  const lines = [`Usage: wolfpack continuation ${verb}${verb === "create" ? "" : read ? " [id]" : " <id>"}`, `Flags: ${flags.join(", ")}`,
+    `Authority: ${authority}. WOLFPACK_SESSION_ID identifies an agent, not a human.`,
+    `Example: ${verb === "decide" || verb === "set-state" ? "env -u WOLFPACK_SESSION_ID " : ""}wolfpack continuation ${verb} ${examples[verb]}`];
+  if (verb === "create" || verb === "add") {
+    const shape = Object.fromEntries(Object.entries(CONTINUATION_NODE_INPUT_FIELDS).map(([kind, names]) => [kind, [Object.fromEntries(names.map(name => [name, name === "after" ? ["dependency-id"] : `<${name}>`]))]]));
+    lines.push(`--data shape: ${JSON.stringify(shape)}`, "items require id; childSessionId, deadline and resultRef are optional. deadline: future, within 30 days; resultRef: absolute path. items do not have titles.",
+      "steps require id, title, gate (approved|human), rerun (safe|never). approved requires approvalRef; after and background are optional. background names an item.",
+      "never-rerun steps require a human gate. human gates open only when dependencies are satisfied; owners cannot approve them.",
+      "Limits: 16 items, 32 steps, 16 open decisions, 32 resolved decisions; 8 non-terminal records per owner; 64 KiB per record. Unknown item/step properties are rejected.");
+    if (verb === "add") lines.push('Optional edges: {"edges":[{"stepId":"pending-step","after":["dependency-id"]}]}');
+  }
+  if (verb === "decide") lines.push("Human approval: use env -u WOLFPACK_SESSION_ID as above, or the dashboard session row decision actions (Approve / Reject). No approval ahead of readiness.");
+  return lines.join("\n");
+}
 export interface ParsedContinuationCommand { path: string; method: "GET" | "POST"; json: boolean; body?: Record<string, unknown> }
 export function parseContinuationCommand(argv: readonly string[], callerSession: string | undefined): ParsedContinuationCommand {
   const verb = argv[0];
@@ -70,7 +102,7 @@ export function parseContinuationCommand(argv: readonly string[], callerSession:
     body: { ...(id && { id }), ...fields, ...(callerSession && { callerSession }), opId: fields.opId ?? Bun.randomUUIDv7() } };
 }
 export async function continuationCommand(argv: readonly string[]): Promise<number> {
-  if (argv.includes("--help") || argv[0] === "help") { print(CONTINUATION_USAGE); return 0; }
+  if (argv.includes("--help") || argv[0] === "help") { print(continuationHelp(argv[0] === "help" ? argv[1] : argv[0])); return 0; }
   let parsed: ParsedContinuationCommand;
   try { parsed = parseContinuationCommand(argv, process.env.WOLFPACK_SESSION_ID); }
   catch (error) { printError(error instanceof Error ? error.message : String(error)); return 2; }
