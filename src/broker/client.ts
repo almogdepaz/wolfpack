@@ -611,38 +611,29 @@ export class BrokerClient {
     // the shared stream after this caller reuses the in-flight subscription.
     this.pendingUnsubscribes.delete(sessionId);
     this.pendingSubscriptionCancellations.delete(sessionId);
+    this.activeSubscriptions.add(sessionId);
+    const pending = this.pendingSubscriptions.get(sessionId);
+    if (pending) return pending;
     this.snapshotSubscriptionOwners.delete(sessionId);
     // The plain subscription now owns the session: later snapshot calls start
     // a fresh group whose prior state includes it. Late settles of the old
     // group no-op through the group identity / owner checks.
     this.snapshotSubscribeGroups.delete(sessionId);
-    this.activeSubscriptions.add(sessionId);
-    if (opts.sinceSeq !== undefined) {
-      // Take max(prev, sinceSeq): never lower the floor below what we've
-      // already observed via OUTPUT_BINARY frames. A caller passing a stale
-      // sinceSeq would otherwise force redundant replay on reconnect.
-      // The broker handles redundancy gracefully but the duplicate bytes
-      // are wasted work.
-      const prev = this.activeSubscriptionSeq.get(sessionId);
-      const next = prev !== undefined && prev > opts.sinceSeq ? prev : opts.sinceSeq;
-      this.activeSubscriptionSeq.set(sessionId, next);
-    } else if (!this.activeSubscriptionSeq.has(sessionId)) {
-      this.activeSubscriptionSeq.set(sessionId, undefined);
-    }
+    if (!this.activeSubscriptionSeq.has(sessionId)) this.activeSubscriptionSeq.set(sessionId, undefined);
+    const sinceSeq = this.wireReplayFloor(opts.sinceSeq);
 
-    const pending = this.pendingSubscriptions.get(sessionId);
-    if (pending) return pending;
-
-    const attempt = this.issueSubscribe(sessionId, opts)
+    const attempt = this.issueSubscribe(sessionId, sinceSeq, opts.timeoutMs)
       .then(response => {
         // With no since_seq the broker promises only bytes AFTER this cut.
         // A replay subscriber still needs every promised frame through it.
         const joining = this.snapshotSubscribeGroups.get(sessionId);
         const stillOwnsStream = !this.snapshotSubscriptionOwners.has(sessionId) ||
           (joining?.wasActive && joining.priorOwner === undefined && joining.lastSucceededOwner === undefined);
-        if (opts.sinceSeq === undefined && this.activeSubscriptions.has(sessionId) && stillOwnsStream &&
+        if (this.activeSubscriptions.has(sessionId) && stillOwnsStream &&
             this.pendingSubscriptions.get(sessionId) === attempt) {
-          this.establishSubscriptionCut(sessionId, (response.payload as Record<string, unknown> | undefined)?.current_seq);
+          const cut = sinceSeq === undefined ? (response.payload as Record<string, unknown> | undefined)?.current_seq
+            : sinceSeq;
+          this.establishSubscriptionCut(sessionId, cut);
         }
         return response;
       })
@@ -818,7 +809,7 @@ export class BrokerClient {
       const ids = Array.from(this.activeSubscriptions);
       for (const sessionId of ids) {
         const sinceSeq = this.activeSubscriptionSeq.get(sessionId);
-        this.issueSubscribe(sessionId, { sinceSeq }).catch((err) => {
+        this.issueSubscribe(sessionId, this.wireReplayFloor(sinceSeq)).catch((err) => {
           if (this.connectionGeneration !== generation || this.state !== "connected") return;
           this.failResubscribe(sessionId, err);
         });
@@ -832,25 +823,18 @@ export class BrokerClient {
     });
   }
 
-  private issueSubscribe(
-    sessionId: string,
-    opts: { sinceSeq?: bigint; timeoutMs?: number },
-  ): Promise<ControlResponse> {
-    const params: Record<string, unknown> = { session_id: sessionId };
-    if (opts.sinceSeq !== undefined) {
-      // Protocol field is JSON number (broker expects u64). Guard against
-      // bigint→Number precision loss past MAX_SAFE_INTEGER.
-      const maxSafeSeq = BigInt(Number.MAX_SAFE_INTEGER);
-      if (opts.sinceSeq > maxSafeSeq) {
-        process.emitWarning(
-          `[broker-client] sinceSeq=${opts.sinceSeq} exceeds Number.MAX_SAFE_INTEGER; clamping subscribe.since_seq to ${Number.MAX_SAFE_INTEGER}`,
-        );
-        params.since_seq = Number.MAX_SAFE_INTEGER;
-      } else {
-        params.since_seq = Number(opts.sinceSeq);
-      }
+  private wireReplayFloor(sinceSeq: bigint | undefined): number | undefined {
+    if (sinceSeq === undefined) return undefined;
+    if (sinceSeq > BigInt(Number.MAX_SAFE_INTEGER)) {
+      process.emitWarning(`[broker-client] sinceSeq=${sinceSeq} exceeds Number.MAX_SAFE_INTEGER; clamping subscribe.since_seq to ${Number.MAX_SAFE_INTEGER}`);
+      return Number.MAX_SAFE_INTEGER;
     }
-    return this.request("subscribe", params, { timeoutMs: opts.timeoutMs }).then((resp) => {
+    return Number(sinceSeq);
+  }
+
+  private issueSubscribe(sessionId: string, sinceSeq: number | undefined, timeoutMs?: number): Promise<ControlResponse> {
+    const params = { session_id: sessionId, since_seq: sinceSeq };
+    return this.request("subscribe", params, { timeoutMs }).then((resp) => {
       if (resp.status !== "ok") {
         throw new BrokerSubscribeError(
           resp.error?.code ?? "unknown",
@@ -975,7 +959,7 @@ export class BrokerClient {
           if (this.activeSubscriptions.has(sessionId) && this.state === "connected") {
             const sinceSeq = this.activeSubscriptionSeq.get(sessionId);
             const generation = this.connectionGeneration;
-            this.issueSubscribe(sessionId, { sinceSeq }).catch((err) => {
+            this.issueSubscribe(sessionId, this.wireReplayFloor(sinceSeq)).catch((err) => {
               if (this.connectionGeneration !== generation || this.state !== "connected") return;
               this.failResubscribe(sessionId, err);
             });

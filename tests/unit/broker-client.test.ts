@@ -975,7 +975,7 @@ describe("BrokerClient: subscribe/unsubscribe RPC", () => {
    * explicitly (tests answer in issue order, as a real broker does);
    * `unsubscribe` is answered ok immediately and counted.
    */
-  function manualAnswers(server: MockServer): {
+  function manualAnswers(server: MockServer, subscribeWatermark = 4): {
     held: Array<{ method: string; answer: (outcome: "ok" | string) => void }>;
     unsubscribes: () => number;
   } {
@@ -991,7 +991,7 @@ describe("BrokerClient: subscribe/unsubscribe RPC", () => {
         method: req.method,
         answer: outcome => {
           const payload = req.method === "subscribe"
-            ? { kind: "subscribe", ok: true, current_seq: 4, replay_truncated: false }
+            ? { kind: "subscribe", ok: true, current_seq: subscribeWatermark, replay_truncated: false }
             : { kind: req.method, snapshot: { seq: 5 }, current_seq: 5, replay_truncated: false };
           server.send(sock, {
             kind: FRAME_KIND_CONTROL_RESPONSE,
@@ -1126,6 +1126,41 @@ describe("BrokerClient: subscribe/unsubscribe RPC", () => {
     });
   }
 
+  for (const sinceSeq of [4n, 5n]) {
+    test(`successful replacement replay since ${sinceSeq} settles only the exit it covers`, async () => {
+      const seen: string[] = [];
+      const { server, client } = await bootClientToServer({ onEvent: event => seen.push(event.event) });
+      const { held } = manualAnswers(server, 5);
+      const initial = client.subscribe(SAMPLE_UUID, { sinceSeq: 2n });
+      await waitFor(() => held.length === 1);
+      held[0]!.answer("ok");
+      await initial;
+      client.subscribeOutput(SAMPLE_UUID, frame => seen.push(String(frame.seq)));
+      server.broadcast({ kind: FRAME_KIND_EVENT, value: { event: "session_exited", session_id: SAMPLE_UUID, final_seq: "5" } });
+      // This next event fences dispatch of the preceding exit on the same socket.
+      server.broadcast({ kind: FRAME_KIND_EVENT, value: { event: "snapshot_invalidated", session_id: SAMPLE_UUID } });
+      await waitFor(() => seen.includes("snapshot_invalidated"));
+      expect(seen).toEqual(["snapshot_invalidated"]);
+      const replacement = client.subscribe(SAMPLE_UUID, { sinceSeq });
+      await waitFor(() => held.length === 2);
+      // A coalesced request does not establish a second replay cut.
+      const joined = sinceSeq === 4n ? client.subscribe(SAMPLE_UUID, { sinceSeq: 10n }) : undefined;
+      const beforeSuccess = client.outputSequence(SAMPLE_UUID);
+      held[1]!.answer("ok");
+      await Promise.all([replacement, joined]);
+      expect(beforeSuccess).toBe(2n);
+      expect(client.outputSequence(SAMPLE_UUID)).toBe(sinceSeq);
+      if (sinceSeq === 4n) {
+        expect(seen).toEqual(["snapshot_invalidated"]);
+        server.broadcast({ kind: FRAME_KIND_OUTPUT_BINARY, value: { sessionId: SAMPLE_UUID, seq: 5n, data: new Uint8Array([5]) } });
+        await waitFor(() => seen.includes("5"));
+        expect(seen).toEqual(["snapshot_invalidated", "5", "session_exited"]);
+      } else {
+        expect(seen).toEqual(["snapshot_invalidated", "session_exited"]);
+      }
+    });
+  }
+
   test("a failed snapshot does not strand the concurrent live subscriber's cut", async () => {
     const events: string[] = [];
     const { server, client } = await bootClientToServer({ onEvent: event => events.push(event.event) });
@@ -1210,6 +1245,7 @@ describe("BrokerClient: subscribe/unsubscribe RPC", () => {
 
     expect(captured).not.toBeNull();
     expect(captured!.since_seq).toBe(Number.MAX_SAFE_INTEGER);
+    expect(client.outputSequence(SAMPLE_UUID)).toBe(BigInt(Number.MAX_SAFE_INTEGER));
   });
 
   test("unsubscribe issues an unsubscribe RPC and drops from the active set", async () => {
