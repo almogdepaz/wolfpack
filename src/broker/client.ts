@@ -280,6 +280,7 @@ export class BrokerClient {
     this.failPending(new BrokerNotConnectedError("broker client closed"));
     this.activeSubscriptions.clear();
     this.activeSubscriptionSeq.clear();
+    for (const sessionId of this.pendingExitEvents.keys()) this.releaseExitIfComplete(sessionId);
     this.pendingSubscriptions.clear();
     this.pendingUnsubscribes.clear();
     this.pendingSubscriptionCancellations.clear();
@@ -523,14 +524,12 @@ export class BrokerClient {
       const code = response.error?.code ?? "internal_error";
       throw new BrokerSubscribeError(code, response.error?.message ?? `${method} failed`);
     }
+    const currentOwner = this.snapshotSubscriptionOwners.get(sessionId);
+    const currentGroup = currentOwner !== undefined && group.owners.has(currentOwner);
     group.lastSucceededOwner = owner;
     this.settleSnapshotSubscribe(sessionId, group);
     const seq = snapshotSeqOf((response.payload ?? {}) as Record<string, unknown>);
-    if (typeof seq === "number" && Number.isSafeInteger(seq) && seq >= 0) {
-      const snapshotSeq = BigInt(seq);
-      const observed = this.activeSubscriptionSeq.get(sessionId);
-      this.activeSubscriptionSeq.set(sessionId, observed !== undefined && observed > snapshotSeq ? observed : snapshotSeq);
-    }
+    if (currentGroup) this.establishSubscriptionCut(sessionId, seq);
     return {
       response,
       cancel: async () => {
@@ -584,6 +583,7 @@ export class BrokerClient {
     else this.snapshotSubscriptionOwners.set(sessionId, group.priorOwner);
     if (!group.wasActive) this.activeSubscriptions.delete(sessionId);
     if (!group.hadSeq) this.activeSubscriptionSeq.delete(sessionId);
+    this.releaseExitIfComplete(sessionId);
   }
 
   /**
@@ -634,6 +634,18 @@ export class BrokerClient {
     if (pending) return pending;
 
     const attempt = this.issueSubscribe(sessionId, opts)
+      .then(response => {
+        // With no since_seq the broker promises only bytes AFTER this cut.
+        // A replay subscriber still needs every promised frame through it.
+        const joining = this.snapshotSubscribeGroups.get(sessionId);
+        const stillOwnsStream = !this.snapshotSubscriptionOwners.has(sessionId) ||
+          (joining?.wasActive && joining.priorOwner === undefined && joining.lastSucceededOwner === undefined);
+        if (opts.sinceSeq === undefined && this.activeSubscriptions.has(sessionId) && stillOwnsStream &&
+            this.pendingSubscriptions.get(sessionId) === attempt) {
+          this.establishSubscriptionCut(sessionId, (response.payload as Record<string, unknown> | undefined)?.current_seq);
+        }
+        return response;
+      })
       .catch((error: unknown) => {
         this.clearSubscriptionState(sessionId);
         throw error;
@@ -672,9 +684,10 @@ export class BrokerClient {
       return;
     }
 
+    // Queue the detach before exit callbacks can subscribe again.
+    const detach = this.state === "connected" ? this.request("unsubscribe", { session_id: sessionId }, opts) : undefined;
     this.clearSubscriptionState(sessionId);
-    if (this.state !== "connected") return;
-    await this.request("unsubscribe", { session_id: sessionId }, opts);
+    await detach;
   }
 
   /**
@@ -730,12 +743,23 @@ export class BrokerClient {
     return this.activeSubscriptionSeq.get(sessionId);
   }
 
-  private clearSubscriptionState(sessionId: string): void {
+  private establishSubscriptionCut(sessionId: string, seq: unknown): void {
+    if (typeof seq !== "number" || !Number.isSafeInteger(seq) || seq < 0) return;
+    const cut = BigInt(seq);
+    const observed = this.activeSubscriptionSeq.get(sessionId);
+    if (observed === undefined || observed < cut) this.activeSubscriptionSeq.set(sessionId, cut);
+    this.releaseExitIfComplete(sessionId);
+  }
+
+  private clearSubscriptionState(sessionId: string, notifyLoss?: () => void): void {
     this.snapshotSubscriptionOwners.delete(sessionId);
     this.activeSubscriptions.delete(sessionId);
     this.activeSubscriptionSeq.delete(sessionId);
     this.pendingOutput.delete(sessionId);
     this.pendingOutputBytes.delete(sessionId);
+    const exit = this.pendingExitEvents.get(sessionId);
+    this.pendingExitEvents.delete(sessionId);
+    try { notifyLoss?.(); } finally { if (exit) this.emitEvent(exit.event); }
   }
 
   // ── Internals ──
@@ -796,17 +820,16 @@ export class BrokerClient {
         const sinceSeq = this.activeSubscriptionSeq.get(sessionId);
         this.issueSubscribe(sessionId, { sinceSeq }).catch((err) => {
           if (this.connectionGeneration !== generation || this.state !== "connected") return;
-          this.clearSubscriptionState(sessionId);
-          if (this.onResubscribeErrorCb) {
-            try {
-              this.onResubscribeErrorCb(sessionId, toError(err));
-            } catch {
-              // swallow — resubscribe-error callbacks must not crash transport
-            }
-          }
+          this.failResubscribe(sessionId, err);
         });
       }
     }
+  }
+
+  private failResubscribe(sessionId: string, error: unknown): void {
+    this.clearSubscriptionState(sessionId, () => {
+      try { this.onResubscribeErrorCb?.(sessionId, toError(error)); } catch { /* subscriber isolation */ }
+    });
   }
 
   private issueSubscribe(
@@ -885,7 +908,7 @@ export class BrokerClient {
     const pending = this.pendingExitEvents.get(sessionId);
     if (!pending) return;
     const delivered = this.activeSubscriptionSeq.get(sessionId) ?? 0n;
-    if (delivered < pending.finalSeq) return;
+    if (this.activeSubscriptions.has(sessionId) && delivered < pending.finalSeq) return;
     this.pendingExitEvents.delete(sessionId);
     this.emitEvent(pending.event);
   }
@@ -926,8 +949,7 @@ export class BrokerClient {
               this.pendingOutput.set(sessionId, buffered);
               this.pendingOutputBytes.set(sessionId, bytes + frame.value.data.byteLength);
             } else {
-              this.clearSubscriptionState(sessionId);
-              this.onReplayTruncatedCb?.(sessionId);
+              this.clearSubscriptionState(sessionId, () => this.onReplayTruncatedCb?.(sessionId));
             }
           }
           this.releaseExitIfComplete(sessionId);
@@ -955,10 +977,7 @@ export class BrokerClient {
             const generation = this.connectionGeneration;
             this.issueSubscribe(sessionId, { sinceSeq }).catch((err) => {
               if (this.connectionGeneration !== generation || this.state !== "connected") return;
-              this.clearSubscriptionState(sessionId);
-              if (this.onResubscribeErrorCb) {
-                try { this.onResubscribeErrorCb(sessionId, toError(err)); } catch { /* swallow */ }
-              }
+              this.failResubscribe(sessionId, err);
             });
           }
           if (this.onSubscriptionDroppedCb) {

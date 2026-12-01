@@ -615,7 +615,7 @@ describe("BrokerClient: subscribe/unsubscribe RPC", () => {
     expect(subscribed).toEqual([SAMPLE_UUID]);
     expect(client.isSubscribed(SAMPLE_UUID)).toBe(true);
     expect(client.activeSubscriptionCount()).toBe(1);
-    expect(client.outputSequence(SAMPLE_UUID)).toBeUndefined();
+    expect(client.outputSequence(SAMPLE_UUID)).toBe(0n);
   });
 
   test("re-attach during an in-flight subscription preserves the active broker stream", async () => {
@@ -1107,6 +1107,59 @@ describe("BrokerClient: subscribe/unsubscribe RPC", () => {
     await waitFor(() => sinceSeqs.length === 2);
     expect(sinceSeqs).toEqual([undefined, 42]);
   });
+
+  for (const operation of ["live", "snapshot", "rollback"] as const) {
+    test(`parked exit settles at the ${operation} subscription boundary`, async () => {
+      const events: string[] = [];
+      const { client, server } = await bootClientToServer({ onEvent: event => events.push(event.event) });
+      const { held } = manualAnswers(server);
+      const pending = operation === "live" ? client.subscribe(SAMPLE_UUID) : client.snapshotSubscribe(SAMPLE_UUID);
+      await waitFor(() => held.length === 1);
+      server.broadcast({ kind: FRAME_KIND_EVENT, value: { event: "session_exited", session_id: SAMPLE_UUID,
+        final_seq: operation === "live" ? "4" : "5", exit_code: 0 } });
+      held[0]!.answer(operation === "rollback" ? "internal_error" : "ok");
+      if (operation === "rollback") await expect(pending).rejects.toThrow("internal_error");
+      else await pending;
+      expect(events).toEqual(["session_exited"]);
+    });
+  }
+
+  test("a failed snapshot does not strand the concurrent live subscriber's cut", async () => {
+    const events: string[] = [];
+    const { server, client } = await bootClientToServer({ onEvent: event => events.push(event.event) });
+    const { held } = manualAnswers(server);
+    const live = client.subscribe(SAMPLE_UUID);
+    await waitFor(() => held.length === 1);
+    const joining = client.snapshotSubscribe(SAMPLE_UUID);
+    await waitFor(() => held.length === 2);
+    held[0]!.answer("ok");
+    await live;
+    server.broadcast({ kind: FRAME_KIND_EVENT, value: { event: "session_exited", session_id: SAMPLE_UUID, final_seq: "4" } });
+    held[1]!.answer("internal_error");
+    await expect(joining).rejects.toThrow("internal_error");
+    expect(events).toEqual(["session_exited"]);
+    expect(client.outputSequence(SAMPLE_UUID)).toBe(4n);
+  });
+
+  for (const release of ["unsubscribe", "cancelSubscription"] as const) {
+    test(`${release} releases a parked exit without skipping replay while subscribed`, async () => {
+      const seen: string[] = [];
+      const { server, client } = await bootClientToServer({ onEvent: event => seen.push(event.event) });
+      const { held } = manualAnswers(server);
+      const pending = client.subscribe(SAMPLE_UUID, { sinceSeq: 2n });
+      await waitFor(() => held.length === 1);
+      held[0]!.answer("ok"); // current_seq=4, but frames 3 and 4 are owed
+      await pending;
+      const off = client.subscribeOutput(SAMPLE_UUID, frame => seen.push(String(frame.seq)));
+      server.broadcast({ kind: FRAME_KIND_EVENT, value: { event: "session_exited", session_id: SAMPLE_UUID, final_seq: "4" } });
+      server.broadcast({ kind: FRAME_KIND_OUTPUT_BINARY, value: { sessionId: SAMPLE_UUID, seq: 3n, data: new Uint8Array([3]) } });
+      await waitFor(() => seen.includes("3"));
+      expect(seen).toEqual(["3"]);
+      off();
+      await client[release](SAMPLE_UUID);
+      expect(seen).toEqual(["3", "session_exited"]);
+    });
+  }
 
   test("session exit waits for its final output sequence barrier", async () => {
     const observed: string[] = [];
