@@ -8,6 +8,9 @@
  *    the last 60 s, and the setting allows it;
  * 3. otherwise the parent inbox only (phase 1 already appended the event).
  *
+ * A queued event that the parent already received itself (the `agent wait`
+ * reply) is dropped before the next note: the note would only repeat it.
+ *
  * Runtime `done`, `blocked` (a runtime input request such as a permission
  * prompt) and an explicit `killed` exit are never typed: none is a task
  * outcome or task question, and a typed note starts a parent model turn.
@@ -84,6 +87,8 @@ export interface ChildEventDeliveryDeps {
   send(sessionId: string, sessionName: string, text: string, writeGuard: SessionSendWriteGuard): Promise<SessionSendObservationResult>;
   typedNotesEnabled(): boolean;
   lastViewerInputAt(sessionId: string): number | undefined;
+  /** The parent already received this event (`agent wait`); a note must not repeat it. */
+  childEventConsumed(payload: ChildEventPayload): boolean;
   now(): number;
 }
 
@@ -161,7 +166,8 @@ export function createChildEventDelivery(deps: ChildEventDeliveryDeps): ChildEve
     }
     for (const [sessionId, entry] of pending) {
       if (entry.inFlight) continue;
-      entry.items = entry.items.filter(item => now - item.queuedAt <= CHILD_EVENT_NOTE_LIMITS.PENDING_TTL_MS);
+      entry.items = entry.items.filter(item =>
+        now - item.queuedAt <= CHILD_EVENT_NOTE_LIMITS.PENDING_TTL_MS && !deps.childEventConsumed(item.payload));
       if (entry.items.length === 0) pending.delete(sessionId);
     }
   };
@@ -191,10 +197,23 @@ export function createChildEventDelivery(deps: ChildEventDeliveryDeps): ChildEve
    * The observation guards, checked again at each write (review A2-1): the
    * parent can start working, block or get viewer input after it was observed.
    * The backend refuses a dead parent itself.
+   *
+   * The first check precedes the note text; every later check of the same send
+   * follows written text. Only the first check also refuses a batch that the
+   * parent received meanwhile (an `agent wait` reply during the send): nothing
+   * is written yet, so the batch goes back to the queue and the next prune
+   * drops the received events. A later refusal would leave the written text
+   * unsent in the parent input, so after the text only the status guards apply.
    */
-  const writeGuard = (sessionId: string): SessionSendWriteGuard => rootStatus =>
-    rootStatus !== undefined && NOTE_PROGRAM_STATES.has(rootStatus.state)
-    && deps.typedNotesEnabled() && viewerQuiet(sessionId, deps.now());
+  const writeGuard = (sessionId: string, batch: readonly QueuedEvent[]): SessionSendWriteGuard => {
+    let beforeText = true;
+    return rootStatus => {
+      const batchFresh = !beforeText || !batch.some(item => deps.childEventConsumed(item.payload));
+      beforeText = false;
+      return batchFresh && rootStatus !== undefined && NOTE_PROGRAM_STATES.has(rootStatus.state)
+        && deps.typedNotesEnabled() && viewerQuiet(sessionId, deps.now());
+    };
+  };
 
   const flush = async (parent: ParentObservation, entry: PendingNotes) => {
     // Take the batch out of the queue: events that arrive during the send wait
@@ -213,7 +232,7 @@ export function createChildEventDelivery(deps: ChildEventDeliveryDeps): ChildEve
     lastNoteAt.set(parent.sessionId, deps.now());
     let result: SessionSendObservationResult | undefined;
     try {
-      result = await deps.send(parent.sessionId, parent.name, text, writeGuard(parent.sessionId));
+      result = await deps.send(parent.sessionId, parent.name, text, writeGuard(parent.sessionId, batch));
     } catch (error) {
       log.warn("typed child-event note failed; not retyped", { parent: parent.name, error: errMsg(error) });
     } finally {

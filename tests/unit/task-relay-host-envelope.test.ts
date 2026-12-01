@@ -189,6 +189,7 @@ test("a worker reset before the envelope was posted falls back to one typed note
       },
       typedNotesEnabled: () => true,
       lastViewerInputAt: () => undefined,
+      childEventConsumed: () => false,
       now: () => NOW,
     });
     const parentId = randomUUID();
@@ -237,6 +238,7 @@ test("a relay that accepted and then reset gives one relay delivery and no typed
     },
     typedNotesEnabled: () => true,
     lastViewerInputAt: () => undefined,
+    childEventConsumed: () => false,
     now: () => NOW,
   });
   const observeIdleParent = async () => {

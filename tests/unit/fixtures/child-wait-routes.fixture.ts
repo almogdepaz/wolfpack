@@ -7,7 +7,7 @@ const { MockBackend } = await import("../../../src/server/mock-backend.ts");
 const { EventBus } = await import("../../../src/event-bus.ts");
 const { createServerContext } = await import("../../../src/server/context.ts");
 const { createSessionControlRoutes } = await import("../../../src/server/session-control-routes.ts");
-const { clearParentInbox, PARENT_INBOX_BOOT_ID } = await import("../../../src/server/parent-inbox.ts");
+const { clearParentInbox, isChildEventConsumed, listParentNotifications, PARENT_INBOX_BOOT_ID } = await import("../../../src/server/parent-inbox.ts");
 
 type Handler = (req: IncomingMessage, res: ServerResponse) => unknown;
 
@@ -39,6 +39,7 @@ let ctx = createServerContext({ backend, events: new EventBus() });
 let routes = createSessionControlRoutes(ctx);
 let children = routes["GET /api/session-control/children"] as Handler;
 let wait = routes["GET /api/session-control/children/wait"] as Handler;
+let inbox = routes["GET /api/session-control/inbox"] as Handler;
 afterEach(async () => { await ctx.close(); });
 
 const loadSettings = () => ({ agentCmd: "claude" });
@@ -66,6 +67,7 @@ beforeEach(async () => {
   routes = createSessionControlRoutes(ctx);
   children = routes["GET /api/session-control/children"] as Handler;
   wait = routes["GET /api/session-control/children/wait"] as Handler;
+  inbox = routes["GET /api/session-control/inbox"] as Handler;
   clearParentInbox(parent.wolfpackSessionId);
 });
 
@@ -165,4 +167,68 @@ test("wait all rereads a settled children snapshot that a child event invalidate
     backend.list = list;
     backend.setSessionAlive("late", false);
   }
+});
+
+test("a child event that wait returned to the parent is not typed into the parent again", async () => {
+  const sends: string[] = [];
+  const stopDelivery = ctx.childEventDelivery.startChildEventDelivery({
+    hostEnvelope: async () => ({ kind: "unsupported" }),
+    send: async (_sessionId, _sessionName, text) => {
+      sends.push(text);
+      return { delivery: "delivered", outcome: "submitted", observedMs: 1 };
+    },
+    typedNotesEnabled: () => true,
+    lastViewerInputAt: () => undefined,
+    childEventConsumed: isChildEventConsumed,
+    now: Date.now,
+  });
+  const observeParent = (state: "working" | "idle") => ctx.childEventDelivery.observeChildEventParent({
+    sessionId: parent.wolfpackSessionId,
+    name: "lead",
+    alive: true,
+    runtimeState: { state, authority: "program", freshness: "fresh", stale: false },
+  });
+  try {
+    observe("working");
+    observeParent("working");
+    ctx.childEvents.childMessageEvent(parent.wolfpackSessionId, "worker", "report ready", publish);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const [entry] = listParentNotifications(parent.wolfpackSessionId);
+    // Another reader of the parent inbox does not consume the event.
+    expect((await get(inbox, "/api/session-control/inbox?session=lead").reply).status).toBe(200);
+    expect(isChildEventConsumed(entry!.childEvent!)).toBe(false);
+
+    const response = await get(wait, "/api/session-control/children/wait?session=lead&children=any&timeoutMs=1000").reply;
+    expect(response.body).toMatchObject({ outcome: "events", events: [{ event: "message", message: "report ready" }] });
+    expect(isChildEventConsumed(entry!.childEvent!)).toBe(true);
+
+    // The parent ends its turn: the event it already read is not typed.
+    observeParent("idle");
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(sends).toEqual([]);
+    expect(ctx.childEventDelivery.hasPendingChildEventNotes()).toBe(false);
+
+    // A later event that no wait returned is still typed.
+    ctx.childEvents.childMessageEvent(parent.wolfpackSessionId, "worker", "second report", publish);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    observeParent("idle");
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(sends).toHaveLength(1);
+    expect(sends[0]).toContain("worker message");
+  } finally {
+    stopDelivery();
+  }
+});
+
+test("a wait whose client went away after it resolved consumes nothing", async () => {
+  observe("working");
+  const pending = get(wait, "/api/session-control/children/wait?session=lead&children=any&timeoutMs=1000");
+  await new Promise(resolve => setTimeout(resolve, 10));
+  // The event resolves the wait; the client closes before the route continues.
+  ctx.childEvents.childMessageEvent(parent.wolfpackSessionId, "worker", "report ready", publish);
+  pending.close();
+  const raced = await Promise.race([pending.reply.then(() => "replied"), new Promise(resolve => setTimeout(() => resolve("silent"), 100))]);
+  expect(raced).toBe("silent");
+  const [entry] = listParentNotifications(parent.wolfpackSessionId);
+  expect(isChildEventConsumed(entry!.childEvent!)).toBe(false);
 });
