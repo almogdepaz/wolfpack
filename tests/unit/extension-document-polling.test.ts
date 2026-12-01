@@ -104,6 +104,28 @@ describe("SharedDocumentPoller", () => {
     poller.dispose();
   });
 
+  test("an aborted read cannot publish after the view resumes", async () => {
+    let finish!: () => void;
+    const states: string[] = [];
+    const revisions: number[] = [];
+    const poller = new SharedDocumentPoller({
+      read: () => new Promise(resolve => { finish = () => resolve({ document: {}, revision: 1 }); }),
+      onState: state => states.push(state),
+    });
+    try {
+      poller.subscribe((_value, revision) => revisions.push(revision));
+      await wait();
+      poller.setPaused(true);
+      poller.setPaused(false);
+      finish();
+      await wait();
+      expect(states).toEqual(["paused"]);
+      expect(revisions).toEqual([0]);
+    } finally {
+      poller.dispose();
+    }
+  });
+
   test("aborts an in-flight read when visibility pauses the exact document key", async () => {
     let aborts = 0;
     const poller = new SharedDocumentPoller({
