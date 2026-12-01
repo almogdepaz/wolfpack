@@ -62,7 +62,7 @@ import type { ControlResponse, EventBody, OutputBinaryFrame } from "../broker/co
 import type { SessionInspectionResult } from "../session-status-contract.js";
 import { SESSION_EXIT_REASON, WOLFPACK_EVENT_KIND, type SessionExitReason } from "../events-contract.js";
 import { publishEvent } from "../event-bus.js";
-import { notifyProgramStatusChanged } from "./program-status-signal.js";
+import { notifyProgramStatusChanged, nextSessionFactMark, notifySessionTable, type ContinuationSessionSeed } from "./program-status-signal.js";
 import {
   AGENT_KIND,
   detectAgentKindFromCommandArgs,
@@ -646,6 +646,7 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
   async listSessionFacts(): Promise<SessionListFact[]> {
     const trackedBefore = this.childEvents.childTrackingMark();
     const tableMark = this.sessionDeath.sessionTableMark();
+    const continuationMark = nextSessionFactMark();
     const sessions = await this.brokerSessions();
     const identitySessions: Array<{
       wolfpackSessionId: string;
@@ -701,6 +702,7 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
     this.childEvents.reconcileChildEvents(liveIds, { trackedBefore, exitReason: id => this.tableExitReason(id), publish: this.emitEvent });
     // Same evidence for the cleanup cascade: a parent dead or gone in this table died.
     this.sessionDeath.noteSessionTable(liveIds, tableMark);
+    notifySessionTable(facts, continuationMark, this.sessionDeath);
     return facts;
   }
 
@@ -1725,8 +1727,9 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
         // Refresh runtime state now; the root record also rides on
         // list_sessions, so the observer's poll remains the fallback.
         if (typeof event.session_id === "string") {
-          this.publishProgramStatus(event.session_id, parseBrokerProgramStatusRecord(event.program_status));
-          notifyProgramStatusChanged(event.session_id);
+          const root = parseBrokerProgramStatusRecord(event.program_status);
+          this.publishProgramStatus(event.session_id, root);
+          notifyProgramStatusChanged(event.session_id, root, this.sessionDeath);
         }
         return;
     }
@@ -2116,6 +2119,12 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
       throw new BrokerRpcError("invalid_snapshot", "broker returned no snapshot payload");
     }
     return snapshot as SnapshotPayload;
+  }
+
+  async seedContinuationSession(sessionId: string): Promise<ContinuationSessionSeed> {
+    const session = await this.exactSessionInfo(sessionId);
+    const programStatus = parseBrokerProgramStatusRecord(session.program_status);
+    return { sessionId, name: session.name, projectPath: session.cwd, alive: session.alive, ...(programStatus && { programStatus }) };
   }
 
   private async exactSessionInfo(sessionId: string, timeoutMs?: number): Promise<BrokerSessionInfo> {

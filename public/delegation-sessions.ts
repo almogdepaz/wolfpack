@@ -41,6 +41,7 @@ export interface DelegationQuietAlert {
 
 export interface DelegationSessionLike {
   readonly name: string;
+  readonly continuation?: import("../src/continuation-projection").ContinuationOwnerSummary;
   readonly organization?: SessionOrganizationProjection;
   readonly lastLine?: string;
   readonly identity?: DelegationSessionIdentity;

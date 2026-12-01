@@ -75,6 +75,17 @@ export interface ParentObservation {
   };
 }
 
+export interface ContinuationPointer {
+  readonly recordId: string; readonly revision: number; readonly key: string; readonly nodeId: string;
+  readonly reason: "outcome_ready" | "open_attempt" | "child_ended" | "item_overdue" | "approved_step" | "dead_end";
+}
+export interface ContinuationProvider {
+  take(parentSessionId: string, now: number): Promise<readonly ContinuationPointer[]>;
+  commit(parentSessionId: string, keys: readonly ContinuationPointer[], result: SessionSendObservationResult | undefined): Promise<void>;
+  allows?(parentSessionId: string, keys: readonly ContinuationPointer[]): Promise<boolean>;
+}
+export type ChildEventFlushResult = { kind: "sent" | "busy" | "nothing_due" } | { kind: "rate_limited"; untilMs: number } | { kind: "refused"; reason: string };
+
 export interface ChildEventDeliveryDeps {
   hostEnvelope(input: VolatileHostEnvelopeRequest): Promise<VolatileHostEnvelopeResult>;
   /**
@@ -85,6 +96,10 @@ export interface ChildEventDeliveryDeps {
   typedNotesEnabled(): boolean;
   lastViewerInputAt(sessionId: string): number | undefined;
   now(): number;
+  resolveParent?(sessionId: string): ParentObservation | undefined;
+  continuation?: ContinuationProvider;
+  onSlotFree?(sessionId: string): void;
+  quietUntil?: number;
 }
 
 interface QueuedEvent {
@@ -98,8 +113,7 @@ interface PendingNotes {
   /** Waiting events dropped by the `PENDING` bound, counted in the next note. */
   dropped: number;
   attempts: number;
-  /** The note being sent. Its events are not in `items`, so new arrivals never displace them. */
-  inFlight: boolean;
+
 }
 
 export interface ChildEventDeliveryService {
@@ -109,6 +123,8 @@ export interface ChildEventDeliveryService {
   observeParent(parent: ParentObservation): void;
   /** True while some parent has queued notes; keeps the observer running. */
   hasPending(): boolean;
+  flush(parentSessionId: string): Promise<ChildEventFlushResult>;
+  dispose(): void;
 }
 
 function sanitizedName(name: string): string {
@@ -150,17 +166,51 @@ export function childEventNoteText(payloads: readonly ChildEventPayload[], dropp
   return `${NOTE_PREFIX} ${listed.join("; ")}${more > 0 ? `; +${more} more` : ""} ${NOTE_SUFFIX}`;
 }
 
+export function continuationNoteText(pointers: readonly ContinuationPointer[]): string {
+  const displayed = pointers.slice(0, 2).map(pointer => `${pointer.recordId}@${pointer.revision} ${pointer.nodeId} ${pointer.reason}`).join("; ");
+  const more = pointers.length > 2 ? `; +${pointers.length - 2} more` : "";
+  return `[wolfpack] continuation ${displayed}${more}. Run wolfpack continuation show --owner --json. Reconcile artifact digests, then advance only approved ready steps. Stop only for human blockers, pause, or completion.`;
+}
+
 export function createChildEventDelivery(deps: ChildEventDeliveryDeps): ChildEventDeliveryService {
   const pending = new Map<string, PendingNotes>();
   /** Kept apart from the queue: an emptied queue must not reset the rate limit. */
   const lastNoteAt = new Map<string, number>();
+  const slots = new Map<string, { inFlight: boolean; notify: boolean; timer?: ReturnType<typeof setTimeout> }>();
+  const observations = new Map<string, ParentObservation>();
+  let disposed = false;
+  const slotFor = (id: string) => {
+    let slot = slots.get(id);
+    if (!slot) { slot = { inFlight: false, notify: false }; slots.set(id, slot); }
+    return slot;
+  };
+  const signalSlotFree = (id: string) => {
+    const slot = slotFor(id);
+    if (!slot.notify || disposed) return;
+    if (!deps.onSlotFree) { slot.notify = false; return; }
+    const until = (lastNoteAt.get(id) ?? -Infinity) + CHILD_EVENT_NOTE_LIMITS.MIN_INTERVAL_MS;
+    if (until > deps.now()) {
+      if (!slot.timer) {
+        slot.timer = setTimeout(() => { slot.timer = undefined; signalSlotFree(id); }, Math.min(until - deps.now(), CHILD_EVENT_NOTE_LIMITS.MIN_INTERVAL_MS));
+        slot.timer.unref();
+      }
+      return;
+    }
+    slot.notify = false;
+    deps.onSlotFree?.(id);
+  };
 
   const prune = (now: number) => {
     for (const [sessionId, at] of lastNoteAt) {
       if (now - at >= CHILD_EVENT_NOTE_LIMITS.MIN_INTERVAL_MS) lastNoteAt.delete(sessionId);
     }
+    for (const [sessionId, slot] of slots) {
+      if (!slot.inFlight && !slot.notify && !slot.timer && !lastNoteAt.has(sessionId) && !pending.has(sessionId)) {
+        slots.delete(sessionId);
+      }
+    }
     for (const [sessionId, entry] of pending) {
-      if (entry.inFlight) continue;
+      if (slots.get(sessionId)?.inFlight) continue;
       entry.items = entry.items.filter(item => now - item.queuedAt <= CHILD_EVENT_NOTE_LIMITS.PENDING_TTL_MS);
       if (entry.items.length === 0) pending.delete(sessionId);
     }
@@ -176,7 +226,7 @@ export function createChildEventDelivery(deps: ChildEventDeliveryDeps): ChildEve
 
   const enqueue = (payload: ChildEventPayload) => {
     const sessionId = payload.parentSessionId;
-    const entry = pending.get(sessionId) ?? { items: [], dropped: 0, attempts: 0, inFlight: false };
+    const entry = pending.get(sessionId) ?? { items: [], dropped: 0, attempts: 0 };
     entry.items.push({ payload, queuedAt: deps.now() });
     bound(entry);
     pending.set(sessionId, entry);
@@ -184,7 +234,7 @@ export function createChildEventDelivery(deps: ChildEventDeliveryDeps): ChildEve
 
   const viewerQuiet = (sessionId: string, now: number): boolean => {
     const viewerInputAt = deps.lastViewerInputAt(sessionId);
-    return viewerInputAt === undefined || now - viewerInputAt >= CHILD_EVENT_NOTE_LIMITS.VIEWER_QUIET_MS;
+    return now >= (deps.quietUntil ?? 0) && (viewerInputAt === undefined || now - viewerInputAt >= CHILD_EVENT_NOTE_LIMITS.VIEWER_QUIET_MS);
   };
 
   /**
@@ -196,7 +246,7 @@ export function createChildEventDelivery(deps: ChildEventDeliveryDeps): ChildEve
     rootStatus !== undefined && NOTE_PROGRAM_STATES.has(rootStatus.state)
     && deps.typedNotesEnabled() && viewerQuiet(sessionId, deps.now());
 
-  const flush = async (parent: ParentObservation, entry: PendingNotes) => {
+  const sendBatch = async (parent: ParentObservation, entry: PendingNotes, pointers: readonly ContinuationPointer[]) => {
     // Take the batch out of the queue: events that arrive during the send wait
     // for the next note, and the bound applies only to them.
     const batch = entry.items;
@@ -208,47 +258,83 @@ export function createChildEventDelivery(deps: ChildEventDeliveryDeps): ChildEve
       entry.dropped += batchDropped;
       bound(entry);
     };
-    const text = childEventNoteText(batch.map(item => item.payload), batchDropped);
-    entry.inFlight = true;
+    const continuationText = pointers.length ? continuationNoteText(pointers) : "";
+    const childText = batch.length ? childEventNoteText(batch.map(item => item.payload), batchDropped) : "";
+    const text = [childText, continuationText].filter(Boolean).join(" ");
     lastNoteAt.set(parent.sessionId, deps.now());
     let result: SessionSendObservationResult | undefined;
     try {
-      result = await deps.send(parent.sessionId, parent.name, text, writeGuard(parent.sessionId));
+      const guard = writeGuard(parent.sessionId);
+      const guarded: SessionSendWriteGuard = pointers.length && deps.continuation?.allows
+        ? async root => await deps.continuation!.allows!(parent.sessionId, pointers) && guard(root)
+        : guard;
+      result = await deps.send(parent.sessionId, parent.name, text, guarded);
     } catch (error) {
+      // A thrown guard can follow a paste. Only an explicit backend no-write
+      // observation permits restoration; unknown exceptions retain the attempt.
       log.warn("typed child-event note failed; not retyped", { parent: parent.name, error: errMsg(error) });
-    } finally {
-      entry.inFlight = false;
     }
-    if (result?.writeRefused && result.delivery === SESSION_SEND_DELIVERY.NOT_DELIVERED) {
-      // The parent stopped waiting before anything was written: keep the note
-      // for a later observation without using an attempt.
-      keepBatch();
-      return;
-    }
-    if (result?.writeRefused) {
-      // The note text was written but the guard refused the Enter (review A4-2):
-      // the text may remain unsent in the parent input. Retyping could submit
-      // it twice, so the events stay available only through the inbox.
-      log.warn("typed child-event note text written but its Enter was refused; events stay in the inbox", {
-        result: NOTE_RESULT_PARTIAL_WRITE_REFUSED,
-        parent: parent.name,
-        parentSessionId: parent.sessionId,
-        eventIds: batch.map(item => item.payload.eventId),
-      });
-    } else if (result?.reason !== undefined) {
-      // Nothing was written: keep the events for a bounded number of attempts.
-      entry.attempts += 1;
-      if (entry.attempts < CHILD_EVENT_NOTE_LIMITS.ATTEMPTS) {
+    try {
+      if (result?.writeRefused && result.delivery === SESSION_SEND_DELIVERY.NOT_DELIVERED) {
+        // The parent stopped waiting before anything was written: keep the note
+        // for a later observation without using an attempt.
         keepBatch();
         return;
       }
-      log.warn("typed child-event note dropped after repeated failures", { parent: parent.name, reason: result.reason, events: batch.length });
-    } else if (result && result.outcome !== SESSION_SEND_OUTCOME.SUBMITTED) {
-      // Something may sit in the parent input: never type the same events again.
-      log.warn("typed child-event note not verified as submitted; not retyped", { parent: parent.name, outcome: result.outcome });
+      if (result?.writeRefused) {
+        // The note text was written but the guard refused the Enter (review A4-2):
+        // the text may remain unsent in the parent input. Retyping could submit
+        // it twice, so the events stay available only through the inbox.
+        log.warn("typed child-event note text written but its Enter was refused; events stay in the inbox", {
+          result: NOTE_RESULT_PARTIAL_WRITE_REFUSED,
+          parent: parent.name,
+          parentSessionId: parent.sessionId,
+          eventIds: batch.map(item => item.payload.eventId),
+        });
+      } else if (result?.reason !== undefined) {
+        // Nothing was written: keep the events for a bounded number of attempts.
+        entry.attempts += 1;
+        if (entry.attempts < CHILD_EVENT_NOTE_LIMITS.ATTEMPTS) {
+          keepBatch();
+          return;
+        }
+        log.warn("typed child-event note dropped after repeated failures", { parent: parent.name, reason: result.reason, events: batch.length });
+      } else if (result && result.outcome !== SESSION_SEND_OUTCOME.SUBMITTED) {
+        // Something may sit in the parent input: never type the same events again.
+        log.warn("typed child-event note not verified as submitted; not retyped", { parent: parent.name, outcome: result.outcome });
+      }
+      entry.attempts = 0;
+      if (entry.items.length === 0 && pending.get(parent.sessionId) === entry) pending.delete(parent.sessionId);
+    } finally {
+      // Child-event reconciliation must survive a fenced continuation ledger.
+      if (pointers.length) await deps.continuation?.commit(parent.sessionId, pointers, result);
     }
-    entry.attempts = 0;
-    if (entry.items.length === 0 && pending.get(parent.sessionId) === entry) pending.delete(parent.sessionId);
+  };
+
+  const flush = async (sessionId: string, observed?: ParentObservation): Promise<ChildEventFlushResult> => {
+    if (disposed) return { kind: "refused", reason: "disposed" };
+    prune(deps.now());
+    const slot = slotFor(sessionId);
+    if (slot.inFlight) { slot.notify = true; return { kind: "busy" }; }
+    const parent = observed ?? (deps.resolveParent ? deps.resolveParent(sessionId) : observations.get(sessionId));
+    const now = deps.now();
+    if (!parent?.alive || !deps.typedNotesEnabled()) return { kind: "refused", reason: "not_writable" };
+    const { runtimeState } = parent;
+    if (runtimeState.authority !== AGENT_STATUS_AUTHORITY.PROGRAM || !NOTE_STATES.has(runtimeState.state)
+      || runtimeState.stale || runtimeState.freshness !== AGENT_STATUS_FRESHNESS.FRESH || !viewerQuiet(sessionId, now)) return { kind: "refused", reason: "not_writable" };
+    const last = lastNoteAt.get(sessionId);
+    if (last !== undefined) {
+      slot.notify = true; signalSlotFree(sessionId);
+      return { kind: "rate_limited", untilMs: last + CHILD_EVENT_NOTE_LIMITS.MIN_INTERVAL_MS };
+    }
+    slot.inFlight = true;
+    try {
+      const pointers = await deps.continuation?.take(sessionId, now) ?? [];
+      const entry = pending.get(sessionId) ?? { items: [], dropped: 0, attempts: 0 };
+      if (!entry.items.length && !pointers.length) return { kind: "nothing_due" };
+      await sendBatch(parent, entry, pointers);
+      return { kind: "sent" };
+    } finally { slot.inFlight = false; signalSlotFree(sessionId); }
   };
 
   return {
@@ -280,27 +366,19 @@ export function createChildEventDelivery(deps: ChildEventDeliveryDeps): ChildEve
     },
 
     observeParent(parent) {
-      const entry = pending.get(parent.sessionId);
-      if (!entry || entry.inFlight) return;
-      const now = deps.now();
-      if (!parent.alive || !deps.typedNotesEnabled()) {
-        pending.delete(parent.sessionId);
-        return;
-      }
-      prune(now);
-      if (!pending.has(parent.sessionId)) return;
-      const { runtimeState } = parent;
-      if (runtimeState.authority !== AGENT_STATUS_AUTHORITY.PROGRAM || !NOTE_STATES.has(runtimeState.state)
-        || runtimeState.stale || runtimeState.freshness !== AGENT_STATUS_FRESHNESS.FRESH) return;
-      if (!viewerQuiet(parent.sessionId, now)) return;
-      if (lastNoteAt.has(parent.sessionId)) return;
-      void flush(parent, entry);
+      if (!pending.has(parent.sessionId) && !deps.continuation) return;
+      observations.set(parent.sessionId, parent);
+      if (!parent.alive || !deps.typedNotesEnabled()) { pending.delete(parent.sessionId); observations.delete(parent.sessionId); return; }
+      if (!pending.has(parent.sessionId) && !deps.continuation) return;
+      void flush(parent.sessionId, parent).catch(error => log.warn("typed note flush failed", { error: errMsg(error) }));
     },
 
     hasPending() {
       prune(deps.now());
       return pending.size > 0;
     },
+    flush,
+    dispose() { disposed = true; for (const slot of slots.values()) if (slot.timer) clearTimeout(slot.timer); slots.clear(); observations.clear(); },
   };
 }
 
@@ -319,6 +397,7 @@ export function createChildEventDeliveryOwner(onChildEvent: import("./child-even
     });
     const stop = () => {
       unsubscribe();
+      service.dispose();
       stops.delete(stop);
       if (installed === service) installed = undefined;
     };
@@ -335,6 +414,7 @@ export function createChildEventDeliveryOwner(onChildEvent: import("./child-even
   }
 
   return { startChildEventDelivery, observeChildEventParent, hasPendingChildEventNotes,
+    flush(parentSessionId: string) { return installed?.flush(parentSessionId) ?? Promise.resolve<ChildEventFlushResult>({ kind: "refused", reason: "not_started" }); },
     dispose() { for (const stop of stops) stop(); },
   };
 }

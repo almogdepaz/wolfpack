@@ -1,0 +1,37 @@
+import { expect, test } from "bun:test";
+import { createChildEventDelivery, type ContinuationPointer, type ParentObservation } from "../../src/server/child-event-delivery.js";
+const parent: ParentObservation = { sessionId: "owner", name: "owner", alive: true,
+  runtimeState: { state: "idle", authority: "program", freshness: "fresh", stale: false } };
+const pointer: ContinuationPointer = { recordId: "01900000-0000-7000-8000-000000000001", revision: 7, key: "outcome:review:1", reason: "outcome_ready", nodeId: "review" };
+
+test("direct flush synchronously owns admission before async provider preparation", async () => {
+  let release!: () => void;
+  let takes = 0, sends = 0, commits = 0;
+  const service = createChildEventDelivery({
+    hostEnvelope: async () => ({ kind: "unsupported" }),
+    send: async () => { sends++; return { delivery: "delivered", outcome: "submitted", observedMs: 0 }; },
+    typedNotesEnabled: () => true, lastViewerInputAt: () => undefined, now: () => 100_000,
+    resolveParent: () => parent,
+    continuation: { take: async () => { takes++; await new Promise<void>(resolve => { release = resolve; }); return [pointer]; }, commit: async () => { commits++; } },
+  });
+  const first = service.flush("owner");
+  expect(await service.flush("owner")).toEqual({ kind: "busy" });
+  expect(takes).toBe(1);
+  release();
+  expect(await first).toEqual({ kind: "sent" });
+  expect(sends).toBe(1); expect(commits).toBe(1);
+  expect(service.hasPending()).toBe(false);
+  expect(await service.flush("owner")).toEqual({ kind: "rate_limited", untilMs: 115_000 });
+  service.dispose();
+});
+
+test("direct flush refuses working or disabled parents without provider take", async () => {
+  let takes = 0;
+  const service = createChildEventDelivery({
+    hostEnvelope: async () => ({ kind: "unsupported" }), send: async () => { throw new Error("must not send"); },
+    typedNotesEnabled: () => false, lastViewerInputAt: () => undefined, now: Date.now, resolveParent: () => parent,
+    continuation: { take: async () => { takes++; return [pointer]; }, commit: async () => {} },
+  });
+  expect((await service.flush("owner")).kind).toBe("refused");
+  expect(takes).toBe(0); service.dispose();
+});

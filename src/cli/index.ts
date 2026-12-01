@@ -40,6 +40,7 @@ import { issueJwt } from "../jwt-issue.js";
 import { isMachineDisplayName } from "../tailnet-machine-contract.js";
 import { extensionsCommand } from "./extensions.ts";
 import { extensionDataCommand, extensionDataUsage } from "./extension-data.ts";
+import { continuationCommand } from "./continuation.js";
 import {
   commandOptionScope,
   extractMachineSelector,
@@ -104,6 +105,7 @@ Commands:
   wolfpack events [--kinds ..] [--json] Follow live session and task events
   wolfpack file read|write|edit <path> Read, write or edit a file on the server machine
   wolfpack exec --cwd <dir> -- <cmd>  Run a command on the server machine (no shell)
+  wolfpack continuation <verb>     Inspect or advance approved assignment work (local only)
   wolfpack extensions <action>     Install and manage local extension packages
   wolfpack extension-data <action> Read/publish documents or put/delete extension blobs
   wolfpack uninstall --yes         Remove Wolfpack configuration and services
@@ -425,6 +427,10 @@ async function dispatchCommand(
   if (cmd === "session") return exitAfterOutput(await runSessionCommand(argv.slice(1), target));
   if (cmd === "agent") return exitAfterOutput(await runAgentCommand(argv.slice(1), target));
   if (cmd === "kill") process.exit(await killSession(argv.slice(1), target));
+  if (cmd === "continuation") {
+    if (target) { printError("continuations are same-machine only"); return exitAfterOutput(2); }
+    return exitAfterOutput(await continuationCommand(argv.slice(1)));
+  }
   if (cmd === "extensions") process.exit(await extensionsCommand(argv.slice(1)));
   if (cmd === "extension-data") {
     if ((argv.length === 2 && HELP_ALIASES.has(argv[1] ?? "")) || (argv.length === 3 && ["read", "publish", "put-blob", "delete-blob"].includes(argv[1] ?? "") && HELP_ALIASES.has(argv[2] ?? ""))) print(extensionDataUsage());

@@ -1,0 +1,16 @@
+import { expect, test } from "bun:test";
+import { buildControlApiSchema } from "../../src/control-api/schema.js";
+import { CONTINUATION_MUTATION_FIELDS } from "../../src/continuation/gateway.js";
+test("session schemas expose read-only continuation state", () => {
+  const schema = buildControlApiSchema() as { $defs: Record<string, { properties: Record<string, unknown> }> };
+  for (const name of ["SessionSummary", "SessionStatus"]) expect(schema.$defs[name]!.properties.continuation).toEqual({ $ref: "#/$defs/ContinuationOwnerSummary" });
+});
+
+test("schema publishes every continuation verb and digest authority", () => {
+  const schema = buildControlApiSchema() as { http: Record<string, { route: string; request: { properties: Record<string, unknown>; required: string[] } }> };
+  for (const verb of [...Object.keys(CONTINUATION_MUTATION_FIELDS), "get", "list"]) {
+    expect(schema.http[`continuation_${verb}`]?.route).toBe(`${verb === "get" || verb === "list" ? "GET" : "POST"} /api/continuations/v1/${verb}`);
+  }
+  expect(schema.http.continuation_report!.request.properties).not.toHaveProperty("digest");
+  expect(schema.http.continuation_consume!.request.required).toContain("status");
+});

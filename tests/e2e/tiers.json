@@ -1,5 +1,8 @@
 {
   "pr": {
+    "continuation-decisions.e2e.ts": {
+      "projects": ["desktop", "iphone-14", "iphone-se"]
+    },
     "accessibility-navigation.e2e.ts": {
       "projects": [
         "desktop",

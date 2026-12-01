@@ -500,6 +500,13 @@ body.session-order-pointer-active * {
 .delegation-sidebar-toggle.descendant-fail { --delegation-status-color: var(--danger); }
 .delegation-sidebar-toggle.descendant-need { --delegation-status-color: var(--attn); }
 .delegation-sidebar-toggle.descendant-work { --delegation-status-color: var(--accent); }
+.continuation-badge { position: relative; z-index: 1; pointer-events: auto; display: inline-block; margin-left: 6px; color: var(--warning-hot); background: var(--bg-surface); border: 1px solid currentColor; border-radius: 4px; min-height: 32px; font: inherit; font-size: 11px; cursor: pointer; }
+.continuation-badge:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.continuation-dialog > div { display: grid; gap: 16px; padding: 24px; }
+.continuation-dialog section { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
+.continuation-dialog h3, .continuation-dialog p { flex-basis: 100%; overflow-wrap: anywhere; }
+#desktop-sidebar .card-status:has(.continuation-badge) { display: block; }
+
 .triage-badge {
   font-family: var(--font-ui);
   font-size: 10px;

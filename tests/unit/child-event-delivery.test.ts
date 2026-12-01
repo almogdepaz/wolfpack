@@ -13,6 +13,7 @@ import {
   CHILD_EVENT_NOTE_LIMITS,
   createChildEventDelivery,
   type ChildEventDeliveryDeps,
+  type ContinuationProvider,
   type ParentObservation,
 } from "../../src/server/child-event-delivery.ts";
 import { HOST_ENVELOPE_ACCEPTANCE } from "../../src/task-relay/volatile-protocol.ts";
@@ -52,7 +53,7 @@ function event(overrides: Partial<ChildEventPayload> = {}): ChildEventPayload {
   };
 }
 
-function harness(options: { relay?: VolatileHostEnvelopeResult; sends?: SessionSendObservationResult[]; enabled?: boolean } = {}) {
+function harness(options: { relay?: VolatileHostEnvelopeResult; sends?: SessionSendObservationResult[]; enabled?: boolean; resolveParent?: () => ParentObservation | undefined; continuation?: ContinuationProvider } = {}) {
   let now = START;
   let enabled = options.enabled ?? true;
   let viewerInputAt: number | undefined;
@@ -71,6 +72,8 @@ function harness(options: { relay?: VolatileHostEnvelopeResult; sends?: SessionS
       return results.shift() ?? SUBMITTED;
     },
     typedNotesEnabled: () => enabled,
+    resolveParent: options.resolveParent,
+    continuation: options.continuation,
     lastViewerInputAt: sessionId => (sessionId === PARENT_ID ? viewerInputAt : undefined),
     now: () => now,
   };
@@ -96,6 +99,21 @@ function harness(options: { relay?: VolatileHostEnvelopeResult; sends?: SessionS
     now: () => now,
   };
 }
+
+test("continuation commit failure does not lose cleanly refused child events", async () => {
+  const h = harness({ sends: [REFUSED_BEFORE_WRITE], continuation: {
+    take: async () => [{ recordId: PARENT_ID, revision: 1, nodeId: "check", key: "step:check:1", reason: "approved_step" }],
+    commit: async () => { throw new Error("uncertain ledger"); },
+  } });
+  await deliver(h, event()); await observe(h);
+  expect(h.delivery.hasPending()).toBe(true);
+});
+
+test("observation admission does not depend on a continuation cache entry", async () => {
+  const h = harness({ resolveParent: () => undefined });
+  await deliver(h, event()); await observe(h);
+  expect(h.sends).toHaveLength(1);
+});
 
 const settle = () => new Promise<void>(resolve => setTimeout(resolve, 0));
 
