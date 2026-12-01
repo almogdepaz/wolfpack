@@ -10,7 +10,7 @@ export function checkContextLinks(root: string): string[] {
     value !== null && typeof value === "object" && !Array.isArray(value);
   const target = (value: unknown, label: string): string | undefined => {
     if (typeof value !== "string" || !value || isAbsolute(value) || value.includes("\\") || value.split("/").includes("..") || /^[a-z]:/i.test(value)) {
-      errors.push(`${label}: expected a nonempty repository-relative path`); return;
+      errors.push(`${label}: expected a nonempty repository-relative path`); return undefined;
     }
     const path = resolve(root, value);
     try {
@@ -20,6 +20,7 @@ export function checkContextLinks(root: string): string[] {
       if (!statSync(actual).isFile()) throw new Error("target is not a regular file");
       return actual;
     } catch (e) { errors.push(`${label}: ${value}: ${(e as Error).message}`); }
+    return undefined;
   };
   let manifest: unknown;
   try { manifest = JSON.parse(readFileSync(resolve(root, "edc-context/manifest.json"), "utf8")); }

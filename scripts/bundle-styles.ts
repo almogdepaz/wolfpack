@@ -11,6 +11,7 @@ export async function buildStylesheet(source = join(ROOT, "src/browser/styles.cs
         // Preserve browser-root image/font URLs, not entrypoints or @imports.
         // A broad external glob also hides relative imports after resolution.
         if (args.importer && args.kind !== "import-rule") return { path: args.path, external: true };
+        return undefined;
       });
     } }],
   });
