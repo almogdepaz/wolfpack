@@ -1168,8 +1168,13 @@ describe("local task gateway", () => {
     expect(await rejected.json()).toMatchObject({ ok: false, error: { code: "PAYLOAD_TOO_LARGE" } });
   });
 
-  test("a keyed send does not follow a parent name to a new incarnation", async () => {
-    const taskRoot = join(root, "parent-replaced");
+  test.each([
+    ["missing", 404, "CALLER_NOT_FOUND"],
+    ["dead replacement", 404, "CALLER_NOT_FOUND"],
+    ["dead original", 422, "TARGET_DEAD"],
+    ["inspection failure", 503, "STORE_UNAVAILABLE"],
+  ] as const)("keyed send rechecks the locked parent: %s", async (outcome, status, code) => {
+    const taskRoot = join(root, `parent-recheck-${outcome}`);
     const store = new TaskStore({ root: taskRoot });
     let first = true;
     const gateway = new TaskGateway({ root: taskRoot, store, inspectSession: async selector => {
@@ -1177,13 +1182,19 @@ describe("local task gateway", () => {
         first = false;
         return context.backend.inspectSession("parent");
       }
-      // The name now denotes another live session; the original ID no longer exists.
-      return context.backend.inspectSession(selector === "parent" ? "receiver" : selector === "parent-id" ? "missing" : selector);
+      // Reusing the name would retarget the assignment to the receiver.
+      if (selector !== "parent-id") return context.backend.inspectSession(selector === "parent" ? "receiver" : selector);
+      if (outcome === "missing") return context.backend.inspectSession("missing");
+      if (outcome === "inspection failure") throw new Error("backend unavailable");
+      const session = await context.backend.inspectSession(outcome === "dead original" ? "parent" : "receiver");
+      if (!session.ok) throw new Error("expected session fixture");
+      // When no ID matches, the broker can resolve the selector as a name.
+      return { ...session, session: outcome === "dead replacement" ? selector : session.session, alive: false };
     } });
     const result = await gateway.send({ callerSession: "parent", to: { machine: "local", sessionId: "receiver" },
       task: "pinned send", idempotencyKey: "key", context: undefined, role: undefined, preflight: undefined,
       metadata: undefined, onCompletePrompt: undefined, timeoutMs: undefined, rawBody: undefined });
-    expect(result).toMatchObject({ ok: false, error: { code: "CALLER_NOT_FOUND" } });
+    expect(result).toMatchObject({ ok: false, status, error: { code, retryable: outcome === "inspection failure" } });
     expect(await store.ledgers()).toHaveLength(0);
   });
 

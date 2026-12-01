@@ -194,9 +194,8 @@ export class TaskGateway {
       const scope = `${this.#machineId}\u0000${caller.value.sessionId}\u0000${input.idempotencyKey}`;
       const parentId = caller.value.sessionId;
       return serialize(this.#idempotencyLocks, scope, async () => {
-        const current = await this.#resolve(parentId, "caller");
+        const current = await this.#resolve(parentId, "caller", { exactId: true });
         if (!current.ok) return current;
-        if (current.value.sessionId !== parentId) return failure(TASK_API_ERROR.CALLER_NOT_FOUND, "caller session not found");
         return this.#sendFrom(input, current.value);
       });
     }
@@ -667,12 +666,12 @@ export class TaskGateway {
     }
   }
 
-  async #resolve(selector: string, role: "caller" | "target"): Promise<{ readonly ok: true; readonly value: Inspection } | TaskFailure> {
+  async #resolve(selector: string, role: "caller" | "target", options?: { exactId: true }): Promise<{ readonly ok: true; readonly value: Inspection } | TaskFailure> {
     if (!isNonEmptyString(selector)) return failure(role === "caller" ? TASK_API_ERROR.CALLER_NOT_FOUND : TASK_API_ERROR.TARGET_NOT_FOUND, `${role} session not found`);
     const inspect = this.#inspectSession;
     let session: SessionInspectionResult;
     try { session = await inspect(selector); } catch { return failure(TASK_API_ERROR.STORE_UNAVAILABLE, "session backend is unavailable", true); }
-    if (!session.ok) return failure(role === "caller" ? TASK_API_ERROR.CALLER_NOT_FOUND : TASK_API_ERROR.TARGET_NOT_FOUND, `${role} session not found`);
+    if (!session.ok || (options?.exactId && session.sessionId !== selector)) return failure(role === "caller" ? TASK_API_ERROR.CALLER_NOT_FOUND : TASK_API_ERROR.TARGET_NOT_FOUND, `${role} session not found`);
     if (!session.alive) return failure(TASK_API_ERROR.TARGET_DEAD, `${role} terminal is not live`);
     return { ok: true, value: session };
   }
