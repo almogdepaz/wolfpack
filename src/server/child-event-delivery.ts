@@ -197,10 +197,23 @@ export function createChildEventDelivery(deps: ChildEventDeliveryDeps): ChildEve
    * The observation guards, checked again at each write (review A2-1): the
    * parent can start working, block or get viewer input after it was observed.
    * The backend refuses a dead parent itself.
+   *
+   * The first check precedes the note text; every later check of the same send
+   * follows written text. Only the first check also refuses a batch that the
+   * parent received meanwhile (an `agent wait` reply during the send): nothing
+   * is written yet, so the batch goes back to the queue and the next prune
+   * drops the received events. A later refusal would leave the written text
+   * unsent in the parent input, so after the text only the status guards apply.
    */
-  const writeGuard = (sessionId: string): SessionSendWriteGuard => rootStatus =>
-    rootStatus !== undefined && NOTE_PROGRAM_STATES.has(rootStatus.state)
-    && deps.typedNotesEnabled() && viewerQuiet(sessionId, deps.now());
+  const writeGuard = (sessionId: string, batch: readonly QueuedEvent[]): SessionSendWriteGuard => {
+    let beforeText = true;
+    return rootStatus => {
+      const batchFresh = !beforeText || !batch.some(item => deps.childEventConsumed(item.payload));
+      beforeText = false;
+      return batchFresh && rootStatus !== undefined && NOTE_PROGRAM_STATES.has(rootStatus.state)
+        && deps.typedNotesEnabled() && viewerQuiet(sessionId, deps.now());
+    };
+  };
 
   const flush = async (parent: ParentObservation, entry: PendingNotes) => {
     // Take the batch out of the queue: events that arrive during the send wait
@@ -219,7 +232,7 @@ export function createChildEventDelivery(deps: ChildEventDeliveryDeps): ChildEve
     lastNoteAt.set(parent.sessionId, deps.now());
     let result: SessionSendObservationResult | undefined;
     try {
-      result = await deps.send(parent.sessionId, parent.name, text, writeGuard(parent.sessionId));
+      result = await deps.send(parent.sessionId, parent.name, text, writeGuard(parent.sessionId, batch));
     } catch (error) {
       log.warn("typed child-event note failed; not retyped", { parent: parent.name, error: errMsg(error) });
     } finally {

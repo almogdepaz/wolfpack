@@ -219,3 +219,16 @@ test("a child event that wait returned to the parent is not typed into the paren
     stopDelivery();
   }
 });
+
+test("a wait whose client went away after it resolved consumes nothing", async () => {
+  observe("working");
+  const pending = get(wait, "/api/session-control/children/wait?session=lead&children=any&timeoutMs=1000");
+  await new Promise(resolve => setTimeout(resolve, 10));
+  // The event resolves the wait; the client closes before the route continues.
+  ctx.childEvents.childMessageEvent(parent.wolfpackSessionId, "worker", "report ready", publish);
+  pending.close();
+  const raced = await Promise.race([pending.reply.then(() => "replied"), new Promise(resolve => setTimeout(() => resolve("silent"), 100))]);
+  expect(raced).toBe("silent");
+  const [entry] = listParentNotifications(parent.wolfpackSessionId);
+  expect(isChildEventConsumed(entry!.childEvent!)).toBe(false);
+});
