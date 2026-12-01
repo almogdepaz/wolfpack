@@ -207,10 +207,11 @@ describe("BrokerSupervisor: connection generation verification", () => {
       const server = await startMockServer(makeSocketPath());
       activeServer = server;
       let generation = 1;
+      const startupRequests: string[] = [];
       const replacementRequests: string[] = [];
       let releaseHello: (() => void) | undefined;
       server.onRequest = (req, sock) => {
-        if (generation > 1) replacementRequests.push(req.method);
+        (generation === 1 ? startupRequests : replacementRequests).push(req.method);
         const respond = () => server.send(sock, {
           kind: FRAME_KIND_CONTROL_RESPONSE,
           value: req.method === "hello" && generation > 1 && replacement === "pre_hello"
@@ -229,6 +230,7 @@ describe("BrokerSupervisor: connection generation verification", () => {
       activeClient = client;
       expect(await supervisor.verifyBrokerHandshake()).toBe(true);
       expect(supervisor.getBrokerVersion()?.brokerVersion).toBe("generation-1");
+      expect(startupRequests).toEqual(["hello"]);
       await client.subscribe(SAMPLE_UUID);
       generation = 2;
       server.connections[0]!.destroy();

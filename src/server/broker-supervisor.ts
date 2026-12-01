@@ -55,7 +55,7 @@ export interface BrokerSupervisorOptions extends Pick<BrokerBackendOptions, "chi
 
 export class BrokerSupervisor {
   private broker: SupervisedBroker | null;
-  private brokerClient: (Pick<BrokerClient, "close" | "isConnected" | "start"> & Pick<BrokerClientApi, "request">) | null;
+  private brokerClient: Pick<BrokerClient, "close" | "isConnected"> | null;
   private brokerSocketPath: string;
   private _brokerAvailable: boolean;
   /** Recovery-watchdog timer handle; null when not running. */
@@ -213,10 +213,7 @@ export class BrokerSupervisor {
         }
       }
       const ok = await this.verifyBrokerHandshake();
-      if (ok) {
-        this._brokerAvailable = true;
-        log.info("broker recovered", { socketPath: this.brokerSocketPath });
-      }
+      if (ok) log.info("broker recovered", { socketPath: this.brokerSocketPath });
     } finally {
       this.watchdogInFlight = false;
     }
@@ -268,10 +265,8 @@ export class BrokerSupervisor {
   }
 
   /**
-   * Async handshake probe: waits for the broker connection to come up, then
-   * issues `hello` with a tight timeout (`list_sessions` for a broker that
-   * predates `hello`). A broker speaking another protocol version, or any
-   * failure, tears the client down. Returns whether the handshake succeeded.
+   * Wait for this client's verified generation. BrokerClient does not report
+   * connected until verifyConnection has negotiated protocol compatibility.
    */
   async verifyBrokerHandshake(): Promise<boolean> {
     if (!this.brokerClient) return false;
@@ -281,7 +276,7 @@ export class BrokerSupervisor {
     // immediately; the connect event fires asynchronously.
     const now = this.options.now ?? Date.now;
     const connectDeadline = now() + BROKER_CONNECT_TIMEOUT_MS;
-    while (!client.isConnected() && now() < connectDeadline) {
+    while (this.brokerClient === client && !client.isConnected() && now() < connectDeadline) {
       await (this.options.sleep?.(25) ?? new Promise((r) => setTimeout(r, 25)));
     }
     if (!client.isConnected()) {
@@ -292,24 +287,10 @@ export class BrokerSupervisor {
       return false;
     }
 
-    const generation = this.connectionGeneration;
-    const current = () => this.brokerClient === client && generation === this.connectionGeneration && client.isConnected();
-    try {
-      const version = await this.negotiateHandshake(client.request.bind(client));
-      if (!current()) return false;
-      this.brokerVersion = version;
-      this._brokerAvailable = true;
-      return true;
-    } catch (e: unknown) {
-      if (current()) {
-        log.warn("broker handshake failed", { error: errMsg(e) });
-        this.teardownBrokerClient();
-      }
-      return false;
-    }
+    return this.brokerClient === client;
   }
 
-  /** Stateless negotiation shared by startup probes and every reconnect. */
+  /** Negotiate once per transport generation, before the client becomes ready. */
   private async negotiateHandshake(request: BrokerConnectionRequest): Promise<BrokerVersionInfo | null> {
     const hello = classifyBrokerHello(await request(
       BROKER_HELLO_METHOD,
