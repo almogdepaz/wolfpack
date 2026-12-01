@@ -1091,7 +1091,8 @@ export function createTerminalSessions(serverContext: ServerContext, terminalOpt
       if (event.kind !== "exited" || !entry.alive || entry.exitDraining) return;
       entry.exitDraining = true;
       try { stopOutputSource(); } catch (e: unknown) { log.debug("lifecycle exit: data unsub failed", { session, error: errMsg(e) }); }
-      // Broker drops the lifecycle set on exit; keep only transport/credit alive.
+      // Exit is terminal for this viewer's lifecycle listener, not its output credit.
+      entry.unsubscribeLifecycle?.();
       entry.unsubscribeLifecycle = null;
       if (_coalesceBytes === 0) {
         finishExit();

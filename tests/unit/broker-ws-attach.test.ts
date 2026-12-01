@@ -603,6 +603,7 @@ describe("broker WS attach: snapshot + subscribe path", () => {
     backend.emitData(SESSION, stream);
     backend.emitExit(SESSION, 0);
     expect(ws.readyState).toBe(1);
+    expect(backend.lifecycleListeners.get(SESSION)?.size ?? 0).toBe(0);
     expect(backend.dataListeners.get(SESSION)?.size ?? 0).toBe(0);
     const writesBefore = backend.writeCalls.length;
     const resizesBefore = backend.resizeCalls.length;
@@ -1440,6 +1441,7 @@ describe("broker WS attach: snapshot + subscribe path", () => {
     expect(backend.lifecycleListeners.get(SESSION)?.size).toBe(1);
 
     backend.emitExit(SESSION, 0);
+    expect(backend.lifecycleListeners.get(SESSION)?.size ?? 0).toBe(0);
 
     expect(ws.closeCode).toBe(4001);
     expect(ws.closeReason).toBe("session unavailable");
