@@ -62,6 +62,7 @@ export function createInitialHydrationController(
 
   function finish(force = false): void {
     if (!pending) return;
+    const finishedGeneration = generation;
     const elapsed = Date.now() - startedAt;
     if (!force && minPendingMs > 0 && elapsed < minPendingMs) {
       if (settleTimer) clearTimeout(settleTimer);
@@ -112,7 +113,6 @@ export function createInitialHydrationController(
       } catch {}
     }
     diagnostic("hydration.finish", { elapsed });
-    const finishedGeneration = generation;
     (options.scheduleFrame ?? requestAnimationFrame)(() => {
       if (generation !== finishedGeneration) return;
       const element = options.getElement();
