@@ -1083,6 +1083,37 @@ describe("BrokerClient: subscribe/unsubscribe RPC", () => {
     expect(client.isSubscribed(SAMPLE_UUID)).toBe(false);
   });
 
+  test("subscription_dropped in the subscribe response read replays from the accepted cut before exit", async () => {
+    const observed: string[] = [];
+    const { server, client } = await bootClientToServer({ onEvent: event => observed.push(event.event) });
+    client.subscribeOutput(SAMPLE_UUID, frame => observed.push(`output:${frame.seq}`));
+    const floors: Array<number | undefined> = [];
+    server.onRequest = (req, sock) => {
+      const floor = (req.params as { since_seq?: number }).since_seq;
+      floors.push(floor);
+      const frames: Frame[] = [{ kind: FRAME_KIND_CONTROL_RESPONSE, value: { id: req.id, status: "ok",
+        payload: { kind: "subscribe", ok: true, current_seq: floors.length === 1 ? 4 : 7 } } }];
+      if (floors.length === 1) {
+        frames.push({ kind: FRAME_KIND_EVENT, value: { event: "subscription_dropped", session_id: SAMPLE_UUID, lagged: 3 } });
+      } else {
+        frames.push({ kind: FRAME_KIND_EVENT, value: { event: "session_exited", session_id: SAMPLE_UUID, final_seq: "7" } });
+      }
+      server.sendRaw(sock, Buffer.concat(frames.map(frame => encodeFrame(frame))));
+    };
+    await client.subscribe(SAMPLE_UUID);
+    await waitFor(() => floors.length === 2);
+    expect(floors).toEqual([undefined, 4]);
+    // Fence the recovery response and exit before sending the promised replay.
+    server.broadcast({ kind: FRAME_KIND_EVENT, value: { event: "snapshot_invalidated", session_id: SAMPLE_UUID } });
+    await waitFor(() => observed.includes("snapshot_invalidated"));
+    expect(observed).toEqual(["snapshot_invalidated"]);
+    for (const seq of [5n, 6n, 7n]) {
+      server.broadcast({ kind: FRAME_KIND_OUTPUT_BINARY, value: { sessionId: SAMPLE_UUID, seq, data: new Uint8Array([1]) } });
+    }
+    await waitFor(() => observed.includes("session_exited"));
+    expect(observed).toEqual(["snapshot_invalidated", "output:5", "output:6", "output:7", "session_exited"]);
+  });
+
   test("subscription_dropped resumes after the last output delivered before the barrier", async () => {
     const { server, client } = await bootClientToServer();
     const sinceSeqs: Array<number | undefined> = [];

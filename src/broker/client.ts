@@ -303,17 +303,21 @@ export class BrokerClient {
     params: unknown = {},
     opts: { timeoutMs?: number } = {},
   ): Promise<ControlResponse> {
+    return this.requestConnected(method, params, opts);
+  }
+
+  private requestConnected(method: string, params: unknown, opts: { timeoutMs?: number }, onResponse?: (response: ControlResponse) => void): Promise<ControlResponse> {
     if (this.state === "closed") {
       return Promise.reject(new BrokerNotConnectedError("broker client closed"));
     }
     if (!this.socket || this.state !== "connected") {
       return Promise.reject(new BrokerNotConnectedError());
     }
-    return this.sendRequest(method, params, opts);
+    return this.sendRequest(method, params, opts, onResponse);
   }
 
-  /** Only request() and the generation-scoped handshake may enter here. */
-  private sendRequest(method: string, params: unknown, opts: { timeoutMs?: number }): Promise<ControlResponse> {
+  /** Only connected requests and the generation-scoped handshake may enter here. */
+  private sendRequest(method: string, params: unknown, opts: { timeoutMs?: number }, onResponse?: (response: ControlResponse) => void): Promise<ControlResponse> {
     const id = this.nextId++;
     const req: ControlRequest = { id, method, params };
     let frame: Uint8Array;
@@ -336,7 +340,12 @@ export class BrokerClient {
               this.recordRequestTimeout();
             }, timeoutMs)
           : null;
-      this.pending.set(id, { resolve, reject, timer, method });
+      // Apply subscription state before dispatching the next frame in this read.
+      const settle = onResponse ? (response: ControlResponse) => {
+        try { onResponse(response); } catch (error) { reject(error); return; }
+        resolve(response);
+      } : resolve;
+      this.pending.set(id, { resolve: settle, reject, timer, method });
       this.socket!.write(frame, (writeErr) => {
         if (!writeErr) return;
         const p = this.pending.get(id);
@@ -622,21 +631,19 @@ export class BrokerClient {
     if (!this.activeSubscriptionSeq.has(sessionId)) this.activeSubscriptionSeq.set(sessionId, undefined);
     const sinceSeq = this.wireReplayFloor(opts.sinceSeq);
 
-    const attempt = this.issueSubscribe(sessionId, sinceSeq, opts.timeoutMs)
-      .then(response => {
-        // With no since_seq the broker promises only bytes AFTER this cut.
-        // A replay subscriber still needs every promised frame through it.
-        const joining = this.snapshotSubscribeGroups.get(sessionId);
-        const stillOwnsStream = !this.snapshotSubscriptionOwners.has(sessionId) ||
-          (joining?.wasActive && joining.priorOwner === undefined && joining.lastSucceededOwner === undefined);
-        if (this.activeSubscriptions.has(sessionId) && stillOwnsStream &&
-            this.pendingSubscriptions.get(sessionId) === attempt) {
-          const cut = sinceSeq === undefined ? (response.payload as Record<string, unknown> | undefined)?.current_seq
-            : sinceSeq;
-          this.establishSubscriptionCut(sessionId, cut);
-        }
-        return response;
-      })
+    const attempt = this.issueSubscribe(sessionId, sinceSeq, opts.timeoutMs, response => {
+      // With no since_seq the broker promises only bytes AFTER this cut.
+      // A replay subscriber still needs every promised frame through it.
+      const joining = this.snapshotSubscribeGroups.get(sessionId);
+      const stillOwnsStream = !this.snapshotSubscriptionOwners.has(sessionId) ||
+        (joining?.wasActive && joining.priorOwner === undefined && joining.lastSucceededOwner === undefined);
+      if (this.activeSubscriptions.has(sessionId) && stillOwnsStream &&
+          this.pendingSubscriptions.get(sessionId) === attempt) {
+        const cut = sinceSeq === undefined ? (response.payload as Record<string, unknown> | undefined)?.current_seq
+          : sinceSeq;
+        this.establishSubscriptionCut(sessionId, cut);
+      }
+    })
       .catch((error: unknown) => {
         this.clearSubscriptionState(sessionId);
         throw error;
@@ -832,9 +839,9 @@ export class BrokerClient {
     return Number(sinceSeq);
   }
 
-  private issueSubscribe(sessionId: string, sinceSeq: number | undefined, timeoutMs?: number): Promise<ControlResponse> {
+  private issueSubscribe(sessionId: string, sinceSeq: number | undefined, timeoutMs?: number, onAccepted?: (response: ControlResponse) => void): Promise<ControlResponse> {
     const params = { session_id: sessionId, since_seq: sinceSeq };
-    return this.request("subscribe", params, { timeoutMs }).then((resp) => {
+    return this.requestConnected("subscribe", params, { timeoutMs }, resp => {
       if (resp.status !== "ok") {
         throw new BrokerSubscribeError(
           resp.error?.code ?? "unknown",
@@ -847,7 +854,7 @@ export class BrokerClient {
       ) {
         try { this.onReplayTruncatedCb(sessionId); } catch { /* swallow */ }
       }
-      return resp;
+      onAccepted?.(resp);
     });
   }
 
