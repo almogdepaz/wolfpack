@@ -25,10 +25,11 @@ async function brokerReady(timeoutMs: number): Promise<boolean> {
 async function stopOwnedChild(child: Bun.Subprocess): Promise<void> {
   if (child.exitCode !== null) return;
   child.kill("SIGTERM");
-  const stopped = await Promise.race([child.exited.then(() => true), Bun.sleep(SHUTDOWN_TIMEOUT_MS).then(() => false)]);
-  if (!stopped) {
-    child.kill("SIGKILL");
+  const escalation = setTimeout(() => child.kill("SIGKILL"), SHUTDOWN_TIMEOUT_MS);
+  try {
     await child.exited;
+  } finally {
+    clearTimeout(escalation);
   }
 }
 
