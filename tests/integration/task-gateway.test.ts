@@ -1168,6 +1168,25 @@ describe("local task gateway", () => {
     expect(await rejected.json()).toMatchObject({ ok: false, error: { code: "PAYLOAD_TOO_LARGE" } });
   });
 
+  test("a keyed send does not follow a parent name to a new incarnation", async () => {
+    const taskRoot = join(root, "parent-replaced");
+    const store = new TaskStore({ root: taskRoot });
+    let first = true;
+    const gateway = new TaskGateway({ root: taskRoot, store, inspectSession: async selector => {
+      if (selector === "parent" && first) {
+        first = false;
+        return context.backend.inspectSession("parent");
+      }
+      // The name now denotes another live session; the original ID no longer exists.
+      return context.backend.inspectSession(selector === "parent" ? "receiver" : selector === "parent-id" ? "missing" : selector);
+    } });
+    const result = await gateway.send({ callerSession: "parent", to: { machine: "local", sessionId: "receiver" },
+      task: "pinned send", idempotencyKey: "key", context: undefined, role: undefined, preflight: undefined,
+      metadata: undefined, onCompletePrompt: undefined, timeoutMs: undefined, rawBody: undefined });
+    expect(result).toMatchObject({ ok: false, error: { code: "CALLER_NOT_FOUND" } });
+    expect(await store.ledgers()).toHaveLength(0);
+  });
+
   test("serializes identical idempotent sends to one durable receiver assignment", async () => {
     const body = { callerSession: "parent", to: { machine: "local", sessionId: "receiver" }, task: "one task", idempotencyKey: "concurrent-send" };
     const responses = await Promise.all([request("/api/tasks/v1/send", "POST", body), request("/api/tasks/v1/send", "POST", body)]);

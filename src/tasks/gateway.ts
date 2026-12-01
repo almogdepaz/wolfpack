@@ -52,6 +52,7 @@ type TaskResponse<T> = { readonly ok: true } & T;
 type PeerFetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 type TaskFailure = { readonly ok: false; readonly error: { readonly code: TaskApiErrorCode; readonly message: string; readonly retryable: boolean; readonly path?: string }; readonly status: number };
 type GatewayResult<T> = TaskResponse<T> | TaskFailure;
+type SendResult = GatewayResult<{ readonly taskId: string; readonly eventId: string; readonly sequence: string; readonly warnings: readonly TaskWarning[] }>;
 type Inspection = Extract<SessionInspectionResult, { readonly ok: true }>;
 
 type SessionInspector = (selector: string) => Promise<SessionInspectionResult>;
@@ -178,7 +179,7 @@ export class TaskGateway {
     return this.#initialized;
   }
 
-  async send(input: SendInput, idempotencyLocked = false): Promise<GatewayResult<{ readonly taskId: string; readonly eventId: string; readonly sequence: string; readonly warnings: readonly TaskWarning[] }>> {
+  async send(input: SendInput): Promise<SendResult> {
     const bounds = taskPayloadBoundsError(validateTaskPayloadBounds({ task: input.task, contextSummary: input.context?.summary, assignmentEnvelope: assignmentEnvelope(input), httpBody: input.rawBody }));
     if (bounds) return { ...bounds, status: 413 };
     const validationPath = this.#sendValidationPath(input);
@@ -189,10 +190,20 @@ export class TaskGateway {
     await this.#sweep();
     const caller = await this.#resolve(input.callerSession, "caller");
     if (!caller.ok) return caller;
-    if (input.idempotencyKey !== undefined && !idempotencyLocked) {
+    if (input.idempotencyKey !== undefined) {
       const scope = `${this.#machineId}\u0000${caller.value.sessionId}\u0000${input.idempotencyKey}`;
-      return serialize(this.#idempotencyLocks, scope, () => this.send(input, true));
+      const parentId = caller.value.sessionId;
+      return serialize(this.#idempotencyLocks, scope, async () => {
+        const current = await this.#resolve(parentId, "caller");
+        if (!current.ok) return current;
+        if (current.value.sessionId !== parentId) return failure(TASK_API_ERROR.CALLER_NOT_FOUND, "caller session not found");
+        return this.#sendFrom(input, current.value);
+      });
     }
+    return this.#sendFrom(input, caller.value);
+  }
+
+  async #sendFrom(input: SendInput, caller: Inspection): Promise<SendResult> {
     const remote = input.to.machine !== "local" && input.to.machine !== this.#machineId;
     if (remote && process.env.WOLFPACK_JWT_SECRET?.trim()) {
       return failure(TASK_API_ERROR.PEER_AUTH_UNSUPPORTED, "peer federation requires WOLFPACK_JWT_SECRET to be unset");
@@ -215,7 +226,7 @@ export class TaskGateway {
     const createdAtMs = createdAt.getTime();
     const createdAtTimestamp = createdAt.toISOString();
     const taskId = generateUuidV7(createdAtMs);
-    const parent: TaskAddress = { machine: peerOrigin ?? this.#machineId, sessionId: caller.value.sessionId };
+    const parent: TaskAddress = { machine: peerOrigin ?? this.#machineId, sessionId: caller.sessionId };
     const receiver: TaskAddress = { machine: remote ? input.to.machine : this.#machineId, sessionId: remote ? input.to.sessionId : target!.value.sessionId };
     const assignment: ImmutableTaskAssignment = {
       taskId,
@@ -298,7 +309,7 @@ export class TaskGateway {
     const createdEvent = (await this.#senderLedger(taskId)).state.events.find((event) => event.id === created.eventId);
     if (!createdEvent) throw new Error("canonical assignment event disappeared before inbox delivery");
     await this.#store.appendInboxRecord(receiverLedger, { id: `inbox:${created.eventId}`, eventId: created.eventId, occurredAt: createdEvent.occurredAt });
-    const warnings = this.#contextWarnings(input.context?.refs, caller.value.projectPath, target!.value.projectPath);
+    const warnings = this.#contextWarnings(input.context?.refs, caller.projectPath, target!.value.projectPath);
     if (warnings.length > 0) {
       const occurredAt = this.#now().toISOString();
       for (const warning of warnings) {
