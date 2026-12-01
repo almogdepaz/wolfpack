@@ -163,6 +163,25 @@ beforeEach(() => installBrowserStubs());
 afterEach(() => restoreBrowserStubs());
 
 describe("PTY socket client", () => {
+  test.each(["unanswered", "attach_ack", "viewer_conflict"] as const)(
+    "compatibility resize after %s attach",
+    async (response) => {
+      jest.useFakeTimers();
+      const client = createPtySocketClient(clientOpts(), dependencies());
+      try {
+        client.connect();
+        await flushPromises();
+        const socket = FakeWebSocket.instances[0]!;
+        socket.open();
+        if (response !== "unanswered") socket.message(JSON.stringify({ type: response }));
+        jest.advanceTimersByTime(500);
+        expect(resizeFrames(socket)).toHaveLength(response === "unanswered" ? 1 : 0);
+      } finally {
+        client.close();
+        jest.useRealTimers();
+      }
+    },
+  );
   test("sends cumulative output acks at the 64KiB cadence and 50ms deadline", async () => {
     jest.useFakeTimers();
     const client = createPtySocketClient(clientOpts(), dependencies());
