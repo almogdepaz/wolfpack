@@ -40,7 +40,7 @@ import {
   json,
   parseObjectBody,
 } from "./http.js";
-import { listParentNotifications, PARENT_INBOX_BOOT_ID } from "./parent-inbox.js";
+import { listParentNotifications, markChildEventsConsumed, PARENT_INBOX_BOOT_ID } from "./parent-inbox.js";
 import { ChildWaitBusyError, waitForChildren, type ChildWaitChild } from "./child-wait.js";
 import { CHILD_WAIT_LIMITS, CHILD_WAIT_MODES, type ChildEventPayload, type ChildWaitMode } from "../child-event-contract.js";
 import { AGENT_STATUS_STATE } from "../agent-status-contract.js";
@@ -505,6 +505,8 @@ return {
         signal: closed.signal,
       }, ctx.childEvents);
       if (!result) return;
+      // `agent wait` acts for the calling parent: this reply delivers these events to it.
+      markChildEventsConsumed(parent.sessionId, result.events);
       return json(res, { ok: true, session: parent.session, sessionId: parent.sessionId, children: query.mode, ...result });
     } catch (error: unknown) {
       if (closed.signal.aborted) return;

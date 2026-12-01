@@ -56,6 +56,7 @@ function harness(options: { relay?: VolatileHostEnvelopeResult; sends?: SessionS
   let now = START;
   let enabled = options.enabled ?? true;
   let viewerInputAt: number | undefined;
+  const consumed = new Set<string>();
   const relayCalls: VolatileHostEnvelopeRequest[] = [];
   const sends: { sessionId: string; sessionName: string; text: string }[] = [];
   const guards: SessionSendWriteGuard[] = [];
@@ -72,6 +73,7 @@ function harness(options: { relay?: VolatileHostEnvelopeResult; sends?: SessionS
     },
     typedNotesEnabled: () => enabled,
     lastViewerInputAt: sessionId => (sessionId === PARENT_ID ? viewerInputAt : undefined),
+    childEventConsumed: payload => consumed.has(payload.eventId),
     now: () => now,
   };
   const delivery = createChildEventDelivery(deps);
@@ -91,6 +93,8 @@ function harness(options: { relay?: VolatileHostEnvelopeResult; sends?: SessionS
     advance: (ms: number) => { now += ms; },
     setEnabled: (value: boolean) => { enabled = value; },
     setViewerInputAt: (value: number | undefined) => { viewerInputAt = value; },
+    /** The parent received these events itself (for example from `agent wait`). */
+    consume: (...payloads: ChildEventPayload[]) => { for (const payload of payloads) consumed.add(payload.eventId); },
     holdSends: () => { hold = true; },
     releaseSend: () => { hold = false; release?.(); },
     now: () => now,
@@ -211,10 +215,37 @@ describe("child-event delivery to the parent agent", () => {
       send: async () => { throw new Error("no note expected"); },
       typedNotesEnabled: () => true,
       lastViewerInputAt: () => undefined,
+      childEventConsumed: () => false,
       now: h.now,
     });
     await delivery.deliver({ parentSessionName: "coordinator", childEvent: event() });
     expect(delivery.hasPending()).toBe(false);
+  });
+
+  test("events the parent already received while it was working are never typed", async () => {
+    const h = harness();
+    const failed = event({ childName: "worker-1", event: CHILD_EVENT.ERROR });
+    const reported = event({ childName: "worker-2", event: CHILD_EVENT.MESSAGE, message: "report ready" });
+    await deliver(h, failed);
+    await deliver(h, reported);
+    await observe(h, { runtimeState: { state: AGENT_STATUS_STATE.WORKING, authority: AGENT_STATUS_AUTHORITY.PROGRAM, freshness: AGENT_STATUS_FRESHNESS.FRESH, stale: false } });
+    expect(h.sends).toEqual([]);
+    h.consume(failed, reported);
+    expect(h.delivery.hasPending()).toBe(false);
+    await observe(h);
+    expect(h.sends).toEqual([]);
+  });
+
+  test("a note lists only the events the parent has not received yet", async () => {
+    const h = harness();
+    const received = event({ childName: "worker-1", event: CHILD_EVENT.MESSAGE, message: "report ready" });
+    await deliver(h, received);
+    await deliver(h, event({ childName: "worker-2", event: CHILD_EVENT.ERROR }));
+    h.consume(received);
+    await observe(h);
+    expect(h.sends).toHaveLength(1);
+    expect(h.sends[0]!.text).toContain("worker-2 error");
+    expect(h.sends[0]!.text).not.toContain("worker-1");
   });
 
   test("a done parent also receives the note", async () => {

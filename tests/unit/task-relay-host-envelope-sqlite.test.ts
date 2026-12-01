@@ -61,6 +61,7 @@ test("a SQLite owner failure during a host envelope is uncertain acceptance and 
     },
     typedNotesEnabled: () => true,
     lastViewerInputAt: () => undefined,
+    childEventConsumed: () => false,
     now: () => Date.now(),
   });
   try {

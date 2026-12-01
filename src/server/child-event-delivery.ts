@@ -8,6 +8,9 @@
  *    the last 60 s, and the setting allows it;
  * 3. otherwise the parent inbox only (phase 1 already appended the event).
  *
+ * A queued event that the parent already received itself (the `agent wait`
+ * reply) is dropped before the next note: the note would only repeat it.
+ *
  * Runtime `done`, `blocked` (a runtime input request such as a permission
  * prompt) and an explicit `killed` exit are never typed: none is a task
  * outcome or task question, and a typed note starts a parent model turn.
@@ -84,6 +87,8 @@ export interface ChildEventDeliveryDeps {
   send(sessionId: string, sessionName: string, text: string, writeGuard: SessionSendWriteGuard): Promise<SessionSendObservationResult>;
   typedNotesEnabled(): boolean;
   lastViewerInputAt(sessionId: string): number | undefined;
+  /** The parent already received this event (`agent wait`); a note must not repeat it. */
+  childEventConsumed(payload: ChildEventPayload): boolean;
   now(): number;
 }
 
@@ -161,7 +166,8 @@ export function createChildEventDelivery(deps: ChildEventDeliveryDeps): ChildEve
     }
     for (const [sessionId, entry] of pending) {
       if (entry.inFlight) continue;
-      entry.items = entry.items.filter(item => now - item.queuedAt <= CHILD_EVENT_NOTE_LIMITS.PENDING_TTL_MS);
+      entry.items = entry.items.filter(item =>
+        now - item.queuedAt <= CHILD_EVENT_NOTE_LIMITS.PENDING_TTL_MS && !deps.childEventConsumed(item.payload));
       if (entry.items.length === 0) pending.delete(sessionId);
     }
   };
