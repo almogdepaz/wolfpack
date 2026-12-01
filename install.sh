@@ -268,20 +268,21 @@ if [ -e "$MANAGED_LINK" ] || [ -L "$MANAGED_LINK" ]; then
   NEEDS_LINK=false
 fi
 
-if $NEEDS_LINK; then
-  if [ -d "$SYMLINK_DIR" ] && [ -w "$SYMLINK_DIR" ]; then
+create_path_link() {
+  [ -d "$SYMLINK_DIR" ] || return 1
+  if [ -w "$SYMLINK_DIR" ]; then
     ln -s "$MANAGED_BINARY" "$MANAGED_LINK"
-    echo "  $(green '✓') Symlinked to ${MANAGED_LINK}"
-  elif [ -d "$SYMLINK_DIR" ]; then
-    echo "  Creating symlink in ${SYMLINK_DIR} (requires sudo)..."
-    if sudo ln -s "$MANAGED_BINARY" "$MANAGED_LINK"; then
-      echo "  $(green '✓') Symlinked to ${MANAGED_LINK}"
-    else
-      echo "  $(dim "Could not symlink to ${SYMLINK_DIR}")"
-      echo "  Add to your PATH manually:"
-      echo "    export PATH=\"${INSTALL_DIR}:\$PATH\""
-    fi
   else
+    echo "  Creating symlink in ${SYMLINK_DIR} (requires sudo)..."
+    sudo ln -s "$MANAGED_BINARY" "$MANAGED_LINK"
+  fi
+}
+
+if $NEEDS_LINK; then
+  if create_path_link; then
+    echo "  $(green '✓') Symlinked to ${MANAGED_LINK}"
+  else
+    echo "  $(dim "Could not symlink to ${SYMLINK_DIR}")"
     echo "  Add to your PATH manually:"
     echo "    export PATH=\"${INSTALL_DIR}:\$PATH\""
   fi
