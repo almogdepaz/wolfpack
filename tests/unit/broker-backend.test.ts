@@ -658,6 +658,15 @@ test("a child created through the backend reports its first event state, but a r
 });
 
 describe("BrokerBackend.inspectSession", () => {
+  test("pinned inspection ignores another session named after the original UUID", async () => {
+    const collision = sessionInfo({ name: SESSION_UUID_1, id: SESSION_UUID_2 });
+    client.setHandler("list_sessions", () => okResp({ sessions: [sessionInfo({ name: "parent", id: SESSION_UUID_1 }), collision] }));
+    expect(await backend.inspectSession(SESSION_UUID_1)).toEqual({ ok: false, code: "AMBIGUOUS" });
+    expect(await backend.inspectSession(SESSION_UUID_1, { exactId: true })).toMatchObject({ ok: true, session: "parent", sessionId: SESSION_UUID_1 });
+    client.setHandler("list_sessions", () => okResp({ sessions: [collision] }));
+    expect(await backend.inspectSession(SESSION_UUID_1, { exactId: true })).toEqual({ ok: false, code: "NOT_FOUND" });
+  });
+
   test("resolves a dead session from the broker-authoritative table before active-list filtering", async () => {
     client.setHandler("list_sessions", () => okResp({
       sessions: [sessionInfo({

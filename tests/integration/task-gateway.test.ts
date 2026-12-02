@@ -1198,6 +1198,21 @@ describe("local task gateway", () => {
     expect(await store.ledgers()).toHaveLength(0);
   });
 
+  test("keyed send pins an original ID even when another session has that name", async () => {
+    class CollisionBackend extends PiBackend {
+      override async listIdentities() {
+        const ids = await super.listIdentities();
+        return { ...ids, "parent-id": { ...ids.receiver, wolfpackSessionName: "parent-id", wolfpackSessionId: "other-id" } };
+      }
+    }
+    const ctx = createServerContext({ backend: new CollisionBackend({ sessions: ["parent", "receiver", "parent-id"] }),
+      taskRoot: join(root, "collision"), jwtAuthConfig: getJwtAuthConfig() });
+    const result = await ctx.taskGateway.send({ callerSession: "parent", to: { machine: "local", sessionId: "receiver" },
+      task: "pinned send", idempotencyKey: "key", context: undefined, role: undefined, preflight: undefined,
+      metadata: undefined, onCompletePrompt: undefined, timeoutMs: undefined, rawBody: undefined });
+    expect(result.ok).toBe(true);
+  });
+
   test("serializes identical idempotent sends to one durable receiver assignment", async () => {
     const body = { callerSession: "parent", to: { machine: "local", sessionId: "receiver" }, task: "one task", idempotencyKey: "concurrent-send" };
     const responses = await Promise.all([request("/api/tasks/v1/send", "POST", body), request("/api/tasks/v1/send", "POST", body)]);

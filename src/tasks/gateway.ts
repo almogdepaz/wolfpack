@@ -55,7 +55,7 @@ type GatewayResult<T> = TaskResponse<T> | TaskFailure;
 type SendResult = GatewayResult<{ readonly taskId: string; readonly eventId: string; readonly sequence: string; readonly warnings: readonly TaskWarning[] }>;
 type Inspection = Extract<SessionInspectionResult, { readonly ok: true }>;
 
-type SessionInspector = (selector: string) => Promise<SessionInspectionResult>;
+type SessionInspector = (selector: string, options?: { exactId: true }) => Promise<SessionInspectionResult>;
 
 interface GatewayOptions {
   readonly inspectSession?: SessionInspector;
@@ -672,7 +672,7 @@ export class TaskGateway {
     if (!isNonEmptyString(selector)) return failure(role === "caller" ? TASK_API_ERROR.CALLER_NOT_FOUND : TASK_API_ERROR.TARGET_NOT_FOUND, `${role} session not found`);
     const inspect = this.#inspectSession;
     let session: SessionInspectionResult;
-    try { session = await inspect(selector); } catch { return failure(TASK_API_ERROR.STORE_UNAVAILABLE, "session backend is unavailable", true); }
+    try { session = await inspect(selector, options); } catch { return failure(TASK_API_ERROR.STORE_UNAVAILABLE, "session backend is unavailable", true); }
     if (!session.ok || (options?.exactId && session.sessionId !== selector)) return failure(role === "caller" ? TASK_API_ERROR.CALLER_NOT_FOUND : TASK_API_ERROR.TARGET_NOT_FOUND, `${role} session not found`);
     if (!session.alive) return failure(TASK_API_ERROR.TARGET_DEAD, `${role} terminal is not live`);
     return { ok: true, value: session };

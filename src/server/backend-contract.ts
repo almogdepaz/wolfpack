@@ -83,7 +83,7 @@ export interface SessionBackend {
   /** Authoritative complete session table for canonical runtime projection. */
   listSessionFacts(): Promise<SessionListFact[]>;
   listIdentities(): Promise<Record<string, PublicSessionIdentity>>;
-  inspectSession(selector: string): Promise<SessionInspectionResult>;
+  inspectSession(selector: string, options?: { exactId: true }): Promise<SessionInspectionResult>;
   /** Observe raw lifecycle facts for an exact UUID, even before any name cache is populated. */
   onSessionLifecycleById(sessionId: string, cb: (event: SessionLifecycleEvent) => void): () => void;
   createSession(

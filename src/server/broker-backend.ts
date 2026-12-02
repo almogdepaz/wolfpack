@@ -719,8 +719,9 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
     return byName;
   }
 
-  async inspectSession(selector: string): Promise<SessionInspectionResult> {
+  async inspectSession(selector: string, options?: { exactId: true }): Promise<SessionInspectionResult> {
     const sessions = await this.brokerSessions();
+    if (options?.exactId) return this.inspectRow(sessions.find(session => session.id === selector));
     const observedAt = new Date(0).toISOString();
     const identities: Record<string, PublicSessionIdentity> = {};
     for (const session of sessions) {
@@ -739,21 +740,20 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
     }
     const resolved = resolveSessionSelector(selector, sessions.map(session => session.name), identities);
     if (!resolved.ok) return resolved;
-    const session = sessions.find(candidate => candidate.id === resolved.identity.wolfpackSessionId);
+    return this.inspectRow(sessions.find(candidate => candidate.id === resolved.identity.wolfpackSessionId));
+  }
+
+  private inspectRow(session: BrokerSessionInfo | undefined): SessionInspectionResult {
     if (!session) return { ok: false, code: "NOT_FOUND" };
+    const parent = extractParentSessionFromEnv(session.env);
     return {
       ok: true,
       session: session.name,
       sessionId: session.id,
       projectPath: session.cwd,
-      harness: resolved.identity.agentKind,
+      harness: brokerSessionAgentKind(session),
       alive: session.alive,
-      ...(resolved.identity.parentSession && {
-        parentSession: {
-          session: resolved.identity.parentSession.wolfpackSessionName,
-          sessionId: resolved.identity.parentSession.wolfpackSessionId,
-        },
-      }),
+      ...(parent && { parentSession: { session: parent.wolfpackSessionName, sessionId: parent.wolfpackSessionId } }),
     };
   }
 
