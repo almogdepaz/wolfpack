@@ -188,7 +188,8 @@ class FakeBrokerClient implements BrokerClientApi {
     }
   }
 
-  canJoinLive(): boolean { return !this.disconnected; }
+  private readonly attempt = Symbol("fake wire attempt");
+  liveAttempt(): symbol | undefined { return this.disconnected ? undefined : this.attempt; }
 
   isSubscribed(sessionId: string): boolean {
     return this.activeSubscriptions.has(sessionId);

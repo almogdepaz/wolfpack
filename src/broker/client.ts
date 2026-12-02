@@ -126,11 +126,12 @@ type WireProgress =
 
 interface ManagedWireCut {
   readonly owner: symbol;
+  attempt: symbol;
   reused: boolean;
   progress: WireProgress;
 }
 
-type StreamClient = Pick<BrokerClient, "canJoinLive" | "subscribe" | "unsubscribe" | "subscribeOutput" | "outputSequence" | "snapshotSubscribe" | "snapshotSubscribeAnsi">;
+type StreamClient = Pick<BrokerClient, "liveAttempt" | "subscribe" | "unsubscribe" | "subscribeOutput" | "outputSequence" | "snapshotSubscribe" | "snapshotSubscribeAnsi">;
 
 /** Bind capabilities to one UUID. No generic request or input operation escapes. */
 export function bindBrokerOutput(client: StreamClient, id: string) {
@@ -139,7 +140,7 @@ export function bindBrokerOutput(client: StreamClient, id: string) {
     unsubscribe: () => client.unsubscribe(id),
     subscribeOutput: (cb: OutputSubscriber, liveOnly = false) => client.subscribeOutput(id, cb, liveOnly),
     outputSequence: () => client.outputSequence(id),
-    canJoinLive: () => client.canJoinLive(id),
+    liveAttempt: () => client.liveAttempt(id),
     snapshotSubscribe: (opts: Parameters<StreamClient["snapshotSubscribe"]>[1]) => client.snapshotSubscribe(id, { ...opts, leaseOnly: true }),
     snapshotSubscribeAnsi: (opts: Parameters<StreamClient["snapshotSubscribeAnsi"]>[1]) => client.snapshotSubscribeAnsi(id, { ...opts, leaseOnly: true }),
   };
@@ -986,15 +987,17 @@ export class BrokerClient {
   }
 
   private beginManagedCut(id: string, owner: symbol): void {
-    this.managedCuts.set(id, { owner, reused: this.mayHaveQueuedOutput(id), progress: { kind: "acquiring" } });
+    this.managedCuts.set(id, { owner, attempt: owner, reused: this.mayHaveQueuedOutput(id), progress: { kind: "acquiring" } });
   }
 
-  canJoinLive(id: string): boolean {
-    if (!this.isConnected()) return false;
-    const progress = this.managedCuts.get(id)?.progress;
-    if (!progress || progress.kind === "recovering") return false;
-    if (progress.kind !== "replay") return true;
-    return progress.watermark !== undefined && (this.outputSequence(id) ?? -1n) >= progress.watermark;
+  /** A pending initial live request can be joined. Its identity survives
+   * acceptance, but never recovery, even after the replay catches up. */
+  liveAttempt(id: string): symbol | undefined {
+    const cut = this.managedCuts.get(id);
+    if (!this.isConnected() || !cut || cut.progress.kind === "recovering") return undefined;
+    if (cut.progress.kind === "replay" && (cut.progress.watermark === undefined ||
+      (this.outputSequence(id) ?? -1n) < cut.progress.watermark)) return undefined;
+    return cut.attempt;
   }
 
   private acceptManagedCut(id: string, owner: symbol, seq: unknown, replay?: { current: unknown }): void {
@@ -1137,6 +1140,7 @@ export class BrokerClient {
         failed(new BrokerSubscribeError("replay_truncated", "managed recovery has no exact replay floor"));
         return;
       }
+      cut.attempt = Symbol("output recovery");
       cut.progress = { kind: "recovering" };
     }
     this.issueSubscribe(sessionId, owner, sinceSeq, {

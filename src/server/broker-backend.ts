@@ -151,7 +151,7 @@ export interface BrokerBackendOptions {
 
 /** Minimal subset of `BrokerClient` BrokerBackend depends on; eases test mocking. */
 export interface BrokerClientApi {
-  canJoinLive(id: string): boolean;
+  liveAttempt(id: string): symbol | undefined;
   isSubscribed(id: string): boolean;
   needsCleanOutputConnection?(id: string, sinceSeq?: bigint): boolean;
   observeExit?(id: string, cb: (event: EventBody) => void): () => void;
@@ -309,9 +309,11 @@ interface SubscriberRef {
   port?: BrokerOutputPort;
   connection?: BrokerOutputConnection;
   accepted?: SubscriptionReady & { ok: true };
+  initialAttempt?: symbol;
 }
 
 interface SubscriberHandle {
+  readonly canAuthorizeInput: () => boolean;
   readonly ready: Promise<SubscriptionReady>;
   readonly outputBoundarySeq: bigint | undefined;
   readonly unsubscribe: SessionDataUnsubscribe;
@@ -1488,6 +1490,10 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
           observation.finish(spec.onTimeout(true));
           return;
         }
+        if (!subscriber.canAuthorizeInput()) {
+          observation.finish(spec.onSubscribeError(new BrokerSubscribeError("replay_truncated", "observation changed before input")));
+          return;
+        }
         // Output can arrive while the write is still on the stack; it already
         // follows the input.
         observation.inputSent = true;
@@ -1943,7 +1949,7 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
       // A reservation participates in cleanup immediately, not in sharing
       // until it actually owns a port or a transport negotiating one.
       if (ref.id !== id || ref.retiring || (!ref.port && !ref.connection)) return false;
-      if (sinceSeq === undefined && ref.port && !ref.port.canJoinLive()) return false;
+      if (sinceSeq === undefined && ref.port && ref.port.liveAttempt() === undefined) return false;
       if (!ref.accepted) {
         return !ref.provisional && ref.sinceSeq === sinceSeq &&
           (sinceSeq === undefined || [...ref.subscribers].every(r => r.lastDeliveredSeq === sinceSeq));
@@ -2002,6 +2008,9 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
       ready,
       resolveReady,
     };
+    // Capture the selected attempt before readiness can yield. A caller
+    // joining during handshake shares the identity of the first wire request.
+    const joinedAttempt = existingRef?.port?.liveAttempt();
     const ref = existingRef ?? this.reserveRef(id, sinceSeq);
     ref.subscribers.add(registration);
 
@@ -2021,7 +2030,9 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
         if (!ref.port) await this.connectConflict(ref, name);
         if (!this.ownsRef(id, ref)) return;
         if (ref.subscribers.has(registration)) attachOutput();
-        const response = await ref.port!.subscribe({ sinceSeq: registration.sinceSeq, cancelOnFailure: true });
+        const pending = ref.port!.subscribe({ sinceSeq: registration.sinceSeq, cancelOnFailure: true });
+        ref.initialAttempt = ref.port!.liveAttempt();
+        const response = await pending;
         const currentSeq = (response.payload as Record<string, unknown> | undefined)?.current_seq;
         ref.accepted = {
           ok: true,
@@ -2090,7 +2101,11 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
       }).finally(resolveClosed);
     }) as SessionDataUnsubscribe;
     unsubscribe.closed = closed;
-    return { ready: registration.ready, outputBoundarySeq, unsubscribe };
+    return { ready: registration.ready, outputBoundarySeq, unsubscribe, canAuthorizeInput: () => {
+      const expected = joinedAttempt ?? ref.initialAttempt;
+      return expected !== undefined && this.ownsRef(id, ref) && ref.subscribers.has(registration)
+        && ref.port?.liveAttempt() === expected;
+    } };
   }
 
   private async releaseEmptyRef(ref: SubscriberRef): Promise<void> {

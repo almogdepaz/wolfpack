@@ -1201,7 +1201,7 @@ describe("BrokerClient: subscribe/unsubscribe RPC", () => {
     });
   }
 
-  async function backendStreamFixture(hello: Record<string, unknown> | null = { quiescent_unsubscribe: true }) {
+  async function backendStreamFixture(hello: Record<string, unknown> | null = { quiescent_unsubscribe: true }, env: string[][] = []) {
     const negotiate = (server: MockServer, req: ControlRequest, sock: net.Socket) => {
       if (req.method !== "hello" && !(req.method === "list_sessions" && hello === null)) return false;
       const payload = req.method === "hello"
@@ -1224,7 +1224,7 @@ describe("BrokerClient: subscribe/unsubscribe RPC", () => {
     backend = new BrokerBackend(client, () => {});
     server.onRequest = (req, sock) => server.send(sock, { kind: FRAME_KIND_CONTROL_RESPONSE, value: {
       id: req.id, status: "ok", payload: { kind: "list_sessions", sessions: [{ id: SAMPLE_UUID, name: "live", alive: true,
-        cwd: "/tmp", command: ["sh"], env: [] }] },
+        cwd: "/tmp", command: ["sh"], env }] },
     } });
     await backend.list();
     const answers = manualAnswers(server);
@@ -1343,6 +1343,83 @@ describe("BrokerClient: subscribe/unsubscribe RPC", () => {
     await waitFor(() => trace.includes("snapshot_invalidated"));
     expect(seen).toEqual(["7"]);
     first(); joined!();
+  });
+
+  test.each(["primary", "isolated"])("a %s prompt cannot write across a same-read acceptance and recovery", async mode => {
+    const { backend, client, held, server } = await backendStreamFixture();
+    const opts = { onSubscribeError: () => {} };
+    let older: ReturnType<typeof backend.onSessionData> = null;
+    if (mode === "isolated") {
+      older = backend.onSessionData("live", () => {}, { ...opts, sinceSeq: 1n });
+      await waitFor(() => held.length === 1); held[0]!.answer("ok", { current_seq: 5 }); await older!.ready;
+    }
+    const baseline = held.length;
+    const requests: ControlRequest[] = [];
+    const manual = server.onRequest!;
+    server.onRequest = (r, s) => {
+      requests.push(r);
+      if (r.method === "list_sessions") server.send(s, { kind: FRAME_KIND_CONTROL_RESPONSE, value: { id: r.id, status: "ok", payload: {kind:"list_sessions", sessions:[]} } });
+      else manual(r,s);
+    };
+    const inputs: string[] = [];
+    server.onInput = f => inputs.push(Buffer.from(f.data).toString());
+    const prompt = backend.promptAndWaitForOutput(SAMPLE_UUID, { prompt: "run", noEnter: true, timeoutMs: 1000, outputContains: "OLD" });
+    await waitFor(() => held.length === baseline + 1);
+    const source = held[baseline]!.socket;
+    expect(source === server.connections[0]).toBe(mode === "primary");
+    const bytes: string[] = [];
+    const keep = backend.onSessionData("live", d => bytes.push(Buffer.from(d).toString()), opts)!;
+    const frames: Frame[] = [
+      { kind: FRAME_KIND_CONTROL_RESPONSE, value: { id: requests.at(-1)!.id, status: "ok", payload: { kind: "subscribe", current_seq: 5 } } },
+      { kind: FRAME_KIND_EVENT, value: { event: "subscription_dropped", session_id: SAMPLE_UUID, lagged: 1 } },
+    ];
+    server.sendRaw(source, Buffer.concat(frames.map(encodeFrame)));
+    await waitFor(() => held.length === baseline + 2);
+    expect(held[baseline+1]!.socket).toBe(source);
+    expect((requests.at(-1)!.params as {since_seq:number}).since_seq).toBe(5);
+    held[baseline+1]!.answer("ok", { current_seq: 262 });
+    const old = "x".repeat(254) + "OLD";
+    server.send(source, { kind: FRAME_KIND_OUTPUT_BINARY, value: { sessionId: SAMPLE_UUID, seq: 262n, data: Buffer.from(old) } });
+    const result = await prompt;
+    await client.request("list_sessions"); // fence all writes already queued on the primary
+    expect(inputs).toEqual([]);
+    expect(result.outcome).toBe("replay_gap");
+    await waitFor(() => bytes.length > 0); expect(bytes).toEqual([old]);
+    expect(await keep.ready).toBe(true); keep(); older?.();
+  });
+
+  test("a queued prompt cannot borrow an already caught-up successor attempt", async () => {
+    const { backend, client, held, server } = await backendStreamFixture(undefined, [["WOLFPACK_AGENT_KIND", "claude"]]);
+    const opts = { onSubscribeError: () => {} };
+    const primary = backend.onSessionData("live", () => {}, { ...opts, sinceSeq: 1n })!;
+    await waitFor(() => held.length === 1); held[0]!.answer("ok", { current_seq: 5 }); await primary.ready;
+    const bytes: string[] = [], inputs: string[] = [];
+    server.onInput = f => inputs.push(Buffer.from(f.data).toString());
+    const keep = backend.onSessionData("live", d => bytes.push(Buffer.from(d).toString()), opts)!;
+    await waitFor(() => held.length === 2); held[1]!.answer("ok", { current_seq: 5 }); await keep.ready;
+    const source = held[1]!.socket;
+    expect(source).not.toBe(held[0]!.socket);
+    const info = { session: { id: SAMPLE_UUID, name: "live", alive: true, program_status: { id: "", state: "idle", updated_at_ms: 1 } } };
+    const guarded = backend.sendAndObserveSubmission(SAMPLE_UUID, {
+      text: "first", noEnter: true, observeMs: 1000, ensureSubmitted: false, writeGuard: () => true,
+    });
+    await waitFor(() => held.length === 3); held[2]!.answer("ok", info);
+    await waitFor(() => held.length === 4);
+    expect(held[3]!.method).toBe("session_info"); // holds the first serialized write on primary
+    const prompt = backend.promptAndWaitForOutput(SAMPLE_UUID, { prompt: "run", noEnter: true, timeoutMs: 1000, outputContains: "OLD" });
+    server.send(source, { kind: FRAME_KIND_EVENT, value: { event: "subscription_dropped", session_id: SAMPLE_UUID, lagged: 1 } });
+    await waitFor(() => held.length === 5); expect(held[4]!.socket).toBe(source);
+    held[4]!.answer("ok", { current_seq: 262 });
+    const old = "x".repeat(254) + "OLD";
+    server.send(source, { kind: FRAME_KIND_OUTPUT_BINARY, value: { sessionId: SAMPLE_UUID, seq: 262n, data: Buffer.from(old) } });
+    await waitFor(() => bytes.includes(old));
+    held[3]!.answer("ok", info); // successor is now live, but not either caller's attempt
+    expect((await guarded).reason).toBe("replay_gap");
+    expect((await prompt).outcome).toBe("replay_gap");
+    const fence = client.request("list_sessions");
+    await waitFor(() => held.length === 6); held[5]!.answer("ok"); await fence;
+    expect(inputs).toEqual([]); expect(bytes).toEqual([old]);
+    keep(); primary();
   });
 
   test.each(["drop", "reconnect", "isolated"] as const)("a prompt cannot confirm against pre-input replay during %s", async mode => {
