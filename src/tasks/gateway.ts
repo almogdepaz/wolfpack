@@ -187,13 +187,15 @@ export class TaskGateway {
     if (input.timeoutMs !== undefined && (!Number.isInteger(input.timeoutMs) || input.timeoutMs < MIN_TIMEOUT_MS || input.timeoutMs > MAX_TIMEOUT_MS)) {
       return failure(TASK_API_ERROR.INVALID_REQUEST, "timeoutMs must be an integer from 1000ms through 24h", false, "/timeoutMs");
     }
-    await this.#sweep();
+    if (input.idempotencyKey === undefined) await this.#sweep();
     const caller = await this.#resolve(input.callerSession, "caller");
     if (!caller.ok) return caller;
     if (input.idempotencyKey !== undefined) {
       const scope = `${this.#machineId}\u0000${caller.value.sessionId}\u0000${input.idempotencyKey}`;
       const parentId = caller.value.sessionId;
       return serialize(this.#idempotencyLocks, scope, async () => {
+        // A preceding sender may have committed a receipt but not its confirmation.
+        await this.#sweep();
         const current = await this.#resolve(parentId, "caller", { exactId: true });
         if (!current.ok) return current;
         return this.#sendFrom(input, current.value);

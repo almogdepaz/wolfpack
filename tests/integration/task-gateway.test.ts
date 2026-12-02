@@ -1360,6 +1360,52 @@ describe("local task gateway", () => {
     }
   });
 
+  test("queued keyed replay repairs confirmation before returning the original receipt", async () => {
+    const taskRoot = join(root, "queued-recovery");
+    const creating = Promise.withResolvers<void>();
+    const waiterResolvedParent = Promise.withResolvers<void>();
+    let inspectCount = 0;
+    class InterruptedStore extends TaskStore {
+      override async createLedger(...args: Parameters<TaskStoreInstance["createLedger"]>) {
+        if (args[0].role === TASK_LEDGER_ROLE.SENDER) {
+          creating.resolve();
+          await waiterResolvedParent.promise;
+        }
+        return super.createLedger(...args);
+      }
+      interrupted = false;
+      override async acceptCanonicalEvent(...args: Parameters<TaskStoreInstance["acceptCanonicalEvent"]>) {
+        if (!this.interrupted && args[1].type === TASK_EVENT_TYPE.RECEIPT_CONFIRMED) {
+          this.interrupted = true;
+          throw new Error("interrupted confirmation");
+        }
+        return super.acceptCanonicalEvent(...args);
+      }
+    }
+    type TaskStoreInstance = InstanceType<typeof TaskStore>;
+    const store = new InterruptedStore({ root: taskRoot });
+    const gateway = new TaskGateway({ root: taskRoot, store, inspectSession: selector => {
+      if (selector === "parent" && ++inspectCount === 2) waiterResolvedParent.resolve();
+      return context.backend.inspectSession(selector);
+    } });
+    const body = { callerSession: "parent", to: { machine: "local", sessionId: "receiver" }, task: "queued",
+      idempotencyKey: "retry", context: undefined, role: undefined, preflight: undefined, metadata: undefined,
+      onCompletePrompt: undefined, timeoutMs: undefined, rawBody: undefined };
+    const first = gateway.send(body).catch((error: unknown) => error);
+    await creating.promise;
+    const receipt = await gateway.send(body);
+    expect(await first).toEqual(new Error("interrupted confirmation"));
+    if (!receipt.ok) throw new Error("expected recovered receipt");
+    // Read durable state directly: a gateway inbox/status call would run another sweep.
+    const ledgers = await store.ledgers();
+    expect(ledgers).toHaveLength(2);
+    for (const ledger of ledgers) {
+      expect(ledger.state.events.filter(event => event.type === TASK_EVENT_TYPE.RECEIPT_CONFIRMED)).toHaveLength(1);
+    }
+    expect(ledgers.find(l => l.key.role === TASK_LEDGER_ROLE.RECEIVER)?.records.filter(
+      record => record.kind === "inbox" && record.eventId === receipt.eventId)).toHaveLength(1);
+  });
+
   test("recovers a received assignment before confirmation without exposing a false receipt", async () => {
     const taskRoot = join(tmpdir(), `wolfpack-task-receipt-reconcile-${process.pid}-${Date.now()}`);
     let receiverLedgerWrites = 0;
