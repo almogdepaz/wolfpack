@@ -447,10 +447,16 @@ export class MockBackend implements SessionBackend, PtyBackendMethods, SessionPr
     name: string,
     cols?: number,
     options?: SessionPrefillOptions,
+    onResolved?: (id: string) => void,
   ): Promise<SessionAttachLease> {
+    if (onResolved) {
+      const identity = (await this.listIdentities())[name];
+      if (identity) onResolved(identity.wolfpackSessionId);
+    }
     const prefill = await this.getSessionPrefill(name, cols, options);
     let pending = true;
     return {
+      kind: "legacy",
       prefill,
       activate: (cb, opts) => {
         if (!pending) return null;

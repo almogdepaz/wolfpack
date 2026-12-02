@@ -22,7 +22,7 @@ import {
   WS_CLOSE_REASONS,
 } from "../ws-constants.js";
 import type { ServerContext } from "./context.js";
-import type { SessionAttachLease, SessionBackend, PtyBackendMethods } from "./backend.js";
+import type { SessionAttachLease, SessionBackend, SessionLifecycleEvent, PtyBackendMethods } from "./backend.js";
 import { createRateLimiter } from "./http.js";
 import { createLogger, errMsg } from "../log.js";
 import { decideOutputCoalescing } from "../output-coalescing.js";
@@ -96,8 +96,9 @@ interface PtyAttachDimensions {
 }
 
 interface PtyEntry extends ViewerSendEntry {
-  /** Transport stays alive for credit/draining after the PTY stops. */
-  exitDraining?: boolean;
+  /** Death stops control. Only proven output coverage stops the producer. */
+  terminal?: { kind: "awaiting_output"; finalSeq: bigint | undefined } | { kind: "draining" };
+  terminalDeadline?: ReturnType<typeof setTimeout>;
   viewer: WebSocket | null;
   pendingViewer: WebSocket | null;
   proc: ReturnType<typeof Bun.spawn> | null;
@@ -107,8 +108,9 @@ interface PtyEntry extends ViewerSendEntry {
 }
 
 type PrefillMode = TerminalPrefillMode;
+type LifecycleHandler = (event: SessionLifecycleEvent) => void;
 type LiveSubscriptionSource =
-  | { readonly kind: "attach-lease"; readonly lease: SessionAttachLease }
+  | { readonly kind: "attach-lease"; readonly lease: SessionAttachLease; readonly activateLifecycle: (cb: LifecycleHandler) => void }
   | { readonly kind: "replay"; readonly sinceSeq: bigint | undefined };
 
 /** Shared state for a single attach lifecycle. `requestedSize.current` is
@@ -265,6 +267,7 @@ export function quiescenceDecision(args: {
 }
 // Adaptive coalescing of broker output frames before forwarding to viewer.
 // See call site for full reasoning.
+const EXIT_EVIDENCE_TIMEOUT_MS = 5_000;
 const COALESCE_WINDOW_MS = 8;
 const COALESCE_IDLE_MS = 16;
 const COALESCE_SMALL_CHUNK_BYTES = 1024;
@@ -273,8 +276,8 @@ function sendPrefillDone(entry: { viewer: WebSocket | null; alive: boolean }, se
   return safeViewerSend(entry, session, JSON.stringify({ type: "prefill_done" }));
 }
 
-function sendPtyReady(entry: { viewer: WebSocket | null; alive: boolean }, session: string): boolean {
-  return safeViewerSend(entry, session, JSON.stringify({ type: "pty_ready" }));
+function sendPtyReady(entry: PtyEntry, session: string): boolean {
+  return !entry.terminal && safeViewerSend(entry, session, JSON.stringify({ type: "pty_ready" }));
 }
 
 function sendAttachAck(entry: ViewerSendEntry, session: string, outputAck = entry.outputFlow?.enabled ?? false): boolean {
@@ -385,10 +388,30 @@ export function createTerminalSessions(serverContext: ServerContext, terminalOpt
     }));
   }
 
-  function teardownPty(session: string): void {
+  function clearTerminalDeadline(entry: PtyEntry): void {
+    if (entry.terminalDeadline !== undefined) clearTimeout(entry.terminalDeadline);
+    entry.terminalDeadline = undefined;
+  }
+
+  function observeLeasedDeath(ctx: PtyEntryContext, finalSeq: bigint | undefined): void {
+    const { entry, session } = ctx;
+    if (entry.terminal) {
+      if (entry.terminal.kind === "awaiting_output") entry.terminal.finalSeq ??= finalSeq;
+      return;
+    }
+    entry.terminal = { kind: "awaiting_output", finalSeq };
+    entry.terminalDeadline = setTimeout(() => {
+      if (entryStillCurrent(entry, session, ctx.ws) && entry.terminal?.kind === "awaiting_output") {
+        teardownPty(session, CLOSE_CODE_SERVER_ERROR, WS_CLOSE_REASONS.SUBSCRIBE_FAILED);
+      }
+    }, EXIT_EVIDENCE_TIMEOUT_MS);
+  }
+
+  function teardownPty(session: string, code: number = CLOSE_CODE_NORMAL, reason: string = WS_CLOSE_REASONS.PTY_TEARDOWN): void {
     const entry = activePtySessions.get(session);
     if (!entry) return;
     entry.alive = false;
+    clearTerminalDeadline(entry);
     // Tear down sub/proc state BEFORE deleting from the map. Kill failures
     // are logged at warn (not debug) so an orphan PTY surfaces in the log
     // stream rather than silently accumulating. The map delete still happens
@@ -404,11 +427,11 @@ export function createTerminalSessions(serverContext: ServerContext, terminalOpt
         entry.unsubscribeLifecycle = null;
       }
       if (entry.viewer) {
-        tryWsClose(entry.viewer, CLOSE_CODE_NORMAL, WS_CLOSE_REASONS.PTY_TEARDOWN, "teardownPty: viewer close failed", session);
+        tryWsClose(entry.viewer, code, reason, "teardownPty: viewer close failed", session);
         entry.viewer = null;
       }
       if (entry.pendingViewer) {
-        tryWsClose(entry.pendingViewer, CLOSE_CODE_NORMAL, WS_CLOSE_REASONS.PTY_TEARDOWN, "teardownPty: pendingViewer close failed", session);
+        tryWsClose(entry.pendingViewer, code, reason, "teardownPty: pendingViewer close failed", session);
         entry.pendingViewer = null;
       }
       if (entry.proc) {
@@ -443,6 +466,7 @@ export function createTerminalSessions(serverContext: ServerContext, terminalOpt
 
       // ── Fast path: immediate takeover ──
       function performImmediateTakeover(dims: PtyAttachDimensions | null) {
+        clearTerminalDeadline(existing);
         const oldViewer = existing.viewer;
         existing.viewer = null;
         if (oldViewer) {
@@ -572,7 +596,7 @@ export function createTerminalSessions(serverContext: ServerContext, terminalOpt
   /** Returns true iff the helper should bail because the entry is no longer
    *  current. Convenience wrapper around {@link entryStillCurrent}. */
   function bail(ctx: PtyEntryContext): boolean {
-    return !!ctx.entry.exitDraining || !entryStillCurrent(ctx.entry, ctx.session, ctx.ws);
+    return !!ctx.entry.terminal || !entryStillCurrent(ctx.entry, ctx.session, ctx.ws);
   }
 
   /** Resize failure invalidates the browser's proposed geometry. Close instead of
@@ -581,16 +605,17 @@ export function createTerminalSessions(serverContext: ServerContext, terminalOpt
     ctx: PtyEntryContext,
     size: { cols: number; rows: number },
   ): Promise<boolean> {
+    if (bail(ctx)) return false;
     try {
       await ctx.backend.resize(ctx.session, size.cols, size.rows);
     } catch (error: unknown) {
-      if (entryStillCurrent(ctx.entry, ctx.session, ctx.ws)) {
+      if (!bail(ctx)) {
         log.warn("attach resize failed — reconnecting viewer", { session: ctx.session, error: errMsg(error) });
         tryWsClose(ctx.ws, CLOSE_CODE_SERVER_ERROR, WS_CLOSE_REASONS.RESIZE_FAILED, "attach resize failure viewer close failed", ctx.session);
       }
       return false;
     }
-    return entryStillCurrent(ctx.entry, ctx.session, ctx.ws);
+    return !bail(ctx);
   }
 
   /** Wait for the client's pre-snapshot resize messages to settle so we apply
@@ -837,13 +862,15 @@ export function createTerminalSessions(serverContext: ServerContext, terminalOpt
     ctx: PtyEntryContext,
     appliedSize: { cols: number; rows: number },
     prefillMode: Exclude<PrefillMode, "none">,
+    onResolved: (id: string) => void,
   ): Promise<SessionAttachLease> {
     const scrollbackLines = prefillMode === TERMINAL_PREFILL_MODE.VIEWPORT ? GRID_PREFILL_SCROLLBACK_LINES : undefined;
     ctx.timing?.mark("snapshot_fetch.start", { cols: appliedSize.cols, rows: appliedSize.rows, scrollbackLines });
     const lease = await ctx.backend.beginSessionAttach(ctx.session, appliedSize.cols, {
       scrollbackLines,
       maxBytes: DESKTOP_PREFILL_MAX_BYTES,
-    });
+    }, onResolved);
+    if (!entryStillCurrent(ctx.entry, ctx.session, ctx.ws)) return lease;
     const { prefill } = lease;
     ctx.timing?.mark("snapshot_fetch.end", { bytes: prefill.data.length, scrollbackLines });
     ctx.timing?.mark("prefill_send.start", { bytes: prefill.data.length, prefillMode });
@@ -908,7 +935,6 @@ export function createTerminalSessions(serverContext: ServerContext, terminalOpt
     let _coalesceBuf: Buffer[] = [];
     let _coalesceBytes = 0;
     let _coalesceTimer: NodeJS.Timeout | null = null;
-    let _exitDrainTimer: NodeJS.Timeout | null = null;
     let _lastSendAt = Number.NEGATIVE_INFINITY;
     let _sawFirstOutputForward = false;
     const flow = entry.outputFlow;
@@ -953,12 +979,12 @@ export function createTerminalSessions(serverContext: ServerContext, terminalOpt
       _coalesceBuf = [];
       _coalesceBytes = 0;
       sendOutputBuffer(merged);
-      if (entry.exitDraining && _coalesceBytes === 0) finishExit();
+      if (entry.terminal?.kind === "draining" && _coalesceBytes === 0) finishExit();
     };
     if (flow) flow.flushPending = flushCoalesce;
     ctx.timing?.mark("subscribe.start", { sinceSeq: typeof prefillSeq === "bigint" ? prefillSeq.toString() : undefined });
     const handleOutput = (data: Uint8Array): void => {
-      if (!entry.alive || entry.exitDraining) return;
+      if (!entry.alive || entry.terminal?.kind === "draining") return;
       if (!entry.viewer || entry.viewer.readyState !== 1) return;
       const next = Buffer.from(data);
       const decision = decideOutputCoalescing({
@@ -986,7 +1012,6 @@ export function createTerminalSessions(serverContext: ServerContext, terminalOpt
       }
     };
     const cancelOutput = (): void => {
-      if (_exitDrainTimer) { clearTimeout(_exitDrainTimer); _exitDrainTimer = null; }
       if (flow) flow.flushPending = null;
       if (_coalesceTimer) { clearTimeout(_coalesceTimer); _coalesceTimer = null; }
       _coalesceBuf = [];
@@ -1002,18 +1027,21 @@ export function createTerminalSessions(serverContext: ServerContext, terminalOpt
       }
       teardownPty(session);
     };
+    let acceptedSeq = prefillSeq;
+    const acceptLeasedOutput = (data: Uint8Array, seq?: bigint): void => {
+      handleOutput(data);
+      if (seq !== undefined && (acceptedSeq === undefined || seq > acceptedSeq)) acceptedSeq = seq;
+      // Activation can synchronously replay before we own the stop handle.
+      if (entry.unsubscribe && entry.terminal?.kind === "awaiting_output" && entry.terminal.finalSeq !== undefined &&
+          acceptedSeq !== undefined && acceptedSeq >= entry.terminal.finalSeq) beginExitDrain();
+    };
     const unsub = source.kind === "attach-lease"
-      ? source.lease.activate(handleOutput, { onSubscribeError })
+      ? source.lease.activate(acceptLeasedOutput, { onSubscribeError })
       : backend.onSessionData(session, handleOutput, { sinceSeq: prefillSeq, onSubscribeError });
     if (!unsub) {
       cancelOutput();
       log.warn("onSessionData returned null — session vanished", { session });
-      entry.alive = false;
-      activePtySessions.delete(session);
-      if (entry.viewer) {
-        tryWsClose(entry.viewer, CLOSE_CODE_SESSION_UNAVAILABLE, WS_CLOSE_REASONS.SESSION_UNAVAILABLE, "onSessionData null: viewer close failed", session);
-        entry.viewer = null;
-      }
+      if (entryStillCurrent(entry, session, ctx.ws)) teardownPty(session, CLOSE_CODE_SESSION_UNAVAILABLE, WS_CLOSE_REASONS.SESSION_UNAVAILABLE);
       return false;
     }
     // Activation can synchronously replay enough output to close the viewer
@@ -1036,60 +1064,31 @@ export function createTerminalSessions(serverContext: ServerContext, terminalOpt
     };
 
     function finishExit(): void {
-      if (!entry.alive) return;
-      entry.alive = false;
-      if (activePtySessions.get(session) === entry) activePtySessions.delete(session);
-      if (entry.unsubscribe) {
-        try { entry.unsubscribe(); } catch (e: unknown) { log.debug("lifecycle exit: data unsub failed", { session, error: errMsg(e) }); }
-        entry.unsubscribe = null;
-      }
-      if (entry.viewer) {
-        tryWsClose(entry.viewer, CLOSE_CODE_SESSION_UNAVAILABLE, WS_CLOSE_REASONS.SESSION_UNAVAILABLE, "lifecycle exit: viewer close failed", session);
-        entry.viewer = null;
-      }
-      if (entry.pendingViewer) {
-        tryWsClose(entry.pendingViewer, CLOSE_CODE_SESSION_UNAVAILABLE, WS_CLOSE_REASONS.SESSION_UNAVAILABLE, "lifecycle exit: pendingViewer close failed", session);
-        entry.pendingViewer = null;
-      }
+      if (entryStillCurrent(entry, session, ctx.ws)) teardownPty(session, CLOSE_CODE_SESSION_UNAVAILABLE, WS_CLOSE_REASONS.SESSION_UNAVAILABLE);
     }
 
     // Lifecycle: broker fires `session_exited` when the child reaps.
     // Close the viewer with 4001 so the client distinguishes a remote-side
     // session death from a normal disconnect. PtyBackend's stub no-ops.
-    const lifecycleUnsub = backend.onSessionLifecycle(session, (event) => {
-      if (event.kind === "replay_truncated") {
-        // Broker ring overran during a lag window — our cached prefill
-        // and any bytes since are out of sync with broker truth. Tear
-        // the viewer down with 1011 so the client reconnects and
-        // re-prefills from a fresh snapshot, instead of staring at stale
-        // terminal content.
-        if (!entry.alive) return;
-        log.warn("replay_truncated — forcing client reconnect for fresh snapshot", { session });
-        if (entry.viewer && entry.viewer.readyState === 1) {
-          tryWsClose(entry.viewer, CLOSE_CODE_SERVER_ERROR, WS_CLOSE_REASONS.SUBSCRIBE_FAILED, "replay_truncated: viewer close failed", session);
-        }
-        teardownPty(session);
-        return;
-      }
+    const handleLifecycle: LifecycleHandler = event => {
+      // This observer's replay loss arrives via onSubscribeError. A global
+      // truncation notice alone does not say that its own interval was lost.
       if (event.kind === "broker_unavailable") {
-        // The broker stayed down past the server's grace window. Close with
-        // 4004 so the client shows broker-down instead of a frozen terminal.
-        if (!entry.alive) return;
-        log.warn("broker unavailable — closing viewer", { session });
-        // Snapshot both: closing the owner can promote the pending viewer, which
-        // must also reconnect rather than see teardown's "pty teardown".
-        const viewers = [entry.viewer, entry.pendingViewer];
-        entry.pendingViewer = null;
-        for (const viewer of viewers) {
-          if (viewer && viewer.readyState === 1) {
-            tryWsClose(viewer, CLOSE_CODE_BROKER_UNAVAILABLE, WS_CLOSE_REASONS.BROKER_UNAVAILABLE, "broker_unavailable: viewer close failed", session);
-          }
-        }
-        teardownPty(session);
+        if (entryStillCurrent(entry, session, ctx.ws)) teardownPty(session, CLOSE_CODE_BROKER_UNAVAILABLE, WS_CLOSE_REASONS.BROKER_UNAVAILABLE);
         return;
       }
-      if (event.kind !== "exited" || !entry.alive || entry.exitDraining) return;
-      entry.exitDraining = true;
+      if (event.kind !== "exited" || !entry.alive || entry.terminal?.kind === "draining") return;
+      if (source.kind === "attach-lease") {
+        observeLeasedDeath(ctx, event.finalSeq);
+        if (event.finalSeq === undefined || acceptedSeq === undefined || acceptedSeq < event.finalSeq) return;
+      }
+      beginExitDrain();
+    };
+
+    function beginExitDrain(): void {
+      if (!entry.alive || entry.terminal?.kind === "draining") return;
+      clearTerminalDeadline(entry);
+      entry.terminal = { kind: "draining" };
       try { stopOutputSource(); } catch (e: unknown) { log.debug("lifecycle exit: data unsub failed", { session, error: errMsg(e) }); }
       // Exit is terminal for this viewer's lifecycle listener, not its output credit.
       entry.unsubscribeLifecycle?.();
@@ -1100,12 +1099,13 @@ export function createTerminalSessions(serverContext: ServerContext, terminalOpt
       }
       // Fixed deadline: acks never extend it. Normal close follows FIFO submission
       // or, for an unresponsive peer, this bounded final-output loss tradeoff.
-      _exitDrainTimer = setTimeout(finishExit, EXIT_DRAIN_TIMEOUT_MS);
+      entry.terminalDeadline = setTimeout(finishExit, EXIT_DRAIN_TIMEOUT_MS);
       flushCoalesce();
-    });
-    if (lifecycleUnsub) entry.unsubscribeLifecycle = lifecycleUnsub;
+    }
+    if (source.kind === "attach-lease") source.activateLifecycle(handleLifecycle);
+    else entry.unsubscribeLifecycle = backend.onSessionLifecycle(session, handleLifecycle);
     if (unsub.ready && !await unsub.ready) return false;
-    if (entry.exitDraining || !entryStillCurrent(entry, session, ctx.ws)) return false;
+    if (entry.terminal || !entryStillCurrent(entry, session, ctx.ws)) return false;
     ctx.timing?.mark("subscribe.success");
     return true;
   }
@@ -1177,6 +1177,7 @@ export function createTerminalSessions(serverContext: ServerContext, terminalOpt
       let appliedSize = initialAppliedSize;
       let hasAppliedSize = initialGeometryAlreadyApplied;
       let sentFinalAck = false;
+      if (bail(ctx)) return null;
       while (attachFinalizationRequest) {
         const request = attachFinalizationRequest;
         attachFinalizationRequest = null;
@@ -1185,7 +1186,7 @@ export function createTerminalSessions(serverContext: ServerContext, terminalOpt
         const needsResize = !hasAppliedSize || !sameSize(appliedSize, request);
         appliedSize = { cols: request.cols, rows: request.rows };
         if (needsResize) {
-          if (!await applyAttachResize(ctx, appliedSize)) return null;
+          if (!await applyAttachResize(ctx, appliedSize) || bail(ctx)) return null;
           hasAppliedSize = true;
         }
         // A request received while resize awaited is newer and becomes the
@@ -1298,10 +1299,33 @@ export function createTerminalSessions(serverContext: ServerContext, terminalOpt
         if (!attachFinalizationRequest && requestedSize.current && !sameSize(requestedSize.current, appliedSize)) {
           attachFinalizationRequest = { resizeId: undefined, ...requestedSize.current };
         }
-        attachLease = await sendSnapshotPrefill(ctx, appliedSize, prefillMode);
-
+        // Only death needs handoff to the output consumer. Transport failure
+        // terminates observation even if capture has not yet returned.
+        let pending: Extract<SessionLifecycleEvent, { kind: "exited" }> | undefined;
+        let onLifecycle: LifecycleHandler = event => {
+          // Replay loss is cut-specific. An atomic lease validates its own
+          // suffix at adoption; it cannot inherit an older observer's gap.
+          if (!entryStillCurrent(entry, session, ws)) return;
+          if (event.kind === "broker_unavailable") {
+            teardownPty(session, CLOSE_CODE_BROKER_UNAVAILABLE, WS_CLOSE_REASONS.BROKER_UNAVAILABLE);
+          } else if (event.kind === "exited") {
+            observeLeasedDeath(ctx, event.finalSeq);
+            pending = event;
+          }
+        };
+        attachLease = await sendSnapshotPrefill(ctx, appliedSize, prefillMode, id => {
+          if (entryStillCurrent(entry, session, ws)) {
+            entry.unsubscribeLifecycle = backend.onSessionLifecycleById(id, event => onLifecycle(event), "observed");
+          }
+        });
         if (!entryStillCurrent(entry, session, ws)) return;
-        if (!await subscribeWithCoalescing(ctx, { kind: "attach-lease", lease: attachLease })) return;
+        if (!await subscribeWithCoalescing(ctx, {
+          kind: "attach-lease", lease: attachLease,
+          activateLifecycle: cb => {
+            onLifecycle = cb;
+            if (pending) cb(pending);
+          },
+        })) return;
         if (!flushPendingInput()) return;
 
         if (await finalizeAttachResizes(ctx, appliedSize, true) === null) return;
@@ -1309,6 +1333,10 @@ export function createTerminalSessions(serverContext: ServerContext, terminalOpt
         timing?.mark("pty_ready.send");
         sendPtyReady(entry, session);
       } finally {
+        if (!entry.unsubscribe) {
+          entry.unsubscribeLifecycle?.();
+          entry.unsubscribeLifecycle = null;
+        }
         if (attachLease) {
           try {
             await attachLease.cancel();
@@ -1330,7 +1358,7 @@ export function createTerminalSessions(serverContext: ServerContext, terminalOpt
 
     function flushPendingInput(): boolean {
       const backend = streamingBackend;
-      if (!backend || entry.exitDraining || !entryStillCurrent(entry, session, ws)) {
+      if (!backend || entry.terminal || !entryStillCurrent(entry, session, ws)) {
         discardPendingInput();
         return false;
       }
@@ -1396,7 +1424,7 @@ export function createTerminalSessions(serverContext: ServerContext, terminalOpt
           // Credit is protocol progress, not resize/layout traffic. Admission
           // requires a strictly increasing safe counter within bytes sent, so
           // duplicates cannot amplify output or exhaust normal control tokens.
-          if (entry.exitDraining || !rl.allow()) return;
+          if (entry.terminal || !rl.allow()) return;
           // Application-level probe: keep normal frame/rate limits, but never
           // forward this control message into the PTY or change attach state.
           if (msg.type === PTY_LIVENESS_MESSAGE.PING) {
@@ -1466,14 +1494,14 @@ export function createTerminalSessions(serverContext: ServerContext, terminalOpt
               if (resizeTimer) clearTimeout(resizeTimer);
               resizeTimer = setTimeout(() => {
                 resizeTimer = null;
-                if (!entry.alive || entry.exitDraining) return;
+                if (!entry.alive || entry.terminal) return;
                 streamingBackend.resize(session, cols, rows).then(() => {
-                  if (entry.exitDraining || !entryStillCurrent(entry, session, ws)) return;
+                  if (entry.terminal || !entryStillCurrent(entry, session, ws)) return;
                   if (resizeId !== undefined) {
                     safeViewerSend(entry, session, JSON.stringify({ type: "resize_ack", resizeId, cols, rows }));
                   }
                 }).catch((e: unknown) => {
-                  if (entry.exitDraining || !entryStillCurrent(entry, session, ws)) return;
+                  if (entry.terminal || !entryStillCurrent(entry, session, ws)) return;
                   log.warn("streaming backend resize failed — reconnecting viewer", { session, error: errMsg(e) });
                   tryWsClose(ws, CLOSE_CODE_SERVER_ERROR, WS_CLOSE_REASONS.RESIZE_FAILED, "resize failure viewer close failed", session);
                 });
@@ -1481,7 +1509,7 @@ export function createTerminalSessions(serverContext: ServerContext, terminalOpt
             }
           }
         } else {
-          if (entry.exitDraining) return;
+          if (entry.terminal) return;
           // Binary data — write to terminal via the streaming backend.
           if (Buffer.isBuffer(raw) && raw.length > PTY_BINARY_FRAME_MAX_BYTES) return;
           if (inputGateActive && pendingInputBytes + raw.length > MAX_PENDING_INPUT_BYTES) {

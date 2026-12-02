@@ -53,6 +53,9 @@ function createTestRouter(opts: { brokerMock?: MockBackend; backends?: MockBacke
         subscribe: async () => { throw new Error("unexpected subscribe"); },
         unsubscribe: async () => {},
         cancelSubscription: async () => {},
+        canJoinLive: () => true,
+        isSubscribed: () => false,
+        openOutputConnection() { throw new Error("unexpected output connection"); },
         outputSequence: () => undefined,
       };
     },

@@ -11,6 +11,7 @@ import { describe, expect, test, beforeEach, afterEach, jest } from "bun:test";
 import type { WebSocket as WsWebSocket } from "ws";
 import {
   type SessionBackend,
+  type SessionAttachLease,
   type PtyBackendMethods,
   type SessionLifecycleEvent,
 } from "../../src/server/backend";
@@ -20,81 +21,12 @@ import { classifyDisconnect } from "../../src/take-control-logic";
 
 const BOUNDED_GRID_SCROLLBACK_ROWS = 200;
 
-type Listener = (...args: unknown[]) => void;
-
-class FakeWs {
-  frames: (Buffer | string)[] = [];
-  readyState = 1; // OPEN
-  bufferedAmount = 0;
-  closeCode: number | null = null;
-  closeReason: string | null = null;
-  terminateCalls = 0;
-  onSend: ((data: Buffer | string) => void) | null = null;
-  private listeners = new Map<string, Listener[]>();
-
-  send(data: Buffer | string): void {
-    if (this.readyState !== 1) return;
-    if (typeof data === "string") this.frames.push(data);
-    else this.frames.push(Buffer.from(data));
-    this.onSend?.(data);
-  }
-  close(code?: number, reason?: string): void {
-    if (this.readyState === 3) return;
-    this.closeCode = code ?? 1000;
-    this.closeReason = reason ?? "";
-    this.readyState = 3;
-    this.emit("close", this.closeCode, this.closeReason);
-  }
-  ping(): void {}
-  terminate(): void {
-    this.terminateCalls++;
-    this.close(1006, "terminated");
-  }
-  on(event: string, handler: Listener): void {
-    let arr = this.listeners.get(event);
-    if (!arr) { arr = []; this.listeners.set(event, arr); }
-    arr.push(handler);
-  }
-  removeListener(event: string, handler: Listener): void {
-    const arr = this.listeners.get(event);
-    if (!arr) return;
-    const idx = arr.indexOf(handler);
-    if (idx >= 0) arr.splice(idx, 1);
-  }
-  emit(event: string, ...args: unknown[]): void {
-    const arr = this.listeners.get(event);
-    if (!arr) return;
-    for (const h of [...arr]) h(...args);
-  }
-
-  // Test helpers
-  pushJson(msg: Record<string, unknown>): void {
-    this.emit("message", Buffer.from(JSON.stringify(msg)), false);
-  }
-  pushBinary(data: Buffer): void {
-    this.emit("message", data, true);
-  }
-  jsonFrames(): Array<{ type: string; [k: string]: unknown }> {
-    const out: Array<{ type: string; [k: string]: unknown }> = [];
-    for (const f of this.frames) {
-      if (typeof f === "string") {
-        try { out.push(JSON.parse(f)); } catch { /* ignore */ }
-      }
-    }
-    return out;
-  }
-  binaryFrames(): Buffer[] {
-    return this.frames.filter((f): f is Buffer => Buffer.isBuffer(f));
-  }
-  hasJsonType(type: string): boolean {
-    return this.jsonFrames().some((m) => m.type === type);
-  }
-}
+import { FakeWs } from "../fixtures/broker-viewer-socket";
 
 class FakeBrokerBackend implements SessionBackend, PtyBackendMethods {
   alive = new Set<string>();
   prefill = new Map<string, Buffer>();
-  dataListeners = new Map<string, Set<(data: Uint8Array) => void>>();
+  dataListeners = new Map<string, Set<(data: Uint8Array, seq?: bigint) => void>>();
   lifecycleListeners = new Map<string, Set<(event: SessionLifecycleEvent) => void>>();
   resizeCalls: Array<{ name: string; cols: number; rows: number }> = [];
   prefillCalls: Array<{ name: string; cols?: number; scrollbackLines?: number }> = [];
@@ -130,7 +62,11 @@ class FakeBrokerBackend implements SessionBackend, PtyBackendMethods {
   // SessionBackend — identity inspection must not be reached by attach tests.
   async listIdentities(): Promise<never> { throw new Error("not implemented in attach tests"); }
   async inspectSession(): Promise<never> { throw new Error("not implemented in attach tests"); }
-  onSessionLifecycleById(): () => void { throw new Error("not implemented in attach tests"); }
+  onSessionLifecycleById(id: string, cb: (event: SessionLifecycleEvent) => void): () => void {
+    const dispose = this.onSessionLifecycle(id, cb);
+    if (!dispose) throw new Error("unknown fixture incarnation");
+    return dispose;
+  }
   async list(): Promise<string[]> { return [...this.alive]; }
   async listSessionFacts(): Promise<Array<{ name: string; alive: boolean }>> { return [...this.alive].map((name) => ({ name, alive: true })); }
   async createSession(): Promise<never> { throw new Error("not implemented in attach tests"); }
@@ -178,14 +114,16 @@ class FakeBrokerBackend implements SessionBackend, PtyBackendMethods {
     const data = this.prefill.get(name) ?? Buffer.alloc(0);
     return { data, seq: this.prefillSeq };
   }
-  async beginSessionAttach(name: string, cols?: number, options?: { scrollbackLines?: number; maxBytes?: number }) {
+  async beginSessionAttach(name: string, cols?: number, options?: { scrollbackLines?: number; maxBytes?: number }, onResolved?: (id: string) => void): Promise<SessionAttachLease> {
+    onResolved?.(name);
     this.attachLeaseBeginCount += 1;
     this.attachMaxBytes.push(options?.maxBytes);
     const prefill = await this.getSessionPrefill(name, cols, options);
     let state: "pending" | "active" | "cancelled" = "pending";
     return {
+      kind: "atomic",
       prefill,
-      activate: (cb: (data: Uint8Array) => void, opts: { onSubscribeError: (err: unknown) => void }) => {
+      activate: (cb: (data: Uint8Array, seq?: bigint) => void, opts: { onSubscribeError: (err: unknown) => void }) => {
         if (state !== "pending") return null;
         state = "active";
         this.attachLeaseActivateCount += 1;
@@ -198,7 +136,7 @@ class FakeBrokerBackend implements SessionBackend, PtyBackendMethods {
       },
     };
   }
-  onSessionData(name: string, cb: (data: Uint8Array) => void, opts: { sinceSeq?: bigint; onSubscribeError: (err: unknown) => void }): (() => void) | null {
+  onSessionData(name: string, cb: (data: Uint8Array, seq?: bigint) => void, opts: { sinceSeq?: bigint; onSubscribeError: (err: unknown) => void }): (() => void) | null {
     if (!this.alive.has(name)) return null;
     let set = this.dataListeners.get(name);
     if (!set) { set = new Set(); this.dataListeners.set(name, set); }
@@ -212,7 +150,7 @@ class FakeBrokerBackend implements SessionBackend, PtyBackendMethods {
     this.onLiveSubscribe?.(opts.sinceSeq);
     if (startsPhysicalSubscription && opts.sinceSeq !== undefined) {
       for (const output of this.retainedOutput) {
-        if (output.seq > opts.sinceSeq) cb(output.data);
+        if (output.seq > opts.sinceSeq) cb(output.data, output.seq);
       }
     }
     let resolveClosed!: () => void;
@@ -258,10 +196,10 @@ class FakeBrokerBackend implements SessionBackend, PtyBackendMethods {
     return () => { set!.delete(cb); };
   }
 
-  emitData(name: string, data: Uint8Array): void {
+  emitData(name: string, data: Uint8Array, seq?: bigint): void {
     const set = this.dataListeners.get(name);
     if (!set) return;
-    for (const cb of [...set]) cb(data);
+    for (const cb of [...set]) cb(data, seq);
   }
   emitLifecycle(name: string, event: SessionLifecycleEvent): void {
     const set = this.lifecycleListeners.get(name);
@@ -1430,6 +1368,174 @@ describe("broker WS attach: snapshot + subscribe path", () => {
 
     // New entry resized using the dims captured from the pending attach.
     expect(backend.resizeCalls).toEqual([{ name: SESSION, cols: 100, rows: 30 }]);
+  });
+
+  test("death while a finalizer resize is pending suppresses the next resize and both acknowledgements", async () => {
+    const ws = new FakeWs();
+    const begin = backend.beginSessionAttach.bind(backend);
+    backend.beginSessionAttach = async (...args) => {
+      const lease = await begin(...args);
+      backend.resizePaused = true;
+      ws.pushJson({ type: "resize", resizeId: 41, cols: 111, rows: 33 });
+      return lease;
+    };
+    attachWs(ws);
+    ws.pushJson({ type: "attach", cols: 80, rows: 24 });
+    await waitFor(() => backend.resizeResolvers.length === 1);
+    ws.pushJson({ type: "resize", resizeId: 42, cols: 122, rows: 44 });
+    backend.emitLifecycle(SESSION, { kind: "exited" });
+    backend.releaseNextResize();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(backend.resizeCalls.some(call => call.cols === 122)).toBe(false);
+    expect(ws.hasJsonType("resize_ack")).toBe(false);
+    expect(ws.hasJsonType("pty_ready")).toBe(false);
+    expect(ws.closeCode).toBeNull();
+  });
+
+  test.each(["capture", "active"] as const)("leased death has a fixed incomplete-output deadline during %s", async phase => {
+    const ws = new FakeWs();
+    const held = Promise.withResolvers<void>();
+    const captured = Promise.withResolvers<void>();
+    const begin = backend.beginSessionAttach.bind(backend);
+    backend.beginSessionAttach = async (...args) => {
+      const lease = await begin(...args);
+      captured.resolve();
+      if (phase === "capture") await held.promise;
+      return lease;
+    };
+    attachWs(ws);
+    ws.pushJson({ type: "attach", cols: 80, rows: 24 });
+    await captured.promise;
+    if (phase === "active") await waitFor(() => ws.hasJsonType("pty_ready"));
+    jest.useFakeTimers();
+    backend.emitLifecycle(SESSION, { kind: "exited" });
+    jest.advanceTimersByTime(4999);
+    ws.emit("pong");
+    backend.emitLifecycle(SESSION, { kind: "exited" });
+    if (phase === "active") {
+      backend.emitData(SESSION, Buffer.from("late"), 11n);
+      expect(Buffer.concat(ws.binaryFrames()).toString()).toEndWith("late");
+    }
+    expect(ws.closeCode).toBeNull();
+    jest.advanceTimersByTime(1);
+    held.resolve();
+    expect(ws.closeCode).toBe(1011);
+    expect(context.terminals.activePtySessions.has(SESSION)).toBe(false);
+    expect(backend.lifecycleListeners.get(SESSION)?.size ?? 0).toBe(0);
+    expect(backend.dataListeners.get(SESSION)?.size ?? 0).toBe(0);
+  });
+
+  test("broker outage after observed death closes both viewers before a pending capture returns", async () => {
+    const begin = backend.beginSessionAttach.bind(backend);
+    const capture = Promise.withResolvers<void>();
+    const resolved = Promise.withResolvers<void>();
+    backend.beginSessionAttach = async (...args) => {
+      const lease = await begin(...args);
+      resolved.resolve();
+      await capture.promise;
+      return lease;
+    };
+    const ws = new FakeWs(), pending = new FakeWs();
+    attachWs(ws);
+    ws.pushJson({ type: "attach", cols: 80, rows: 24 });
+    await resolved.promise;
+    attachWs(pending);
+    backend.emitLifecycle(SESSION, { kind: "exited" });
+    backend.emitLifecycle(SESSION, { kind: "broker_unavailable" });
+    capture.resolve();
+    expect([ws.closeCode, pending.closeCode]).toEqual([4004, 4004]);
+    await waitFor(() => backend.attachLeaseCancelCount === 1);
+    expect(backend.attachLeaseActivateCount).toBe(0);
+    expect(backend.lifecycleListeners.get(SESSION)?.size ?? 0).toBe(0);
+  });
+
+  test("unwatermarked death during prefill stops control, not the final output source", async () => {
+    const ws = new FakeWs();
+    backend.getSessionPrefill = () => {
+      backend.emitLifecycle(SESSION, { kind: "exited", exitCode: 0 });
+      ws.pushBinary(Buffer.from("not input for a dead PTY"));
+      ws.pushJson({ type: "resize", cols: 101, rows: 40, resizeId: 42 });
+      return { data: Buffer.from("before"), seq: 8n };
+    };
+    attachWs(ws);
+    ws.pushJson({ type: "attach", cols: 80, rows: 24 });
+    await waitFor(() => backend.attachLeaseActivateCount === 1);
+    backend.emitData(SESSION, Buffer.from(" final"));
+    expect(Buffer.concat(ws.binaryFrames()).toString()).toBe("before final");
+    expect(ws.closeCode).toBeNull();
+    expect(ws.hasJsonType("pty_ready")).toBe(false);
+    expect(backend.writeCalls).toHaveLength(0);
+    expect(backend.resizeCalls.some(call => call.cols === 101)).toBe(false);
+    ws.close();
+  });
+
+  test("unwatermarked death after lease activation still accepts output while readiness is pending", async () => {
+    backend.deferSubscriptionReadyAt = 2; // settle observer first, then the lease
+    const ws = new FakeWs();
+    attachWs(ws);
+    ws.pushJson({ type: "attach", cols: 80, rows: 24 });
+    await waitFor(() => backend.subscriptionReadyResolvers.length === 1);
+    backend.emitLifecycle(SESSION, { kind: "exited" });
+    backend.emitData(SESSION, Buffer.from("final"), 9n);
+    backend.subscriptionReadyResolvers[0]!();
+    await wait(20);
+    expect(Buffer.concat(ws.binaryFrames()).toString()).toEndWith("final");
+    expect(ws.closeCode).toBeNull();
+    expect(ws.hasJsonType("pty_ready")).toBe(false);
+    ws.close();
+  });
+
+  test("legacy attach does not discard owed replay on an exit observed during prefill", async () => {
+    const begin = backend.beginSessionAttach.bind(backend);
+    backend.beginSessionAttach = async (...args) => ({ ...await begin(...args), kind: "legacy" });
+    const bytes = Buffer.from("snapshot at 8");
+    backend.getSessionPrefill = () => {
+      backend.emitLifecycle(SESSION, { kind: "exited", exitCode: 0, finalSeq: 9n });
+      return { data: bytes, seq: 8n };
+    };
+    const ws = new FakeWs();
+    attachWs(ws);
+    ws.pushJson({ type: "attach", cols: 80, rows: 24 });
+    await waitFor(() => backend.attachLeaseActivateCount === 1);
+    // The legacy subscribe can receive its replay after the RPC response.
+    expect(ws.closeCode).toBeNull();
+    expect(ws.hasJsonType("pty_ready")).toBe(false);
+    backend.emitData(SESSION, Buffer.from(" + final output at 9"), 9n);
+    expect(Buffer.concat(ws.binaryFrames()).toString()).toBe("snapshot at 8 + final output at 9");
+    expect(ws.closeCode).toBe(4001);
+  });
+
+  test("the old stream's replay gap does not invalidate a subsequent complete snapshot", async () => {
+    backend.getSessionPrefill = () => {
+      backend.emitLifecycle(SESSION, { kind: "replay_truncated" });
+      return { data: Buffer.from("fresh"), seq: 8n };
+    };
+    const ws = new FakeWs();
+    attachWs(ws);
+    ws.pushJson({ type: "attach", cols: 80, rows: 24 });
+    await waitFor(() => ws.hasJsonType("pty_ready") || ws.closeCode !== null);
+    expect(ws.hasJsonType("pty_ready")).toBe(true);
+    expect(ws.closeCode).toBeNull();
+    ws.close();
+  });
+
+  test("exit covered during snapshot capture drains prefill and closes without pty_ready", async () => {
+    const bytes = Buffer.from("final snapshot bytes");
+    backend.getSessionPrefill = () => {
+      // Production can adopt this cut even though it has already published exit.
+      backend.emitLifecycle(SESSION, { kind: "exited", exitCode: 0, finalSeq: 8n });
+      return { data: bytes, seq: 8n };
+    };
+    const ws = new FakeWs();
+    attachWs(ws);
+    ws.pushJson({ type: "attach", cols: 80, rows: 24 });
+    await waitFor(() => ws.hasJsonType("pty_ready") || ws.closeCode !== null);
+    expect(Buffer.concat(ws.binaryFrames())).toEqual(bytes);
+    expect(ws.hasJsonType("prefill_done")).toBe(true);
+    expect(ws.hasJsonType("pty_ready")).toBe(false);
+    expect(ws.closeCode).toBe(4001);
+    expect(backend.lifecycleListeners.get(SESSION)?.size ?? 0).toBe(0);
+    expect(backend.dataListeners.get(SESSION)?.size ?? 0).toBe(0);
   });
 
   test("synthetic broker session_exited closes viewer with 4001 and clears entry", async () => {

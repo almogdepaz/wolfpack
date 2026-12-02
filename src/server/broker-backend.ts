@@ -52,9 +52,12 @@ import type {
   SessionPromptWaitResult,
 } from "../session-prompt-contract.js";
 import {
+  bindBrokerOutput,
   BrokerSubscribeError,
 } from "../broker/client.js";
 import type {
+  BrokerOutputConnection,
+  BrokerOutputPort,
   BrokerSnapshotSubscription,
   OutputSubscriber,
 } from "../broker/client.js";
@@ -148,6 +151,11 @@ export interface BrokerBackendOptions {
 
 /** Minimal subset of `BrokerClient` BrokerBackend depends on; eases test mocking. */
 export interface BrokerClientApi {
+  canJoinLive(id: string): boolean;
+  isSubscribed(id: string): boolean;
+  needsCleanOutputConnection?(id: string, sinceSeq?: bigint): boolean;
+  observeExit?(id: string, cb: (event: EventBody) => void): () => void;
+  openOutputConnection(id: string, onLoss: (error: Error) => void): BrokerOutputConnection;
   request(
     method: string,
     params?: unknown,
@@ -163,11 +171,11 @@ export interface BrokerClientApi {
   ): Promise<BrokerSnapshotSubscription>;
   writeInput(sessionId: string, data: Uint8Array): void;
   /** Register a per-session output callback; returns an unsubscribe fn. */
-  subscribeOutput(sessionId: string, cb: OutputSubscriber): () => void;
+  subscribeOutput(sessionId: string, cb: OutputSubscriber, liveOnly?: boolean): () => void;
   /** Issue a `subscribe` RPC and remember the session for reconnect re-issue. */
   subscribe(
     sessionId: string,
-    opts?: { sinceSeq?: bigint; timeoutMs?: number },
+    opts?: { sinceSeq?: bigint; timeoutMs?: number; cancelOnFailure?: boolean },
   ): Promise<ControlResponse>;
   /** Issue an `unsubscribe` RPC and drop the session from the active set. */
   unsubscribe(
@@ -242,7 +250,7 @@ type SnapshotCut =
       readonly kind: "atomic";
       readonly snapshot: SnapshotPayload;
       readonly outputBoundarySeq: bigint | undefined;
-      readonly cancel: () => Promise<void>;
+      readonly stream: BrokerSnapshotSubscription;
     }
   | {
       readonly kind: "legacy";
@@ -255,7 +263,7 @@ type AttachCut =
       readonly kind: "atomic";
       readonly prefill: SessionPrefill;
       readonly outputBoundarySeq: bigint | undefined;
-      readonly cancel: () => Promise<void>;
+      readonly stream: BrokerSnapshotSubscription;
     }
   | {
       readonly kind: "legacy";
@@ -266,8 +274,10 @@ type SubscriptionStart =
   | { readonly kind: "subscribe"; readonly sinceSeq: bigint | undefined }
   | {
       readonly kind: "adopt";
+      readonly ref: SubscriberRef;
       readonly snapshotSeq: bigint | undefined;
       readonly outputBoundarySeq: bigint | undefined;
+      readonly stream: BrokerSnapshotSubscription;
     };
 
 interface SubscriberRegistration {
@@ -276,6 +286,8 @@ interface SubscriberRegistration {
   readonly onSubscribeError: (error: unknown) => void;
   readonly sinceSeq: bigint | undefined;
   lastDeliveredSeq: bigint | undefined;
+  /** A pending replay cannot claim continuity from incidental live frames. */
+  readonly coveredThrough: bigint | undefined;
   readonly ready: Promise<SubscriptionReady>;
   readonly resolveReady: (result: SubscriptionReady) => void;
 }
@@ -287,9 +299,16 @@ type SubscriptionReady =
 interface SubscriberRef {
   readonly subscribers: Set<SubscriberRegistration>;
   /** The first physical subscribe result, used by non-replay registrations. */
-  readonly initialReady: Promise<SubscriptionReady>;
-  /** Serializes broker replays so BrokerClient cannot coalesce distinct floors. */
-  replayQueue: Promise<void>;
+  readonly readiness: PromiseWithResolvers<SubscriptionReady>;
+  readonly provisional: boolean;
+  capture?: BrokerSnapshotSubscription | "requested";
+  retiring?: boolean;
+  failure?: { error: unknown };
+  readonly id: string;
+  readonly sinceSeq: bigint | undefined;
+  port?: BrokerOutputPort;
+  connection?: BrokerOutputConnection;
+  accepted?: SubscriptionReady & { ok: true };
 }
 
 interface SubscriberHandle {
@@ -299,6 +318,13 @@ interface SubscriberHandle {
 }
 
 type LifecycleSubscriber = (event: SessionLifecycleEvent) => void;
+
+function lifecycleExit(event: EventBody): Extract<SessionLifecycleEvent, { kind: "exited" }> {
+  const finalSeq = brokerOutputSequence(event.final_seq);
+  return { kind: "exited", exitCode: typeof event.exit_code === "number" ? event.exit_code : undefined,
+    signal: typeof event.signal === "number" ? event.signal : undefined,
+    ...(finalSeq !== undefined && { finalSeq: BigInt(finalSeq) }) };
+}
 
 type ProgramStatusSubscriber = (record: ProgramStatusRecord | undefined) => void;
 
@@ -599,6 +625,7 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
   private readonly claudeWriteTails = new Map<string, Promise<void>>();
   /** Refcount of active onSessionData subscribers, keyed by session UUID. */
   private readonly subscriberRefs = new Map<string, SubscriberRef>();
+  private readonly conflictRefs = new Set<SubscriberRef>();
   /** Lifecycle subscribers keyed by session UUID. */
   private readonly lifecycleSubs = new Map<string, Set<LifecycleSubscriber>>();
   private readonly programStatusSubs = new Map<string, Set<ProgramStatusSubscriber>>();
@@ -1331,8 +1358,9 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
   private subscribeErrorOutcome<T extends SessionPromptWaitResult["outcome"]>(
     error: unknown,
     targetUnavailableOutcome: () => T,
-  ): T | typeof SESSION_PROMPT_OUTCOME.TARGET_EXITED | typeof SESSION_PROMPT_OUTCOME.BACKEND_UNAVAILABLE {
+  ): T | typeof SESSION_PROMPT_OUTCOME.TARGET_EXITED | typeof SESSION_PROMPT_OUTCOME.BACKEND_UNAVAILABLE | typeof SESSION_PROMPT_OUTCOME.REPLAY_GAP {
     if (error instanceof BrokerSubscribeError) {
+      if (error.code === "replay_truncated") return SESSION_PROMPT_OUTCOME.REPLAY_GAP;
       if (error.code === "session_not_alive") return SESSION_PROMPT_OUTCOME.TARGET_EXITED;
       if (error.code === "unknown_session") return targetUnavailableOutcome();
     }
@@ -1405,7 +1433,7 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
       spec.timeoutMs,
     );
     const lifecycleUnsubscribe = this.onSessionLifecycleById(sessionId, (event) => {
-      observation.finish(spec.onLifecycle(event));
+      if (event.kind !== "replay_truncated") observation.finish(spec.onLifecycle(event));
     });
     const subscriber = this.registerOutputSubscriber(
       sessionId,
@@ -1601,29 +1629,53 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
     name: string,
     cols?: number,
     options?: SessionPrefillOptions,
+    onResolved?: (id: string) => void,
   ): Promise<SessionAttachLease> {
     const id = await this.resolveId(name);
     if (!id) throw new BrokerRpcError("unknown_session", `session not found: ${name}`);
-    const cut = await this.fetchAttachCut(id, name, cols, options);
+    onResolved?.(id);
+    const ref = this.reserveRef(id, undefined);
+    ref.capture = "requested";
+    let cut: AttachCut;
+    try {
+      const port = ref.port ?? await this.connectConflict(ref, name);
+      cut = await this.fetchAttachCut(port, id, name, cols, options);
+      if (cut.kind === "atomic") {
+        ref.capture = cut.stream;
+        ref.accepted = { ok: true, outputBoundarySeq: cut.outputBoundarySeq };
+        ref.readiness.resolve(ref.accepted);
+      } else {
+        // No forwarder exists until legacy activation requests its own floor.
+        this.forgetRef(id, ref);
+        ref.connection?.close();
+      }
+    } catch (error) {
+      this.forgetRef(id, ref);
+      ref.connection?.close();
+      throw error;
+    }
     const { prefill } = cut;
     const seq = prefill.seq;
     let state: "pending" | "active" | "cancelled" = "pending";
 
     return {
+      kind: cut.kind,
       prefill,
       activate: (cb, opts) => {
         if (state !== "pending") return null;
         state = "active";
+        ref.capture = undefined;
         const subscriber = this.registerOutputSubscriber(
           id,
           name,
-          frame => cb(frame.data),
+          frame => cb(frame.data, frame.seq),
           opts.onSubscribeError,
           cut.kind === "atomic"
             ? {
                 kind: "adopt",
-                snapshotSeq: seq,
+                ref, snapshotSeq: seq,
                 outputBoundarySeq: cut.outputBoundarySeq,
+                stream: cut.stream,
               }
             : { kind: "subscribe", sinceSeq: seq },
         );
@@ -1634,7 +1686,15 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
       cancel: async () => {
         if (state !== "pending") return;
         state = "cancelled";
-        if (cut.kind === "atomic") await cut.cancel();
+        if (cut.kind === "atomic") {
+          ref.capture = undefined;
+          cut.stream.discard();
+          if (!ref.subscribers.size && this.ownsRef(id, ref)) {
+            this.forgetRef(id, ref);
+            if (ref.connection) ref.connection.close();
+            else await cut.stream.cancel();
+          }
+        }
       },
     };
   }
@@ -1656,20 +1716,32 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
     return this.onSessionLifecycleById(id, cb);
   }
 
-  onSessionLifecycleById(id: string, cb: LifecycleSubscriber): () => void {
+  onSessionLifecycleById(id: string, cb: LifecycleSubscriber, delivery?: "observed"): () => void {
+    // One observed exit per exact incarnation, whether it was already parked,
+    // arrives during capture, or is first learned through canonical delivery.
+    let exited = false;
+    const notify: LifecycleSubscriber = delivery === "observed" ? event => {
+      if (event.kind === "exited") {
+        if (exited) return;
+        exited = true;
+      }
+      cb(event);
+    } : cb;
+    const off = delivery === "observed" ? this.client.observeExit?.(id, event => notify(lifecycleExit(event))) : undefined;
     let set = this.lifecycleSubs.get(id);
     if (!set) {
       set = new Set();
       this.lifecycleSubs.set(id, set);
     }
-    set.add(cb);
+    set.add(notify);
     let released = false;
     return () => {
       if (released) return;
       released = true;
+      off?.();
       const s = this.lifecycleSubs.get(id);
       if (!s) return;
-      s.delete(cb);
+      s.delete(notify);
       if (s.size === 0) this.lifecycleSubs.delete(id);
     };
   }
@@ -1696,16 +1768,15 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
         if (!id) return;
         const info = this.idToInfo.get(id);
         if (info) info.alive = false;
-        const exitCode = typeof event.exit_code === "number" ? event.exit_code : undefined;
-        const signal = typeof event.signal === "number" ? event.signal : undefined;
-        this.publishSessionExited(id, info?.name, exitCode, signal);
+        const exit = lifecycleExit(event);
+        this.publishSessionExited(id, info?.name, exit.exitCode, exit.signal);
         const subs = this.lifecycleSubs.get(id);
         if (subs) {
           // Snapshot so a callback that detaches itself doesn't mutate the
           // iterator we're walking.
           for (const cb of Array.from(subs)) {
             try {
-              cb({ kind: "exited", exitCode, signal });
+              cb(exit);
             } catch (e: unknown) {
               log.debug("lifecycle callback threw", { id, error: errMsg(e) });
             }
@@ -1779,15 +1850,18 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
 
   /**
    * Fan out a `replay_truncated` lifecycle event to subscribers of the
-   * given session id. Wired by `BackendRouter` via
-   * `BrokerClient.onReplayTruncated`. The WS layer translates this into a
-   * 1011 close so the client reconnects with a fresh snapshot, closing
-   * the stale-prefill window.
+   * given session id for diagnostics. Output consumers receive errors on
+   * their own registrations, and only if their coverage was insufficient.
    */
-  handleReplayTruncated(id: string): void {
-    const subs = this.lifecycleSubs.get(id);
-    if (!subs) return;
-    for (const cb of Array.from(subs)) {
+  handleReplayTruncated(id: string, through?: bigint, releaseUnused?: () => void): void {
+    const subs = Array.from(this.lifecycleSubs.get(id) ?? []);
+    const ref = this.subscriberRefs.get(id);
+    if (ref) {
+      const name = this.idToInfo.get(id)?.name ?? id;
+      this.failOutputSubscribers(id, name, new BrokerSubscribeError("replay_truncated", "output interval unavailable"), ref, through);
+    }
+    if (ref && !this.subscriberRefs.has(id)) releaseUnused?.();
+    for (const cb of subs) {
       try {
         cb({ kind: "replay_truncated" });
       } catch (e: unknown) {
@@ -1827,10 +1901,65 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
 
   handleResubscribeError(id: string, error: Error): void {
     const name = this.idToInfo.get(id)?.name ?? id;
-    this.failOutputSubscribers(id, name, error);
+    const ref = this.subscriberRefs.get(id);
+    if (!ref) return;
+    this.failOutputSubscribers(id, name, error, ref);
   }
 
   // ── Internals ──
+
+  private ownsRef(id: string, ref: SubscriberRef): boolean {
+    return this.subscriberRefs.get(id) === ref || this.conflictRefs.has(ref);
+  }
+
+  private forgetRef(id: string, ref: SubscriberRef): void {
+    if (this.subscriberRefs.get(id) === ref) this.subscriberRefs.delete(id);
+    this.conflictRefs.delete(ref);
+  }
+
+  private reserveRef(id: string, sinceSeq: bigint | undefined): SubscriberRef {
+    const ref: SubscriberRef = {
+      id, sinceSeq, subscribers: new Set(), readiness: Promise.withResolvers<SubscriptionReady>(),
+      get provisional() { return this.capture === "requested" || this.capture?.pending === true; },
+    };
+    // A direct client caller may own the primary without a backend ref.
+    // Never replace an unowned stream, including an unresolved subscribe.
+    if (this.subscriberRefs.has(id) || this.client.isSubscribed(id) ||
+      this.client.needsCleanOutputConnection?.(id, sinceSeq)) this.conflictRefs.add(ref);
+    else {
+      ref.port = bindBrokerOutput(this.client, id);
+      this.subscriberRefs.set(id, ref);
+    }
+    return ref;
+  }
+
+  private async connectConflict(ref: SubscriberRef, name: string): Promise<BrokerOutputPort> {
+    ref.connection = this.client.openOutputConnection(ref.id, error => this.failOutputSubscribers(ref.id, name, error, ref));
+    return ref.port = await ref.connection.ready;
+  }
+
+  private compatibleRef(id: string, sinceSeq: bigint | undefined): SubscriberRef | undefined {
+    const matches = (ref: SubscriberRef) => {
+      // A reservation participates in cleanup immediately, not in sharing
+      // until it actually owns a port or a transport negotiating one.
+      if (ref.id !== id || ref.retiring || (!ref.port && !ref.connection)) return false;
+      if (sinceSeq === undefined && ref.port && !ref.port.canJoinLive()) return false;
+      if (!ref.accepted) {
+        return !ref.provisional && ref.sinceSeq === sinceSeq &&
+          (sinceSeq === undefined || [...ref.subscribers].every(r => r.lastDeliveredSeq === sinceSeq));
+      }
+      const through = ref.port?.outputSequence();
+      if (sinceSeq !== undefined) return through === sinceSeq || (ref.capture !== "requested" && !!ref.capture?.canReplayFrom(sinceSeq));
+      // Joining a replay still behind the response cut risks a frame which
+      // combines pre-join replay with live bytes. It cannot be split by seq.
+      return ref.sinceSeq === undefined || (through !== undefined &&
+        ref.accepted.outputBoundarySeq !== undefined && through >= ref.accepted.outputBoundarySeq);
+    };
+    const primary = this.subscriberRefs.get(id);
+    if (primary && matches(primary)) return primary;
+    for (const ref of this.conflictRefs) if (matches(ref)) return ref;
+    return undefined;
+  }
 
   private registerOutputSubscriber(
     id: string,
@@ -1839,16 +1968,25 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
     onSubscribeError: (error: unknown) => void,
     start: SubscriptionStart = { kind: "subscribe", sinceSeq: undefined },
   ): SubscriberHandle {
-    const existingRef = this.subscriberRefs.get(id);
     const sinceSeq = start.kind === "adopt" ? start.snapshotSeq : start.sinceSeq;
+    const existingRef = start.kind === "adopt" ? start.ref : this.compatibleRef(id, sinceSeq);
     const outputBoundarySeq = start.kind === "adopt"
       ? start.outputBoundarySeq
       : existingRef
-        ? this.client.outputSequence(id)
+        ? existingRef.port?.outputSequence()
         : undefined;
+    let established = start.kind === "adopt";
+    let liveFloor = outputBoundarySeq;
     let resolveReady!: (result: SubscriptionReady) => void;
     const ready = new Promise<SubscriptionReady>((resolve) => {
-      resolveReady = resolve;
+      resolveReady = result => {
+        if (result.ok) {
+          established = true;
+          // Shared readiness describes the original request, not a later live join.
+          if (sinceSeq === undefined) liveFloor ??= result.outputBoundarySeq;
+        }
+        resolve(result);
+      };
     });
     const registration: SubscriberRegistration = {
       unsubscribeData: undefined,
@@ -1856,41 +1994,43 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
       onSubscribeError,
       sinceSeq,
       lastDeliveredSeq: sinceSeq,
+      get coveredThrough() {
+        const floor = sinceSeq ?? liveFloor;
+        const last = this.lastDeliveredSeq;
+        return established && last !== undefined && (floor === undefined || last > floor) ? last : floor;
+      },
       ready,
       resolveReady,
     };
-    const ref = existingRef ?? {
-      subscribers: new Set(),
-      initialReady: ready,
-      replayQueue: Promise.resolve(),
-    };
-    if (!existingRef) this.subscriberRefs.set(id, ref);
+    const ref = existingRef ?? this.reserveRef(id, sinceSeq);
     ref.subscribers.add(registration);
 
     const attachOutput = (): void => {
-      registration.unsubscribeData = this.client.subscribeOutput(id, (frame) => {
+      const receive: OutputSubscriber = frame => {
         if (registration.lastDeliveredSeq !== undefined && frame.seq <= registration.lastDeliveredSeq) return;
         registration.lastDeliveredSeq = frame.seq;
         registration.cb(frame);
-      });
+      };
+      if (start.kind === "adopt") registration.unsubscribeData = start.stream.adopt(receive);
+      else if (sinceSeq !== undefined && ref.capture !== "requested" && ref.capture?.canReplayFrom(sinceSeq)) {
+        registration.unsubscribeData = ref.capture.shareFrom(sinceSeq, receive);
+      } else registration.unsubscribeData = ref.port!.subscribeOutput(receive, !!existingRef);
     };
     const activate = async (): Promise<void> => {
-      if (this.subscriberRefs.get(id) !== ref || !ref.subscribers.has(registration)) {
-        resolveReady({ ok: false, error: new Error("output subscription cancelled") });
-        return;
-      }
-      attachOutput();
       try {
-        const response = await this.client.subscribe(id, { sinceSeq: registration.sinceSeq });
+        if (!ref.port) await this.connectConflict(ref, name);
+        if (!this.ownsRef(id, ref)) return;
+        if (ref.subscribers.has(registration)) attachOutput();
+        const response = await ref.port!.subscribe({ sinceSeq: registration.sinceSeq, cancelOnFailure: true });
         const currentSeq = (response.payload as Record<string, unknown> | undefined)?.current_seq;
-        resolveReady({
+        ref.accepted = {
           ok: true,
-          outputBoundarySeq: typeof currentSeq === "number"
-            && Number.isSafeInteger(currentSeq)
-            && currentSeq >= 0
-            ? BigInt(currentSeq)
-            : this.client.outputSequence(id),
-        });
+          // A delivered frame or replay floor does not identify the server's
+          // live watermark when its response omits an exact current_seq.
+          outputBoundarySeq: nonNegativeSafeSeq(currentSeq),
+        };
+        ref.readiness.resolve(ref.accepted);
+        resolveReady(ref.accepted);
       } catch (error: unknown) {
         resolveReady({ ok: false, error });
         this.failOutputSubscribers(id, name, error, ref);
@@ -1898,17 +2038,34 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
     };
 
     if (start.kind === "adopt") {
-      attachOutput();
-      resolveReady({ ok: true, outputBoundarySeq: start.outputBoundarySeq });
+      try {
+        if (ref.failure) throw ref.failure.error;
+        attachOutput();
+        ref.accepted = { ok: true, outputBoundarySeq: start.outputBoundarySeq };
+        resolveReady(ref.accepted);
+      } catch (error) {
+        // This lease lost its suffix before activation. Other consumers may
+        // already own a fresh cut; do not fail their registrations.
+        ref.subscribers.delete(registration);
+        if (!ref.subscribers.size && this.ownsRef(id, ref)) {
+          this.forgetRef(id, ref);
+          if (ref.connection) ref.connection.close();
+          else void start.stream.cancel().catch(err => log.debug("failed lease cleanup", { id, error: errMsg(err) }));
+        }
+        resolveReady({ ok: false, error });
+        onSubscribeError(error);
+      }
     } else if (!existingRef) {
-      const initial = activate();
-      ref.replayQueue = initial.catch(() => undefined);
-    } else if (sinceSeq !== undefined) {
-      const queued = ref.replayQueue.then(activate);
-      ref.replayQueue = queued.catch(() => undefined);
-    } else {
+      void activate();
+    } else if (ref.port) {
       attachOutput();
-      void ref.initialReady.then(resolveReady);
+      void ref.readiness.promise.then(resolveReady);
+    } else {
+      // No frames can be delivered until the dedicated socket is verified.
+      void ref.connection!.ready.then(() => {
+        if (this.ownsRef(id, ref) && ref.subscribers.has(registration)) attachOutput();
+      }, () => {});
+      void ref.readiness.promise.then(resolveReady);
     }
 
     let released = false;
@@ -1919,17 +2076,16 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
       released = true;
       try { registration.unsubscribeData?.(); } catch { /* teardown must not throw */ }
       registration.resolveReady({ ok: false, error: new Error("output subscription cancelled") });
-      if (this.subscriberRefs.get(id) !== ref) {
+      if (!this.ownsRef(id, ref)) {
         resolveClosed();
         return;
       }
       ref.subscribers.delete(registration);
-      if (ref.subscribers.size !== 0) {
+      if (ref.provisional || ref.subscribers.size !== 0) {
         resolveClosed();
         return;
       }
-      this.subscriberRefs.delete(id);
-      this.client.unsubscribe(id).catch((error: unknown) => {
+      this.releaseEmptyRef(ref).catch((error: unknown) => {
         log.debug("unsubscribe rpc failed", { name, id, error: errMsg(error) });
       }).finally(resolveClosed);
     }) as SessionDataUnsubscribe;
@@ -1937,31 +2093,53 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
     return { ready: registration.ready, outputBoundarySeq, unsubscribe };
   }
 
+  private async releaseEmptyRef(ref: SubscriberRef): Promise<void> {
+    if (!ref.connection && !ref.accepted) {
+      // A compatible caller can still join this not-yet-installed live cut.
+      // Don't revoke it until the actual wire result is known.
+      await ref.readiness.promise;
+    }
+    if (ref.retiring || !this.ownsRef(ref.id, ref) || ref.subscribers.size || ref.provisional) return;
+    ref.retiring = true;
+    try {
+      if (ref.connection) ref.connection.close();
+      else await ref.port!.unsubscribe();
+    } finally { this.forgetRef(ref.id, ref); }
+  }
+
   private failOutputSubscribers(
     id: string,
     name: string,
     error: unknown,
-    expectedRef?: SubscriberRef,
+    expectedRef: SubscriberRef,
+    through?: bigint,
   ): void {
-    const ref = this.subscriberRefs.get(id);
-    if (!ref || (expectedRef && ref !== expectedRef)) return;
-    this.subscriberRefs.delete(id);
-    void this.client.cancelSubscription(id).catch((cleanupError: unknown) => {
-      log.debug("failed subscription cancellation failed", { name, id, error: errMsg(cleanupError) });
-    });
-    log.warn("subscribe rpc failed; unwinding", { name, id, error: errMsg(error) });
-    for (const subscriber of ref.subscribers) {
-      try { subscriber.unsubscribeData?.(); } catch { /* ignore */ }
-      subscriber.resolveReady({ ok: false, error });
-      try { subscriber.onSubscribeError(error); } catch (callbackError: unknown) {
-        log.debug("onSubscribeError callback threw", {
-          name,
-          id,
-          error: errMsg(callbackError),
-        });
-      }
+    const ref = expectedRef;
+    if (!this.ownsRef(id, ref)) return;
+    const failed = [...ref.subscribers].filter(subscriber => through === undefined ||
+      subscriber.coveredThrough === undefined || subscriber.coveredThrough < through);
+    if (ref.provisional && (through === undefined || (ref.port?.outputSequence() ?? -1n) < through)) {
+      ref.failure = { error };
+      ref.capture = undefined;
     }
-    ref.subscribers.clear();
+    if (!failed.length && !ref.failure && (ref.subscribers.size || ref.provisional)) return;
+    for (const subscriber of failed) ref.subscribers.delete(subscriber);
+    const notify = () => {
+      for (const subscriber of failed) {
+        try { subscriber.unsubscribeData?.(); } catch { /* ignore */ }
+        subscriber.resolveReady({ ok: false, error });
+        try { subscriber.onSubscribeError(error); } catch (callbackError: unknown) {
+          log.debug("onSubscribeError callback threw", { name, id, error: errMsg(callbackError) });
+        }
+      }
+    };
+    log.warn("subscribe rpc failed; unwinding", { name, id, error: errMsg(error) });
+    if (!ref.provisional && !ref.subscribers.size) {
+      ref.readiness.resolve({ ok: false, error });
+      this.forgetRef(id, ref);
+      if (ref.connection) return ref.connection.close(notify);
+    }
+    notify();
   }
 
   /**
@@ -1969,6 +2147,7 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
    * otherwise (or for brokers without it) render the JSON snapshot here.
    */
   private async fetchAttachCut(
+    port: BrokerOutputPort,
     id: string,
     name: string,
     targetCols: number | undefined,
@@ -1977,17 +2156,17 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
     const scrollbackLines = options?.scrollbackLines ?? SNAPSHOT_SCROLLBACK_LINES;
     const maxBytes = options?.maxBytes;
     if (maxBytes !== undefined) {
-      const ansiCut = await this.fetchAnsiAttachCut(id, name, targetCols, scrollbackLines, maxBytes);
+      const ansiCut = await this.fetchAnsiAttachCut(port, id, name, targetCols, scrollbackLines, maxBytes);
       if (ansiCut) return ansiCut;
     }
-    const cut = await this.fetchSnapshotAndSubscribe(id, name, targetCols, scrollbackLines);
+    const cut = await this.fetchSnapshotAndSubscribe(port, id, name, targetCols, scrollbackLines);
     const seq = typeof cut.snapshot.seq === "number" ? BigInt(cut.snapshot.seq) : undefined;
     let data: Buffer;
     try {
       data = renderSnapshotToAnsi(cut.snapshot);
     } catch (error: unknown) {
       if (cut.kind === "atomic") {
-        await cut.cancel().catch((cleanupError: unknown) => {
+        await cut.stream.cancel().catch((cleanupError: unknown) => {
           log.debug("failed atomic prefill render cleanup failed", {
             name,
             id,
@@ -2000,12 +2179,13 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
     if (maxBytes !== undefined) data = trimRenderedPrefill(data, maxBytes);
     const prefill = { data, seq };
     return cut.kind === "atomic"
-      ? { kind: "atomic", prefill, outputBoundarySeq: cut.outputBoundarySeq, cancel: cut.cancel }
+      ? { kind: "atomic", prefill, outputBoundarySeq: cut.outputBoundarySeq, stream: cut.stream }
       : { kind: "legacy", prefill };
   }
 
   /** Atomic cut with broker-rendered prefill; undefined when the broker predates it. */
   private async fetchAnsiAttachCut(
+    port: BrokerOutputPort,
     id: string,
     name: string,
     targetCols: number | undefined,
@@ -2014,7 +2194,7 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
   ): Promise<AttachCut | undefined> {
     let subscription: BrokerSnapshotSubscription;
     try {
-      subscription = await this.client.snapshotSubscribeAnsi(id, { scrollbackLines, targetCols, maxBytes });
+      subscription = await port.snapshotSubscribeAnsi({ scrollbackLines, targetCols, maxBytes });
     } catch (error: unknown) {
       if (error instanceof BrokerSubscribeError && ANSI_FALLBACK_CODES.has(error.code)) {
         // `unknown_method`: broker predates the method. `prefill_too_large`:
@@ -2040,11 +2220,12 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
         seq: nonNegativeSafeSeq(payload.seq),
       },
       outputBoundarySeq: nonNegativeSafeSeq(payload.current_seq),
-      cancel: subscription.cancel,
+      stream: subscription,
     };
   }
 
   private async fetchSnapshotAndSubscribe(
+    port: BrokerOutputPort,
     id: string,
     name: string,
     targetCols?: number,
@@ -2052,7 +2233,7 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
   ): Promise<SnapshotCut> {
     let subscription: BrokerSnapshotSubscription;
     try {
-      subscription = await this.client.snapshotSubscribe(id, { scrollbackLines, targetCols });
+      subscription = await port.snapshotSubscribe({ scrollbackLines, targetCols });
     } catch (error: unknown) {
       if (error instanceof BrokerSubscribeError && error.code === "unknown_method") {
         // Older protocol-v2 brokers lack this atomic RPC. Activation performs
@@ -2084,7 +2265,7 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
       kind: "atomic",
       snapshot: snapshot as SnapshotPayload,
       outputBoundarySeq: nonNegativeSafeSeq(payload.current_seq),
-      cancel: subscription.cancel,
+      stream: subscription,
     };
   }
 

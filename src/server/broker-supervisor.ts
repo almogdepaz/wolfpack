@@ -2,14 +2,10 @@
 import { existsSync } from "node:fs";
 import { createLogger, errMsg } from "../log.js";
 import { defaultEventBus, type EventBus } from "../event-bus.js";
-import { BrokerClient, defaultBrokerSocketPath, type BrokerConnectionRequest, type BrokerClientOptions } from "../broker/client.js";
+import { BrokerClient, defaultBrokerSocketPath, type BrokerClientOptions } from "../broker/client.js";
 import type { EventBody } from "../broker/codec.js";
-import {
-  BROKER_HELLO_METHOD,
-  BROKER_PROTOCOL_VERSION,
-  classifyBrokerHello,
-  type BrokerVersionInfo,
-} from "../broker/hello.js";
+import type { BrokerVersionInfo } from "../broker/hello.js";
+import { negotiateBrokerHandshake } from "../broker/handshake.js";
 import { createBrokerBackend, type BrokerBackend, type BrokerBackendOptions, type BrokerClientApi } from "./broker-backend.js";
 import { SessionIdentityStore } from "./session-identity.js";
 import { createChildEvents } from "./child-events.js";
@@ -19,7 +15,6 @@ import type { SessionBackend, PtyBackendMethods, SessionPromptBackendMethods } f
 
 const log = createLogger("backend");
 
-const BROKER_HANDSHAKE_TIMEOUT_MS = 1000;
 const BROKER_CONNECT_TIMEOUT_MS = 1500;
 /** How often the recovery watchdog re-probes a broker that previously failed.
  *  5s is short enough to recover well within a session-start attempt timeout
@@ -102,11 +97,12 @@ export class BrokerSupervisor {
       socketPath: this.brokerSocketPath,
       verifyConnection: async (request) => {
         const generation = ++this.connectionGeneration;
-        const version = await this.negotiateHandshake(request);
+        const version = await negotiateBrokerHandshake(request, this.brokerSocketPath);
         if (this.brokerClient !== client || generation !== this.connectionGeneration) {
           throw new Error("broker handshake generation expired");
         }
-        negotiatedVersion = version;
+        negotiatedVersion = version && { protocolVersion: version.protocolVersion, brokerVersion: version.brokerVersion };
+        return version;
       },
       onConnect: () => {
         if (this.brokerClient !== client) return;
@@ -129,13 +125,9 @@ export class BrokerSupervisor {
       onEvent: (event: EventBody) => {
         this.broker?.ingestEvent(event);
       },
-      // When the broker rings a session out (overrun during a lag window
-      // and replay would skip bytes), fan it out to that session's
-      // lifecycle subscribers as a `replay_truncated` event. The WS layer
-      // turns it into a 1011 close so the client reconnects with a fresh
-      // snapshot — closing the stale-prefill gap.
-      onReplayTruncated: (sessionId: string) => {
-        this.broker?.handleReplayTruncated(sessionId);
+      // The cut identifies which logical consumers still need missing bytes.
+      onReplayTruncated: (...args) => {
+        this.broker?.handleReplayTruncated(...args);
       },
       onResubscribeError: (sessionId: string, error: Error) => {
         this.broker?.handleResubscribeError(sessionId, error);
@@ -288,52 +280,6 @@ export class BrokerSupervisor {
     }
 
     return this.brokerClient === client;
-  }
-
-  /** Negotiate once per transport generation, before the client becomes ready. */
-  private async negotiateHandshake(request: BrokerConnectionRequest): Promise<BrokerVersionInfo | null> {
-    const hello = classifyBrokerHello(await request(
-      BROKER_HELLO_METHOD,
-      {},
-      { timeoutMs: BROKER_HANDSHAKE_TIMEOUT_MS },
-    ));
-    switch (hello.kind) {
-      case "compatible":
-        log.info("broker handshake ok", {
-          socketPath: this.brokerSocketPath,
-          brokerVersion: hello.brokerVersion,
-          protocolVersion: hello.protocolVersion,
-        });
-        return { protocolVersion: hello.protocolVersion, brokerVersion: hello.brokerVersion };
-      case "incompatible":
-        log.error("broker protocol version is incompatible; restart the broker from this release", {
-          socketPath: this.brokerSocketPath,
-          brokerVersion: hello.brokerVersion,
-          protocolVersion: hello.protocolVersion,
-          expectedProtocolVersion: BROKER_PROTOCOL_VERSION,
-        });
-        throw new Error(`incompatible broker protocol ${hello.protocolVersion}`);
-      case "error":
-        log.warn("broker handshake: hello failed", { error: hello.message });
-        throw new Error(hello.message);
-      case "pre_hello":
-        log.warn("broker predates hello; version unknown", { socketPath: this.brokerSocketPath });
-        break;
-    }
-    const resp = (await request(
-      "list_sessions",
-      {},
-      { timeoutMs: BROKER_HANDSHAKE_TIMEOUT_MS },
-    )) as { status?: string; error?: { code?: string; message?: string } };
-    if (resp.status !== "ok") {
-      log.warn("broker handshake: list_sessions returned error", {
-        code: resp.error?.code,
-        message: resp.error?.message,
-      });
-      throw new Error("broker handshake list_sessions failed");
-    }
-    log.info("broker handshake ok", { socketPath: this.brokerSocketPath });
-    return null;
   }
 
   // ── Session counts (for daemon stop warning) ──
