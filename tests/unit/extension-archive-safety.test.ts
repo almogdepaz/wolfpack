@@ -71,6 +71,22 @@ describe("portable bounded immutable archives", () => {
     expect(await inspect(path)).toMatchObject({ files: 1, unpackedBytes: 7 });
     expect(await inspect(archive(root, [entry("package/refs/a", "a"), entry("package/refs/", "", "Directory")]))).toMatchObject({ files: 1 });
   });
+  test("charges each ordinary PAX record and its unpadded bytes against the shared budgets", async () => {
+    const root = fixture();
+    const pax = new tar.Pax({ comment: "release notes" });
+    const size = Buffer.byteLength(pax.encodeBody());
+    const body = "first".repeat(4_000) + "last".repeat(5_000);
+    const path = archive(root, [
+      Buffer.from(pax.encode()), entry("package/a"),
+      Buffer.from(pax.encode()), entry("package/b", body),
+    ], true);
+    const tight = { limits: { maxMetadataBytes: 2 * size, maxEntries: 4 } };
+    expect(await inspect(path, tight)).toEqual({ files: 2, unpackedBytes: body.length });
+    const snapshot = await extract(path, join(root, "out"), tight);
+    expect(readFileSync(join(snapshot, "b"), "utf8")).toBe(body);
+    await expect(inspect(path, { limits: { maxMetadataBytes: 2 * size - 1 } })).rejects.toMatchObject({ code: "UNSAFE_ARCHIVE" });
+    await expect(inspect(path, { limits: { maxEntries: 3 } })).rejects.toMatchObject({ code: "UNSAFE_ARCHIVE" });
+  });
   test("refuses oversized metadata rather than silently ignoring it", async () => {
     const root = fixture();
     await expect(inspect(archive(root, [entry("PaxHeader", "x".repeat(32 * 1024), "ExtendedHeader"), entry("package/a")]))).rejects.toMatchObject({ code: "UNSAFE_ARCHIVE" });
