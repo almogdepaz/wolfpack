@@ -20,6 +20,7 @@ const { createServerContext } = await import("../../src/server/context.ts");
 const { SessionIdentityStore } = await import("../../src/server/session-identity.ts");
 const { readLocalTailscaleStatus } = await import("../../src/server/tailscale-status.ts");
 const { BrokerClient } = await import("../../src/broker/client.ts");
+const { negotiateBrokerHandshake } = await import("../../src/broker/handshake.ts");
 const { BrokerBackend } = await import("../../src/server/broker-backend.ts");
 
 const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -33,6 +34,7 @@ const connected = new Promise<void>((resolve) => {
 const brokerClient = new BrokerClient({
   socketPath,
   requestTimeoutMs: 5000,
+  verifyConnection: request => negotiateBrokerHandshake(request, socketPath),
   onConnect: () => resolveConnect(),
 });
 brokerClient.start();
