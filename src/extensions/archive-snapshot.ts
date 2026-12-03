@@ -36,6 +36,7 @@ export interface ArchiveSnapshot {
   readonly limits: Limits;
 }
 const CHUNK_BYTES = 16 * 1024;
+const TAR_BLOCK_BYTES = 512;
 const unsafe = (message: string) => new ExtensionPackageError("UNSAFE_ARCHIVE", message);
 
 function resolveLimits(options: ArchiveReadOptions): Limits {
@@ -105,7 +106,7 @@ export class ArchiveEntryPolicy {
 /**
  * Capture bytes before the first await. Decompress outside tar's auto-unzip path
  * so bytes after EOF, metadata, padding and nested compression cannot evade the
- * expanded-byte cap. Maintained tar.Parser alone decodes headers/PAX/file data.
+ * expanded-byte cap. tar decodes all headers, PAX records and file data.
  * No archive pathname is reopened after this snapshot, including for extraction.
  */
 export async function snapshotArchive(path: string, options: ArchiveReadOptions = {}, collect = false): Promise<ArchiveSnapshot> {
@@ -114,94 +115,104 @@ export async function snapshotArchive(path: string, options: ArchiveReadOptions 
   if (options.integrity !== undefined) verifyArchiveBytes(bytes, options.integrity);
   const policy = new ArchiveEntryPolicy(limits);
   const entries: ArchiveEntrySnapshot[] = [];
-  const pending = new WeakMap<tar.ReadEntry, { path: string; type: "File" | "Directory"; size: number }>();
+  const parser = new tar.Parser({ strict: true, maxMetaEntrySize: limits.maxMetaEntryBytes });
+  let current: ArchiveEntrySnapshot | undefined;
+  let written = 0;
   let expandedBytes = 0;
   let metadataBytes = 0;
-  let failure: ExtensionPackageError | undefined;
-  let finished!: () => void;
-  const completion = new Promise<void>((resolve) => { finished = resolve; });
+  let ended = false;
+
+  function drain(event = parser.next()): void {
+    for (; event; event = parser.next()) {
+      switch (event.type) {
+        case "entry": {
+          const entry = event.entry;
+          if (entry.ignore || (entry.type !== "File" && entry.type !== "Directory")) throw unsafe("archive contains a non-regular entry");
+          // EntryData omits linkpath on non-links. Our policy rejects it even there.
+          const path = policy.add(entry.path, entry.type, entry.size, entry.header.linkpath || entry.extended?.linkpath);
+          const content = collect && entry.type === "File" ? Buffer.alloc(entry.size) : undefined;
+          current = { path, type: entry.type, size: entry.size, ...(content && { content }) };
+          written = 0;
+          break;
+        }
+        case "body":
+          if (!current || written + event.data.length > current.size) throw unsafe("archive payload exceeds its declared size");
+          current.content?.set(event.data, written);
+          written += event.data.length;
+          break;
+        case "entryEnd":
+          if (!current || written !== current.size) throw unsafe("archive payload was truncated");
+          entries.push(Object.freeze({ ...current, ...(current.content && { digest: createHash("sha256").update(current.content).digest("hex") }) }));
+          current = undefined;
+          break;
+        case "end":
+          ended = true;
+          break;
+      }
+    }
+  }
+
+  // v8 consumes metadata internally without emitting an event. Offer one
+  // header at a time: with strict parsing, only a metadata header yields no
+  // event. Decode its size with tar.Header; leave all PAX/GNU interpretation
+  // to Parser. For ordinary bodies Parser reports the padded span itself.
+  let bodyRemaining = 0;
+  let partial = Buffer.alloc(0);
+  function feed(input: Buffer): void {
+    if (ended) return;
+    const chunk = partial.length ? Buffer.concat([partial, input]) : input;
+    let offset = 0;
+    const whole = chunk.length - chunk.length % TAR_BLOCK_BYTES;
+    while (!ended && offset < whole) {
+      const length = bodyRemaining ? Math.min(bodyRemaining, whole - offset) : TAR_BLOCK_BYTES;
+      const block = chunk.subarray(offset, offset + length);
+      offset += length;
+      if (parser.offset === 0 && block[0] === 0x1f && block[1] === 0x8b) throw unsafe("nested archive compression is not supported");
+      parser.push(block);
+      if (bodyRemaining) {
+        bodyRemaining -= length;
+        drain();
+      } else {
+        const event = parser.next();
+        if (event) {
+          drain(event);
+          bodyRemaining = parser.bodyRemain;
+        } else {
+          const { size } = new tar.Header(block);
+          if (size === undefined || !Number.isSafeInteger(size) || size < 0 || size > limits.maxMetaEntryBytes) throw unsafe("invalid archive metadata size");
+          policy.metadata();
+          metadataBytes += size;
+          if (metadataBytes > limits.maxMetadataBytes) throw unsafe("archive exceeds metadata byte limit");
+          bodyRemaining = Math.ceil(size / TAR_BLOCK_BYTES) * TAR_BLOCK_BYTES;
+        }
+      }
+    }
+    partial = Buffer.from(chunk.subarray(whole));
+  }
   function* chunks() { for (let offset = 0; offset < bytes.length; offset += CHUNK_BYTES) yield bytes.subarray(offset, offset + CHUNK_BYTES); }
   const source = Readable.from(chunks(), { objectMode: false, highWaterMark: CHUNK_BYTES });
   const unzipOptions: ZlibOptions & TransformOptions = { chunkSize: CHUNK_BYTES, highWaterMark: CHUNK_BYTES };
   const expanded = bytes[0] === 0x1f && bytes[1] === 0x8b ? source.pipe(createGunzip(unzipOptions)) : source;
-  const abort = (error: unknown) => {
-    if (failure) return;
-    failure = new ExtensionPackageError("UNSAFE_ARCHIVE", error instanceof ExtensionPackageError ? error.message : "archive parser rejected unsafe or malformed data", { inspection: { expandedBytes, entries: policy.entries } });
-    parser.abort(failure);
-  };
-  const parser = new tar.Parser({
-    strict: true,
-    brotli: false,
-    maxMetaEntrySize: limits.maxMetaEntryBytes,
-    filter(_path, value) {
-      const entry = value as tar.ReadEntry;
-      try {
-        const canonical = policy.add(entry.path, entry.type, entry.size, entry.linkpath);
-        pending.set(entry, { path: canonical, type: entry.type as "File" | "Directory", size: entry.size });
-        return true;
-      } catch (error) { abort(error); return false; }
-    },
-    onReadEntry(entry) {
-      const record = pending.get(entry);
-      if (!record || failure) { entry.resume(); return; }
-      const content = collect && record.type === "File" ? Buffer.alloc(record.size) : undefined;
-      let length = 0;
-      entry.on("end", () => {
-        if (failure) return;
-        if (length !== record.size) { abort(unsafe("archive payload was truncated")); return; }
-        entries.push(Object.freeze({ ...record, ...(content ? { content, digest: createHash("sha256").update(content).digest("hex") } : {}) }));
-      });
-      entry.on("data", (chunk: Buffer) => {
-        if (failure) return;
-        if (length + chunk.length > record.size) { abort(unsafe("archive payload exceeds its declared size")); return; }
-        content?.set(chunk, length);
-        length += chunk.length;
-      });
-      entry.resume();
-    },
-  });
-  parser.on("error", (error) => {
-    failure ??= new ExtensionPackageError("UNSAFE_ARCHIVE", "archive parser rejected malformed data", { inspection: { expandedBytes, entries: policy.entries } });
-    expanded.destroy(); source.destroy(); finished();
-  });
-  parser.once("end", finished);
-  parser.on("ignoredEntry", () => abort(unsafe("archive contains unsupported or oversized metadata/entries")));
-  parser.on("meta", (value: string) => {
-    if (failure) return;
-    try {
-      policy.metadata(); metadataBytes += Buffer.byteLength(value, "utf8");
-      if (metadataBytes > limits.maxMetadataBytes) throw unsafe("archive exceeds metadata byte limit");
-    } catch (error) { abort(error); }
-  });
-  expanded.on("error", () => abort(unsafe("archive decompression failed")));
-  const deadline = setTimeout(() => abort(unsafe("archive inspection deadline exceeded")), limits.maxInspectionMs);
-  let prefix = Buffer.alloc(0);
-  let checkedPrefix = false;
+  const expired = () => unsafe("archive inspection deadline exceeded");
+  const until = performance.now() + limits.maxInspectionMs;
+  const deadline = setTimeout(() => expanded.destroy(expired()), limits.maxInspectionMs);
   try {
-    for await (const value of expanded) {
-      let chunk = Buffer.isBuffer(value) ? value : Buffer.from(value as Uint8Array);
+    for await (const chunk of expanded) {
+      if (performance.now() >= until) throw expired();
+      if (!Buffer.isBuffer(chunk)) throw unsafe("archive source did not provide bytes");
       expandedBytes += chunk.length;
-      if (expandedBytes > limits.maxExpandedBytes) { abort(unsafe("archive exceeds expanded tar byte limit")); break; }
-      if (!checkedPrefix) {
-        if (prefix.length) chunk = Buffer.concat([prefix, chunk]);
-        if (chunk.length < 2) { prefix = Buffer.from(chunk); continue; }
-        if (chunk[0] === 0x1f && chunk[1] === 0x8b) { abort(unsafe("nested archive compression is not supported")); break; }
-        checkedPrefix = true;
-      }
-      parser.write(chunk);
-      if (failure) break;
+      if (expandedBytes > limits.maxExpandedBytes) throw unsafe("archive exceeds expanded tar byte limit");
+      feed(chunk); // count expansion even after the tar end event
     }
-    if (!failure) {
-      if (checkedPrefix) parser.end(); else parser.end(prefix);
-      await completion;
-    }
-    if (failure) throw failure;
+    if (!ended && partial.length) throw unsafe("archive ended inside a tar block");
+    parser.end();
+    drain();
+    if (performance.now() >= until) throw expired();
+    if (!ended || current || bodyRemaining) throw unsafe("archive payload was truncated");
     if (entries.length === 0) throw unsafe("archive contains no regular package entries");
     return { summary: Object.freeze({ files: policy.files, unpackedBytes: policy.unpackedBytes }), entries: Object.freeze(entries), limits };
   } catch (error) {
-    if (failure) throw failure;
-    abort(error);
-    throw failure;
+    throw new ExtensionPackageError("UNSAFE_ARCHIVE", error instanceof ExtensionPackageError ? error.message : "archive parser rejected unsafe or malformed data", { inspection: { expandedBytes, entries: policy.entries } });
   } finally {
     clearTimeout(deadline); expanded.destroy(); source.destroy();
   }
