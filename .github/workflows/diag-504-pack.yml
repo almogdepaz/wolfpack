@@ -1,0 +1,54 @@
+name: 'Diagnostic: #504 offline pack'
+on:
+  push:
+    branches: ['diag/504-sdk-pack-sample']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  sample:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Keep sampler outside the tested checkout
+        run: cp .github/diagnostics/sample-sdk.py "$RUNNER_TEMP/sample-sdk.py"
+      - name: Check out the exact synthetic merge from failed job 144261621744
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: e5727e9eb41139c13bd07438eac56f340efd30d6
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.2
+      - name: Restore Bun install cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-
+      - name: Install frozen dependencies
+        run: bun install --frozen-lockfile --ignore-scripts
+      - name: Download exact broker artifact from original run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: '15721317911'
+          merge-multiple: true
+          run-id: '47107105845'
+          github-token: ${{ github.token }}
+          path: broker/target/release
+      - name: Restore broker executable permission
+        run: chmod +x broker/target/release/wolfpack-broker
+      - name: Generate embedded assets
+        run: scripts/ci-gate.sh assets
+      - name: Record checkout and tool versions
+        run: |
+          git rev-parse HEAD 'HEAD^{tree}'
+          test "$(git rev-parse HEAD)" = e5727e9eb41139c13bd07438eac56f340efd30d6
+          test "$(git rev-parse 'HEAD^{tree}')" = e58e7eedbc033dbabe3025084040a5e4dfa1476d
+          bun --revision; node --version; npm --version; getconf CLK_TCK
+      - name: Observe unmodified integration shard, then auth alone
+        run: python3 "$RUNNER_TEMP/sample-sdk.py" scripts/ci-gate.sh integration
