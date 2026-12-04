@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
 import { startTestServer, type TestServer } from "./helpers";
 let server: TestServer;
@@ -61,40 +61,101 @@ test("runtime-pinned continuation badges retain 4.5:1 painted contrast", async (
   }
 });
 
+async function openTwoDecisions(page: Page, { progressSteps = 0, holdReload = false } = {}) {
+  const releaseA = Promise.withResolvers<void>();
+  const releaseB = Promise.withResolvers<void>();
+  const posts: { id: string; expectRevision: number }[] = [];
+  const releaseRead = Promise.withResolvers<void>();
+  let reloaded = false;
+  await page.route("**/api/sessions", route => route.fulfill({ json: { sessions: [{ name: "owner", continuation: {
+    state: "needs_decision", openDecisions: 2, records: [{ id: "a" }, { id: "b" }],
+  } }] } }));
+  await page.route("**/api/continuations/v1/get?*", async route => {
+    const id = new URL(route.request().url()).searchParams.get("id");
+    const revision = reloaded ? 2 : 1;
+    if (reloaded && id === "b" && holdReload) await releaseRead.promise;
+    const steps = id === "b" ? Array.from({ length: progressSteps }, (_, i) => ({ id: String(i), title: `Step ${i}`, status: "pending" })) : [];
+    return route.fulfill({ json: { record: { id, revision, goal: `${id} revision ${revision}`, steps,
+      decisions: reloaded && id === "a" ? [] : [{ id: `d-${id}`, reason: "owner_request", scope: { kind: "record" } }],
+    } } });
+  });
+  await page.route("**/api/continuations/v1/decide", async route => {
+    const body = route.request().postDataJSON();
+    posts.push({ id: body.id, expectRevision: body.expectRevision });
+    if (body.id === "a") {
+      await releaseA.promise;
+      reloaded = true;
+      await route.fulfill({ json: { ok: true } });
+    } else {
+      await releaseB.promise;
+      await route.fulfill({ status: 409, json: { error: { message: "B refused: revision changed" } } });
+    }
+  });
+  await page.goto(server.baseUrl);
+  await page.locator("#session-list .continuation-badge").first().click();
+  const dialog = page.locator(".continuation-dialog");
+  const resume = (id: string) => dialog.locator("section").filter({ has: page.getByRole("heading", { name: new RegExp(`^${id} revision`) }) })
+    .getByRole("button", { name: "Resume", exact: true });
+  const confirm = page.locator("#app-dialog-confirm");
+  return { dialog, confirm, resume, posts, releaseA, releaseB, releaseRead };
+}
+
+test("decision ownership: native close cannot queue a second confirmation", async ({ page }) => {
+  // Keep B on screen under the pointer when Enter closes A's native modal.
+  await page.setViewportSize({ width: page.viewportSize()!.width, height: 1400 });
+  const { dialog, confirm, resume, posts, releaseA, releaseB } = await openTwoDecisions(page);
+  await resume("a").click();
+  await expect(confirm).toBeFocused();
+  const box = await resume("b").boundingBox();
+  if (!box) throw new Error("missing B action");
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  // No locator auto-wait between native close and the real pointer click.
+  await page.keyboard.down("Enter");
+  await page.mouse.down();
+  await page.mouse.up();
+  await page.keyboard.up("Enter");
+
+  await expect.poll(() => posts.length).toBe(1);
+  releaseA.resolve();
+  await expect(dialog.locator("h3").last()).toHaveText("b revision 2");
+  await expect(confirm).toBeHidden();
+  expect(posts).toEqual([{ id: "a", expectRevision: 1 }]);
+
+  await resume("b").click();
+  await expect(page.locator("#app-dialog-message")).toContainText("b revision 2");
+  await page.keyboard.press("Escape");
+  await expect(resume("b")).toBeFocused();
+  await resume("b").click();
+  await confirm.click();
+  releaseB.resolve();
+  await expect(dialog.getByRole("status")).toHaveText("B refused: revision changed");
+  expect(posts).toEqual([{ id: "a", expectRevision: 1 }, { id: "b", expectRevision: 2 }]);
+});
+
+test("decision ownership: reload retains keyboard focus after Tab into progress during a write", async ({ page }) => {
+  const { dialog, confirm, resume, posts, releaseA, releaseRead } = await openTwoDecisions(page, { progressSteps: 28, holdReload: true });
+  await resume("a").click();
+  await confirm.click();
+  await expect.poll(() => posts.length).toBe(1);
+  const close = dialog.getByRole("button", { name: "Close continuation decisions" });
+  await expect(close).toBeFocused();
+  await page.keyboard.press("Tab");
+  const list = dialog.getByRole("list", { name: "Step progress" });
+  await expect(list).toBeFocused();
+  await page.keyboard.press("End");
+  await expect.poll(() => list.evaluate(el => el.scrollTop)).toBeGreaterThan(0);
+
+  releaseA.resolve();
+  await expect(dialog.getByRole("status")).toHaveText("Loading decisions…");
+  await expect.soft(close).toBeFocused();
+  releaseRead.resolve();
+  await expect(dialog.getByRole("status")).toHaveText("1 open decision");
+  await expect(close).toBeFocused();
+});
+
 for (const ordering of ["B refused after A reloads", "B confirmed after A reloads"] as const) {
   test(`decision ownership: ${ordering}`, async ({ page }) => {
-    const releaseA = Promise.withResolvers<void>();
-    const releaseB = Promise.withResolvers<void>();
-    const posts: { id: string; expectRevision: number }[] = [];
-    let reloaded = false;
-    await page.route("**/api/sessions", route => route.fulfill({ json: { sessions: [{ name: "owner", continuation: {
-      state: "needs_decision", openDecisions: 2, records: [{ id: "a" }, { id: "b" }],
-    } }] } }));
-    await page.route("**/api/continuations/v1/get?*", route => {
-      const id = new URL(route.request().url()).searchParams.get("id");
-      const revision = reloaded ? 2 : 1;
-      return route.fulfill({ json: { record: { id, revision, goal: `${id} revision ${revision}`, steps: [],
-        decisions: reloaded && id === "a" ? [] : [{ id: `d-${id}`, reason: "owner_request", scope: { kind: "record" } }],
-      } } });
-    });
-    await page.route("**/api/continuations/v1/decide", async route => {
-      const body = route.request().postDataJSON();
-      posts.push({ id: body.id, expectRevision: body.expectRevision });
-      if (body.id === "a") {
-        await releaseA.promise;
-        reloaded = true;
-        await route.fulfill({ json: { ok: true } });
-      } else {
-        await releaseB.promise;
-        await route.fulfill({ status: 409, json: { error: { message: "B refused: revision changed" } } });
-      }
-    });
-    await page.goto(server.baseUrl);
-    await page.locator("#session-list .continuation-badge").first().click();
-    const dialog = page.locator(".continuation-dialog");
-    const resume = (id: string) => dialog.locator("section").filter({ has: page.getByRole("heading", { name: new RegExp(`^${id} revision`) }) })
-      .getByRole("button", { name: "Resume", exact: true });
-    const confirm = page.locator("#app-dialog-confirm");
+    const { releaseA, releaseB, posts, dialog, resume, confirm } = await openTwoDecisions(page);
     await resume("a").click();
     await confirm.click();
     await expect.poll(() => posts.length).toBe(1);

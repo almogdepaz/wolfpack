@@ -84,7 +84,7 @@ function cliAction(command: string, label: string, primary: boolean, status: HTM
   return block;
 }
 
-type Decide = (action: string, context: string) => Promise<void>;
+type Decide = (action: string, context: string, control: HTMLButtonElement) => Promise<void>;
 function decisionCard(record: Continuation, decision: Decision, decide: Decide, status: HTMLElement): HTMLElement {
   const card = element("article", "continuation-card");
   const title = reasonLabels[decision.reason] ?? "Decision needed";
@@ -117,7 +117,7 @@ function decisionCard(record: Continuation, decision: Decision, decide: Decide, 
           if (titles.length < dependents.length) titles.push(`${dependents.length - titles.length} more`);
           context += " Skips this step." + (titles.length ? ` Also skips dependent steps: ${titles.join(", ")}.` : "");
         }
-        return decide(action, context);
+        return decide(action, context, control);
       };
       controls.push(control);
     }
@@ -163,12 +163,14 @@ export function bindContinuationDecisions(request: Request): void {
     dialog.addEventListener("close", () => { active = false; progressSize.disconnect(); dialog.remove(); returnFocus?.(); }, { once: true });
     dialog.showModal();
     const reportError = (error: unknown) => { status.textContent = errorMessage(error); };
+    let actionPending = false;
     let generation = 0;
     const load = async () => {
       const current = ++generation;
       const isCurrent = () => dialog.open && current === generation;
       try {
         status.textContent = "Loading decisions…";
+        if (records.contains(document.activeElement)) close.focus();
         records.replaceChildren();
         const snapshot: HTMLElement[] = [];
         let count = 0;
@@ -179,19 +181,25 @@ export function bindContinuationDecisions(request: Request): void {
           count += open.length;
           const group = recordProgress(record, open);
           for (const decision of open) {
-            group.append(decisionCard(record, decision, async (action, context) => {
+            group.append(decisionCard(record, decision, async (action, context, control) => {
+              // Native close releases modal input before showAppDialog's close event settles.
+              if (actionPending) return;
+              actionPending = true;
               try {
                 const label = actionLabels[action];
                 const confirmed = await showAppDialog({ title: `${label} decision?`, message: context, confirmLabel: label, destructive: destructiveActions.has(action) });
-                if (!confirmed || !dialog.open) return;
-                // The native confirmation owns input first; the fieldset owns the write and reload.
+                if (!dialog.open) return;
+                if (!confirmed) {
+                  if (control.isConnected) control.focus();
+                  return;
+                }
                 records.disabled = true;
                 close.focus();
                 status.textContent = "Saving decision…";
                 await request("/continuations/v1/decide", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: record.id, decisionId: decision.id, action, opId: crypto.randomUUID(), expectRevision: record.revision }) }, machine);
                 if (dialog.open) await load();
               } catch (error) { reportError(error); }
-              finally { records.disabled = false; }
+              finally { records.disabled = false; actionPending = false; }
             }, status));
           }
           snapshot.push(group);
