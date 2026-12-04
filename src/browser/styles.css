@@ -2451,8 +2451,9 @@ body:not(:has(#terminal-view.visible)) #workspace-restore,#workspace-restore[hid
 .continuation-close { width: 44px; height: 44px; border: 0; border-radius: var(--radius-md); color: var(--text-secondary); background: transparent; font: 24px/1 var(--font-ui); cursor: pointer; }
 .continuation-close:hover { background: var(--bg-hover); }
 .continuation-status { grid-column: 1 / -1; font-size: 12px; }
-.continuation-records { display: grid; gap: 24px; padding: 16px 20px 20px; }
+.continuation-records { border: 0; margin: 0; min-width: 0; display: grid; gap: 24px; padding: 16px 20px 20px; }
 .continuation-records:empty { display: none; }
+.continuation-records button:disabled { opacity: .65; cursor: not-allowed; }
 .continuation-record { min-width: 0; }
 .continuation-record h3 { font: 600 15px/1.4 var(--font-ui); }
 .continuation-count { font-size: 12px; }
@@ -2779,8 +2780,8 @@ body > header { height: 52px; min-height: 52px; }
 .needs-you .card-name-text { flex: 0 1 auto; }
 .machine-chip { display: inline-block; max-width: 140px; padding: 2px 7px; border-radius: 6px; background: var(--surface-3); color: var(--text-3); font: 500 11px var(--font-ui); overflow: hidden; text-overflow: ellipsis; vertical-align: middle; }
 .machine-group .card.pinned-duplicate { opacity: .6; }
-/* Mute the duplicate's frame, not its actionable warning text. */
-.machine-group .card.pinned-duplicate:has(.continuation-badge[data-state="needs_decision"]) { opacity: 1; border-color: var(--border); background: var(--bg-inset); }
+/* Mute the duplicate's frame without dimming an enabled continuation badge. */
+.machine-group .card.pinned-duplicate:has(.continuation-badge) { opacity: 1; border-color: var(--border); background: var(--bg-inset); }
 .machine-header { background: transparent; border: 0; color: var(--text-4); font: 600 11px var(--font-ui); text-transform: uppercase; letter-spacing: .06em; padding: 12px 4px 8px; }
 .machine-header .dot { width: 7px; height: 7px; }
 /* Reserve separator space on the first row too, so identical row content has equal height. */

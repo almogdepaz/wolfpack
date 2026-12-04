@@ -34,8 +34,8 @@ function button(className: string, label: string): HTMLButtonElement {
   return control;
 }
 function errorMessage(error: unknown): string {
-  const response = (error as { data?: { error?: { message?: unknown } } } | null)?.data;
-  return typeof response?.error?.message === "string" ? response.error.message : error instanceof Error ? error.message : String(error);
+  const message = (error as { data?: { error?: { message?: unknown } } } | null)?.data?.error?.message;
+  return typeof message === "string" ? message : error instanceof Error ? error.message : String(error);
 }
 
 function recordProgress(record: Continuation, open: Decision[]): HTMLElement {
@@ -84,7 +84,7 @@ function cliAction(command: string, label: string, primary: boolean, status: HTM
   return block;
 }
 
-type Decide = (action: string, control: HTMLButtonElement, context: string) => Promise<void>;
+type Decide = (action: string, context: string) => Promise<void>;
 function decisionCard(record: Continuation, decision: Decision, decide: Decide, status: HTMLElement): HTMLElement {
   const card = element("article", "continuation-card");
   const title = reasonLabels[decision.reason] ?? "Decision needed";
@@ -117,7 +117,7 @@ function decisionCard(record: Continuation, decision: Decision, decide: Decide, 
           if (titles.length < dependents.length) titles.push(`${dependents.length - titles.length} more`);
           context += " Skips this step." + (titles.length ? ` Also skips dependent steps: ${titles.join(", ")}.` : "");
         }
-        return decide(action, control, context);
+        return decide(action, context);
       };
       controls.push(control);
     }
@@ -152,7 +152,7 @@ export function bindContinuationDecisions(request: Request): void {
     close.setAttribute("aria-label", "Close continuation decisions");
     close.onclick = () => dialog.close();
     const status = element("p", "continuation-status"); status.setAttribute("role", "status");
-    const records = element("div", "continuation-records");
+    const records = element("fieldset", "continuation-records");
     header.append(heading, close, status); dialog.append(header, records); document.body.append(dialog);
     const returnFocus = captureSessionActionFocus(invoker);
     const updateScrollFocus = () => {
@@ -162,11 +162,11 @@ export function bindContinuationDecisions(request: Request): void {
     progressSize.observe(records);
     dialog.addEventListener("close", () => { active = false; progressSize.disconnect(); dialog.remove(); returnFocus?.(); }, { once: true });
     dialog.showModal();
+    const reportError = (error: unknown) => { status.textContent = errorMessage(error); };
     let generation = 0;
     const load = async () => {
       const current = ++generation;
       const isCurrent = () => dialog.open && current === generation;
-      const reportError = (error: unknown) => { if (isCurrent()) status.textContent = errorMessage(error); };
       try {
         status.textContent = "Loading decisions…";
         records.replaceChildren();
@@ -179,16 +179,19 @@ export function bindContinuationDecisions(request: Request): void {
           count += open.length;
           const group = recordProgress(record, open);
           for (const decision of open) {
-            group.append(decisionCard(record, decision, async (action, control, context) => {
-              control.disabled = true;
+            group.append(decisionCard(record, decision, async (action, context) => {
               try {
                 const label = actionLabels[action];
                 const confirmed = await showAppDialog({ title: `${label} decision?`, message: context, confirmLabel: label, destructive: destructiveActions.has(action) });
-                if (!confirmed || !isCurrent()) return;
+                if (!confirmed || !dialog.open) return;
+                // The native confirmation owns input first; the fieldset owns the write and reload.
+                records.disabled = true;
+                close.focus();
+                status.textContent = "Saving decision…";
                 await request("/continuations/v1/decide", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: record.id, decisionId: decision.id, action, opId: crypto.randomUUID(), expectRevision: record.revision }) }, machine);
-                if (dialog.open) { close.focus(); await load(); }
+                if (dialog.open) await load();
               } catch (error) { reportError(error); }
-              finally { control.disabled = false; }
+              finally { records.disabled = false; }
             }, status));
           }
           snapshot.push(group);
@@ -197,7 +200,7 @@ export function bindContinuationDecisions(request: Request): void {
         updateScrollFocus();
         if (count) status.textContent = `${count} open decision${count === 1 ? "" : "s"}`;
         else status.textContent = !ids.length && invoker.dataset.state === "unavailable" ? "Continuation details unavailable." : "No open decisions.";
-      } catch (error) { reportError(error); }
+      } catch (error) { if (isCurrent()) reportError(error); }
     };
     void load();
   });

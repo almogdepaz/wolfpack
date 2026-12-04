@@ -23,48 +23,142 @@ test("open decisions count once per session and include an otherwise idle sessio
   }
 });
 
-test("a late multi-record reload cannot publish partial or superseded decisions", async ({ page }) => {
+test("runtime-pinned continuation badges retain 4.5:1 painted contrast", async ({ page, isMobile }, info) => {
+  if (isMobile) await page.setViewportSize({ width: 375, height: 844 });
+  const states = ["active", "paused", "unavailable", "needs_decision"];
+  const runtimeState = { state: "needs-input", authority: "manifest", source: "local-manifest", freshness: "fresh", stale: false };
+  await page.route("**/api/sessions", route => route.fulfill({ json: { sessions: states.map(state => ({ name: state, runtimeState,
+    continuation: { state, openDecisions: Number(state === "needs_decision"), records: [] },
+  })) } }));
+  await page.goto(server.baseUrl);
+  for (const state of states) {
+    const badge = page.locator(`#session-list .pinned-duplicate .continuation-badge[data-state="${state}"]`);
+    await expect(badge).toBeEnabled();
+    // Preserve layout and ancestors; sample solid ink rather than antialiased glyph edges.
+    await badge.evaluate(el => {
+      const label = document.createElement("span");
+      label.textContent = el.textContent;
+      label.style.visibility = "hidden";
+      const ink = document.createElement("span");
+      ink.style.cssText = "position:absolute;inset:25% 60% 25% 15%;background:currentColor";
+      el.replaceChildren(label, ink);
+    });
+    const png = await badge.screenshot({ scale: "css", animations: "disabled" });
+    const ratio = await page.evaluate(async data => {
+      const bytes = Uint8Array.from(atob(data), char => char.charCodeAt(0));
+      const bitmap = await createImageBitmap(new Blob([bytes], { type: "image/png" }));
+      const canvas = document.createElement("canvas");
+      canvas.width = bitmap.width; canvas.height = bitmap.height;
+      const ctx = canvas.getContext("2d")!;
+      ctx.drawImage(bitmap, 0, 0);
+      const luminance = (x: number) => Array.from(ctx.getImageData(canvas.width * x, canvas.height / 2, 1, 1).data).slice(0, 3)
+        .map(channel => channel / 255).map(c => c <= .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4)
+        .reduce((sum, c, i) => sum + c * [.2126, .7152, .0722][i]!, 0);
+      return (luminance(.25) + .05) / (luminance(.75) + .05);
+    }, png.toString("base64"));
+    info.annotations.push({ type: "painted contrast", description: `${state}: ${ratio.toFixed(2)}:1` });
+    expect.soft(ratio, state).toBeGreaterThanOrEqual(4.5);
+  }
+});
+
+for (const ordering of ["B refused after A reloads", "B confirmed after A reloads"] as const) {
+  test(`decision ownership: ${ordering}`, async ({ page }) => {
+    const releaseA = Promise.withResolvers<void>();
+    const releaseB = Promise.withResolvers<void>();
+    const posts: { id: string; expectRevision: number }[] = [];
+    let reloaded = false;
+    await page.route("**/api/sessions", route => route.fulfill({ json: { sessions: [{ name: "owner", continuation: {
+      state: "needs_decision", openDecisions: 2, records: [{ id: "a" }, { id: "b" }],
+    } }] } }));
+    await page.route("**/api/continuations/v1/get?*", route => {
+      const id = new URL(route.request().url()).searchParams.get("id");
+      const revision = reloaded ? 2 : 1;
+      return route.fulfill({ json: { record: { id, revision, goal: `${id} revision ${revision}`, steps: [],
+        decisions: reloaded && id === "a" ? [] : [{ id: `d-${id}`, reason: "owner_request", scope: { kind: "record" } }],
+      } } });
+    });
+    await page.route("**/api/continuations/v1/decide", async route => {
+      const body = route.request().postDataJSON();
+      posts.push({ id: body.id, expectRevision: body.expectRevision });
+      if (body.id === "a") {
+        await releaseA.promise;
+        reloaded = true;
+        await route.fulfill({ json: { ok: true } });
+      } else {
+        await releaseB.promise;
+        await route.fulfill({ status: 409, json: { error: { message: "B refused: revision changed" } } });
+      }
+    });
+    await page.goto(server.baseUrl);
+    await page.locator("#session-list .continuation-badge").first().click();
+    const dialog = page.locator(".continuation-dialog");
+    const resume = (id: string) => dialog.locator("section").filter({ has: page.getByRole("heading", { name: new RegExp(`^${id} revision`) }) })
+      .getByRole("button", { name: "Resume", exact: true });
+    const confirm = page.locator("#app-dialog-confirm");
+    await resume("a").click();
+    await confirm.click();
+    await expect.poll(() => posts.length).toBe(1);
+    // Try to open B during A's write. A real pointer must not activate the disabled control.
+    await resume("b").click({ force: true });
+    const openedEarly = await confirm.isVisible();
+    expect.soft(openedEarly, "another confirmation opened during A's write").toBe(false);
+    await expect.soft(resume("b")).toBeDisabled();
+    // Exercise both original loss orderings if a regression allows the early confirmation.
+    if (openedEarly && ordering === "B refused after A reloads") {
+      await confirm.click();
+      await expect.poll(() => posts.length).toBe(2);
+    }
+    releaseA.resolve();
+    await expect(dialog.locator("h3").last()).toHaveText("b revision 2");
+    if (!openedEarly) await resume("b").click();
+    if (!openedEarly || ordering === "B confirmed after A reloads") {
+      await expect(page.locator("#app-dialog-message")).toContainText(`b revision ${openedEarly ? 1 : 2}`);
+      await confirm.click();
+    }
+    releaseB.resolve();
+    await expect.poll(() => posts.length).toBe(2);
+    await expect(dialog.getByRole("status")).toHaveText("B refused: revision changed");
+    expect(posts).toEqual([{ id: "a", expectRevision: 1 }, { id: "b", expectRevision: 2 }]);
+    await expect(resume("b")).toBeEnabled();
+  });
+}
+
+test("closing during a multi-record reload discards its partial snapshot", async ({ page }) => {
   const ids = ["a", "b"];
   const continuation = { state: "needs_decision", openDecisions: 2, records: ids.map(id => ({ id })) };
   await page.route("**/api/sessions", route => route.fulfill({ json: { sessions: [{ name: "owner", continuation }] } }));
-  const writes = new Map(ids.map(id => [id, Promise.withResolvers<void>()]));
-  const resolved = new Set<string>();
-  await page.route("**/api/continuations/v1/decide", async route => {
-    const { id } = route.request().postDataJSON();
-    await writes.get(id)!.promise;
-    resolved.add(id);
-    await route.fulfill({ json: { ok: true } });
+  let resolvedA = false;
+  let holdNextB = false;
+  await page.route("**/api/continuations/v1/decide", route => {
+    resolvedA = holdNextB = true;
+    return route.fulfill({ json: { ok: true } });
   });
   const slowRead = Promise.withResolvers<void>();
   const startedSlowRead = Promise.withResolvers<void>();
   await page.route("**/api/continuations/v1/get?*", async route => {
     const id = new URL(route.request().url()).searchParams.get("id")!;
-    const decisions = resolved.has(id) ? [] : [{ id, reason: "human_gate", scope: { kind: "step", id: "gate" } }];
-    if (id === "b" && resolved.size === 1) { startedSlowRead.resolve(); await slowRead.promise; }
+    const decisions = resolvedA && id === "a" ? [] : [{ id, reason: "human_gate", scope: { kind: "step", id: "gate" } }];
+    if (id === "b" && holdNextB) { holdNextB = false; startedSlowRead.resolve(); await slowRead.promise; }
     await route.fulfill({ json: { record: { id, revision: 1, goal: id, steps: [{ id: "gate", title: "Gate", gate: "human", status: "pending" }], decisions } } });
   });
   await page.goto(server.baseUrl);
   await page.locator("#session-list .continuation-badge").first().click();
   const dialog = page.locator(".continuation-dialog");
-  for (const id of ids) {
-    const record = dialog.locator("section").filter({ has: page.getByRole("heading", { name: id, exact: true }) });
-    await record.getByRole("button", { name: "Approve", exact: true }).click();
-    const sent = page.waitForRequest(request => request.url().endsWith("/decide"));
-    await page.locator("#app-dialog-confirm").click();
-    await sent;
-  }
-  writes.get("a")!.resolve();
+  await dialog.getByRole("button", { name: "Approve", exact: true }).first().click();
+  await page.locator("#app-dialog-confirm").click();
   await startedSlowRead.promise;
-  expect.soft(await dialog.locator("section").count()).toBe(0); // no actionable partial snapshot
-  writes.get("b")!.resolve();
-  await expect(dialog.getByRole("status")).toHaveText("No open decisions.");
+  expect(await dialog.locator("section").count()).toBe(0); // A cannot appear before B is ready.
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await page.locator("#session-list .continuation-badge").first().click();
+  await expect(dialog.getByRole("status")).toHaveText("1 open decision");
   const late = page.waitForResponse(response => response.url().endsWith("get?id=b"));
   slowRead.resolve();
   await (await late).finished();
   await page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
   await expect(dialog.locator("section h3")).toHaveText(ids);
-  await expect(dialog.getByRole("article")).toHaveCount(0);
-  await expect(dialog.getByRole("status")).toHaveText("No open decisions.");
+  await expect(dialog.getByRole("article")).toHaveCount(1);
+  await expect(dialog.getByRole("status")).toHaveText("1 open decision");
 });
 
 test("destructive confirmation names the affected branch or whole continuation", async ({ page }) => {
