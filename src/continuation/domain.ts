@@ -1,4 +1,5 @@
 import { isAbsolute } from "node:path";
+import { continuationBranch } from "./branch.js";
 import { continuationApprovalTarget, DECISION_ACTIONS } from "../continuation-actions.js";
 
 export type OutcomeStatus = "completed" | "failed";
@@ -299,10 +300,8 @@ export function openDecision(record: Continuation, reason: string, scope: Decisi
   record.decisions.push(decision);
   return decision;
 }
-function skipBranch(record: Continuation, nodeId: string): void {
-  for (const step of record.steps) {
-    if (step.id === nodeId || dependencies(record, step.id).has(nodeId)) { step.status = "skipped"; step.gen++; }
-  }
+function skipBranch(steps: ContinuationStep[]): void {
+  for (const step of steps) { step.status = "skipped"; step.gen++; }
 }
 export interface MutationEvidence { deadSessions?: ReadonlySet<string>; liveSessions?: ReadonlySet<string> }
 function decide(record: Continuation, command: Record<string, unknown>, opId: string, now: string, evidence: MutationEvidence): boolean {
@@ -334,7 +333,7 @@ function decide(record: Continuation, command: Record<string, unknown>, opId: st
     }
     case "reject": case "skip":
       if (!step) invalid("skip requires a step");
-      skipBranch(record, step.id); break;
+      skipBranch(continuationBranch(record.steps, step.id)); break;
     case "mark_succeeded": case "mark_failed": case "retry":
       if (!step) invalid("resolution requires a step");
       step.status = action === "mark_succeeded" ? "succeeded" : action === "mark_failed" ? "failed" : "pending";
@@ -405,9 +404,9 @@ export function mutateContinuation(record: Continuation, command: Record<string,
     case "add": add(next, command, caller, now); break;
     case "withdraw": {
       if (!step) invalid("unknown step");
-      const branch = next.steps.filter(s => s.id === step.id || dependencies(next, s.id).has(step.id));
+      const branch = continuationBranch(next.steps, step.id);
       if (branch.some(s => s.status !== "pending")) conflict("withdraw requires the step and every dependent to be pending");
-      skipBranch(next, step.id);
+      skipBranch(branch);
       for (const decision of next.decisions) {
         if (!decision.resolution && decision.scope.kind === "step" && branch.some(s => s.id === decision.scope.id)) {
           decision.resolution = { action: "superseded_by_withdrawal", by: "server", at: now };

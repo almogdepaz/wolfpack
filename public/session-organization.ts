@@ -17,18 +17,19 @@ export interface OrganizationEditorOptions {
 }
 
 /** Pin the exact action and chooser, including the dashboard's Needs you duplicate. */
-export function captureOrganizationFocus(invoker: Element | null): (() => void) | undefined {
-  if (!(invoker instanceof HTMLButtonElement) || !invoker.matches('[data-action="organize-session"], .session-group-toggle')) return;
+export function captureSessionActionFocus(invoker: Element | null): (() => void) | undefined {
+  if (!(invoker instanceof HTMLButtonElement) || !invoker.matches('[data-action="organize-session"], .session-group-toggle, .continuation-badge')) return;
   const chooser = invoker.closest<HTMLElement>('#session-list, #sidebar-session-list, #drawer-list');
   if (!chooser) return;
   const { sessionId, machine, groupKey } = invoker.dataset;
+  const action = invoker.matches(".continuation-badge") ? ".continuation-badge" : ".organize-btn";
   const selector = groupKey !== undefined ? `.session-group-toggle[data-group-key="${CSS.escape(groupKey)}"]`
-    : `.organize-btn[data-session-id="${CSS.escape(sessionId ?? "")}"][data-machine="${CSS.escape(machine ?? "")}"]`;
+    : `${action}[data-session-id="${CSS.escape(sessionId ?? "")}"][data-machine="${CSS.escape(machine ?? "")}"]`;
   const pinned = Boolean(invoker.closest(".needs-you"));
   return () => {
     if (document.querySelector("dialog[open]")) return;
     let target = invoker.isConnected ? invoker : [...chooser.querySelectorAll<HTMLButtonElement>(selector)]
-      .find(candidate => Boolean(candidate.closest(".needs-you")) === pinned);
+      .find((candidate, _, matches) => Boolean(candidate.closest(".needs-you")) === pinned || (matches.length === 1 && action === ".continuation-badge"));
     // A still-owned action may move under a collapsed group during an external refresh.
     if (target && !target.disabled && target.closest('.session-label-body[hidden]')) {
       target = target.closest('.session-label-group')?.querySelector<HTMLButtonElement>('.session-group-toggle') ?? undefined;

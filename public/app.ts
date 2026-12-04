@@ -39,7 +39,7 @@ import { bindDelegatedAppActions, SESSION_CARD_VIEW } from "./app-action-control
 import type { SessionCardView } from "./app-action-controller";
 import { setupTouchScrollHandler } from "./app-touch";
 import { showAppDialog } from "./app-dialog";
-import { captureOrganizationFocus, showOrganizationEditor } from "./session-organization";
+import { captureSessionActionFocus, showOrganizationEditor } from "./session-organization";
 import type { OrganizationEditorOptions } from "./session-organization";
 import { isSessionOrganization, SESSION_ORGANIZATION_ID } from "../src/session-organization-contract";
 import type { SessionOrganization } from "../src/session-organization-contract";
@@ -1267,7 +1267,7 @@ function organizationMoveOptions(sourceId: string, machine: string, invoker: HTM
     if (!isCurrent() || response.sessionId !== sessionId || !isSessionOrganization(response.organization)) throw new Error("Organization unavailable");
     return response.organization;
   };
-  const restoreFocus = captureOrganizationFocus(invoker);
+  const restoreFocus = captureSessionActionFocus(invoker);
   return {
     session: source.name, tree: findGroup()!.sessions.some(candidate => sessionParentReference(candidate)?.wolfpackSessionId === sessionId) ? session.name : undefined,
     initial: session.organization,
@@ -1765,7 +1765,7 @@ function renderSessionListFromState(): void {
       ? renderMachineGroupHtml(canonicalLocalGroup, false, "main", 0)
       : "";
   const html = renderNeedsYouGroupHtml(multiMachine ? groups : canonicalLocalGroup ? [canonicalLocalGroup] : []) + machineHtml;
-  const restoreOrganizationFocus = el.contains(document.activeElement) ? captureOrganizationFocus(document.activeElement) : undefined;
+  const restoreOrganizationFocus = el.contains(document.activeElement) ? captureSessionActionFocus(document.activeElement) : undefined;
   if (html !== state.lastSessionsHtml) {
     const focused = document.activeElement;
     const machine = focused instanceof HTMLElement && el.contains(focused) && focused.matches('.machine-add-btn') ? focused.dataset.machine : undefined;
@@ -1929,7 +1929,7 @@ function idleSessionEmptyHtml(): string {
   const label = { all: "available", idle: "idle", need: "waiting for you", work: "working", fail: "failed" }[state.sessionCardView];
   return `<section class="idle-session-empty" aria-label="No ${label} sessions">
     <h2>No sessions are currently ${label}</h2>
-    <p>Sessions will appear here when their runtime status matches this view.</p>
+    <p>${state.sessionCardView === SESSION_CARD_VIEW.NEED ? "Matches: awaiting input or an open continuation decision." : "Sessions will appear here when their runtime status matches this view."}</p>
   </section>`;
 }
 
@@ -1972,7 +1972,7 @@ function renderDashboardSessionCardHtml(
       <div class="card-name"><span class="card-name-text">${esc(s.name)}</span>${chip}${collapsible ? sidebarDelegationToggleHtml(row, machineUrl) : ""}</div>
       ${pinned ? "" : delegationParentMissingHtml(row)}
       <div class="card-preview">${esc(s.lastLine || "")}</div>
-      <div class="card-meta"><span class="status st-${tier}" title="${escAttr(ui.title)}">${sessionStatusContent(s, machineUrl)}</span>${continuationBadgeHtml(s.continuation, machineUrl)}${activityHtml(s)}</div>
+      <div class="card-meta"><span class="status st-${tier}" title="${escAttr(ui.title)}">${sessionStatusContent(s, machineUrl)}</span>${continuationBadgeHtml(s.continuation, machineUrl, sessionIdentityId(s) ?? s.name)}${activityHtml(s)}</div>
     </div>
     ${organizationHtml(s, machineUrl)}
     <svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
@@ -2016,7 +2016,7 @@ document.addEventListener("click", event => {
   event.preventDefault(); event.stopPropagation();
   const key = button.dataset.groupKey;
   if (collapsedSessionGroups.has(key)) collapsedSessionGroups.delete(key); else collapsedSessionGroups.add(key);
-  const restore = captureOrganizationFocus(button);
+  const restore = captureSessionActionFocus(button);
   const saved = saveSessionGroupCollapse(safeLocalStorage(), collapsedSessionGroups);
   renderSessionListFromState(); renderSidebar(); if (state.drawerOpen) renderDrawerList();
   requestAnimationFrame(() => restore?.());
@@ -4281,7 +4281,7 @@ function renderDrawerList() {
     html += `<div class="sidebar-empty">No active sessions</div>`;
   }
 
-  const restoreOrganizationFocus = list.contains(document.activeElement) ? captureOrganizationFocus(document.activeElement) : undefined;
+  const restoreOrganizationFocus = list.contains(document.activeElement) ? captureSessionActionFocus(document.activeElement) : undefined;
   const focused = list.contains(document.activeElement) && document.activeElement instanceof HTMLElement
     ? Object.entries(document.activeElement.dataset) : null;
   const chipLabel = document.getElementById("chip-label");
@@ -5576,7 +5576,7 @@ function _renderSidebarNow() {
   }
   // Skip DOM update if nothing changed
   if (html === _lastSidebarHtml) { filterSessionSurface("sidebar"); return; }
-  const restoreOrganizationFocus = el.contains(document.activeElement) ? captureOrganizationFocus(document.activeElement) : undefined;
+  const restoreOrganizationFocus = el.contains(document.activeElement) ? captureSessionActionFocus(document.activeElement) : undefined;
   machineGroupEventController?.cancelForRender();
   _lastSidebarHtml = html;
   el.innerHTML = html;
@@ -5605,7 +5605,7 @@ function sidebarCardHtml(row: DelegationSessionRow<DelegationSessionLike>, machi
     <div class="dot ${ui.dot}" title="${ui.title}"></div>
     <div class="card-info">
       <div class="card-name"><span class="card-name-text">${esc(s.name)}</span>${harnessIconHtml(s.identity?.agentKind)}${sidebarDelegationToggleHtml(row, machineUrl)}</div>
-      <div class="card-status"><span class="triage-badge ${ui.badge}">${ui.label}</span>${continuationBadgeHtml(s.continuation, machineUrl)}</div>
+      <div class="card-status"><span class="triage-badge ${ui.badge}">${ui.label}</span>${continuationBadgeHtml(s.continuation, machineUrl, sessionIdentityId(s) ?? s.name)}</div>
       ${delegationParentMissingHtml(row)}
       <div class="card-preview">${esc(lastLine)}</div>
       ${sessionActivityHtml(s)}

@@ -1,5 +1,7 @@
+import { continuationBranch } from "../src/continuation/branch";
 import type { Continuation, Decision, StepStatus } from "../src/continuation/domain";
 import { continuationApprovalTarget, DECISION_ACTIONS } from "../src/continuation-actions";
+import { captureSessionActionFocus } from "./session-organization";
 import { showAppDialog } from "./app-dialog";
 
 type Request = (path: string, options: RequestInit | undefined, machine: string) => Promise<unknown>;
@@ -38,8 +40,10 @@ function errorMessage(error: unknown): string {
 
 function recordProgress(record: Continuation, open: Decision[]): HTMLElement {
   const group = element("section", "continuation-record");
-  const done = record.steps.filter(step => step.status === "succeeded").length;
-  group.append(element("h3", "", record.goal || record.id), element("p", "continuation-count", `${done} of ${record.steps.length} steps done`));
+  const succeeded = record.steps.filter(step => step.status === "succeeded").length;
+  const skipped = record.steps.filter(step => step.status === "skipped").length;
+  const progress = `${succeeded + skipped} of ${record.steps.length} finished${skipped ? ` · ${skipped} skipped` : ""}`;
+  group.append(element("h3", "", record.goal || record.id), element("p", "continuation-count", progress));
   if (!record.steps.length) return group;
   const list = element("ol", "continuation-steps");
   list.setAttribute("aria-label", "Step progress");
@@ -104,7 +108,17 @@ function decisionCard(record: Continuation, decision: Decision, decide: Decide, 
     } else {
       const tone = destructiveActions.has(action) ? " continuation-destructive" : primary ? " continuation-primary" : "";
       const control = button(`organization-secondary${tone}`, label);
-      control.onclick = () => decide(action, control, `${title}: ${subject} (${scope})`);
+      control.onclick = () => {
+        let context = `${title}: ${subject} (${scope}).`;
+        if (action === "abandon") context += ` This ends the whole continuation: ${record.goal || record.id}.`;
+        if ((action === "reject" || action === "skip") && step) {
+          const dependents = continuationBranch(record.steps, step.id).filter(node => node.id !== step.id);
+          const titles = dependents.slice(0, 4).map(node => node.title);
+          if (titles.length < dependents.length) titles.push(`${dependents.length - titles.length} more`);
+          context += " Skips this step." + (titles.length ? ` Also skips dependent steps: ${titles.join(", ")}.` : "");
+        }
+        return decide(action, control, context);
+      };
       controls.push(control);
     }
   }
@@ -140,36 +154,51 @@ export function bindContinuationDecisions(request: Request): void {
     const status = element("p", "continuation-status"); status.setAttribute("role", "status");
     const records = element("div", "continuation-records");
     header.append(heading, close, status); dialog.append(header, records); document.body.append(dialog);
-    dialog.addEventListener("close", () => { active = false; dialog.remove(); if (invoker.isConnected) invoker.focus(); }, { once: true });
-    dialog.showModal();
-    const load = async () => {
-      status.textContent = "Loading decisions…";
-      records.replaceChildren();
-      let count = 0;
-      for (const id of ids) {
-        const { record } = await request(`/continuations/v1/get?id=${encodeURIComponent(id)}`, undefined, machine) as { record: Continuation };
-        if (!dialog.open) return;
-        const open = record.decisions.filter(d => !d.resolution);
-        count += open.length;
-        const group = recordProgress(record, open);
-        for (const decision of open) {
-          group.append(decisionCard(record, decision, async (action, control, context) => {
-            control.disabled = true;
-            try {
-              const label = actionLabels[action];
-              const confirmed = await showAppDialog({ title: `${label} decision?`, message: context, confirmLabel: label, destructive: destructiveActions.has(action) });
-              if (!confirmed || !dialog.open) return;
-              await request("/continuations/v1/decide", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: record.id, decisionId: decision.id, action, opId: crypto.randomUUID(), expectRevision: record.revision }) }, machine);
-              if (dialog.open) { close.focus(); await load(); }
-            } catch (error) { status.textContent = errorMessage(error); }
-            finally { control.disabled = false; }
-          }, status));
-        }
-        records.append(group);
-      }
-      if (count) status.textContent = `${count} open decision${count === 1 ? "" : "s"} · Review an action before confirming.`;
-      else status.textContent = !ids.length && invoker.dataset.state === "unavailable" ? "Continuation details unavailable." : "No open decisions.";
+    const returnFocus = captureSessionActionFocus(invoker);
+    const updateScrollFocus = () => {
+      for (const list of records.querySelectorAll("ol")) list.tabIndex = list.scrollHeight > list.clientHeight ? 0 : -1;
     };
-    void load().catch(error => { status.textContent = errorMessage(error); });
+    const progressSize = new ResizeObserver(updateScrollFocus);
+    progressSize.observe(records);
+    dialog.addEventListener("close", () => { active = false; progressSize.disconnect(); dialog.remove(); returnFocus?.(); }, { once: true });
+    dialog.showModal();
+    let generation = 0;
+    const load = async () => {
+      const current = ++generation;
+      const isCurrent = () => dialog.open && current === generation;
+      const reportError = (error: unknown) => { if (isCurrent()) status.textContent = errorMessage(error); };
+      try {
+        status.textContent = "Loading decisions…";
+        records.replaceChildren();
+        const snapshot: HTMLElement[] = [];
+        let count = 0;
+        for (const id of ids) {
+          const { record } = await request(`/continuations/v1/get?id=${encodeURIComponent(id)}`, undefined, machine) as { record: Continuation };
+          if (!isCurrent()) return;
+          const open = record.decisions.filter(d => !d.resolution);
+          count += open.length;
+          const group = recordProgress(record, open);
+          for (const decision of open) {
+            group.append(decisionCard(record, decision, async (action, control, context) => {
+              control.disabled = true;
+              try {
+                const label = actionLabels[action];
+                const confirmed = await showAppDialog({ title: `${label} decision?`, message: context, confirmLabel: label, destructive: destructiveActions.has(action) });
+                if (!confirmed || !isCurrent()) return;
+                await request("/continuations/v1/decide", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: record.id, decisionId: decision.id, action, opId: crypto.randomUUID(), expectRevision: record.revision }) }, machine);
+                if (dialog.open) { close.focus(); await load(); }
+              } catch (error) { reportError(error); }
+              finally { control.disabled = false; }
+            }, status));
+          }
+          snapshot.push(group);
+        }
+        records.replaceChildren(...snapshot);
+        updateScrollFocus();
+        if (count) status.textContent = `${count} open decision${count === 1 ? "" : "s"}`;
+        else status.textContent = !ids.length && invoker.dataset.state === "unavailable" ? "Continuation details unavailable." : "No open decisions.";
+      } catch (error) { reportError(error); }
+    };
+    void load();
   });
 }

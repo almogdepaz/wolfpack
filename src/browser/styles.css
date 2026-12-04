@@ -2469,14 +2469,17 @@ body:not(:has(#terminal-view.visible)) #workspace-restore,#workspace-restore[hid
 .continuation-meta { font: 11px/1.4 var(--font-mono); color: var(--text-muted); }
 .continuation-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-start; margin-top: 12px; }
 .continuation-actions .organization-secondary { min-width: 0; }
-.continuation-actions .continuation-primary { border-color: var(--accent); background: var(--accent); color: var(--accent-on); }
-.continuation-actions .continuation-destructive { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 40%, transparent); background: var(--danger-tint); }
+.continuation-actions .organization-secondary.continuation-primary { border-color: var(--accent); background: var(--accent); color: var(--accent-on); }
+.continuation-actions .organization-secondary.continuation-destructive { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 40%, transparent); background: var(--danger-tint); }
 .continuation-more summary { cursor: pointer; padding: 14px 8px; min-height: 44px; color: var(--text-secondary); font: 600 12px/16px var(--font-ui); }
 .continuation-more[open] { flex-basis: 100%; }
 .continuation-more .continuation-actions { margin: 0; }
 .continuation-cli { width: 100%; padding: 8px 12px; border-radius: var(--radius-md); background: var(--bg-inset); }
 .continuation-cli-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--text-secondary); font-size: 12px; }
+.continuation-cli-header button { flex: none; white-space: nowrap; }
 .continuation-cli code { display: block; padding: 8px 0 4px; user-select: all; font: 12px/1.5 var(--font-mono); }
+#app-dialog-form { grid-template-columns: minmax(0, 1fr); }
+#app-dialog-message { overflow-wrap: anywhere; }
 .app-dialog form { display: grid; gap: 20px; padding: 24px; }
 .app-dialog h2 { margin: 0; color: var(--text-primary); font-size: 20px; font-weight: 600; letter-spacing: -0.4px; }
 .app-dialog p { margin: 0; color: var(--text-secondary); line-height: 1.5; }
@@ -2776,6 +2779,8 @@ body > header { height: 52px; min-height: 52px; }
 .needs-you .card-name-text { flex: 0 1 auto; }
 .machine-chip { display: inline-block; max-width: 140px; padding: 2px 7px; border-radius: 6px; background: var(--surface-3); color: var(--text-3); font: 500 11px var(--font-ui); overflow: hidden; text-overflow: ellipsis; vertical-align: middle; }
 .machine-group .card.pinned-duplicate { opacity: .6; }
+/* Mute the duplicate's frame, not its actionable warning text. */
+.machine-group .card.pinned-duplicate:has(.continuation-badge[data-state="needs_decision"]) { opacity: 1; border-color: var(--border); background: var(--bg-inset); }
 .machine-header { background: transparent; border: 0; color: var(--text-4); font: 600 11px var(--font-ui); text-transform: uppercase; letter-spacing: .06em; padding: 12px 4px 8px; }
 .machine-header .dot { width: 7px; height: 7px; }
 /* Reserve separator space on the first row too, so identical row content has equal height. */

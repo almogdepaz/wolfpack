@@ -124,6 +124,7 @@ for (const width of [320, 390]) for (const sessionCount of [0, 2]) {
       await need.tap();
       await expect(need).toHaveAttribute("aria-pressed", "true");
       await expect(page.locator("#session-list .card:visible")).toHaveCount(0);
+      await expect(page.locator("#session-list .idle-session-empty")).toContainText("awaiting input or an open continuation decision");
       return;
     }
     await search.fill("another");
