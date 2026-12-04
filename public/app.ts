@@ -1634,10 +1634,30 @@ function activityHtml(session: DelegationSessionLike): string {
   return sessionMetaHtml(session) + sessionActivityHtml(session);
 }
 
+// A continuation can need a decision while the agent is still working (or failed).
+function sessionNeedsYou(session: DelegationSessionLike, tier = sessionTier(session)): boolean {
+  return tier === "need" || (session.continuation?.openDecisions ?? 0) > 0;
+}
+
+function showsNeedsYouGroup(): boolean {
+  return state.sessionCardView === SESSION_CARD_VIEW.ALL || state.sessionCardView === SESSION_CARD_VIEW.NEED;
+}
+
+function matchesSessionCardView(session: DelegationSessionLike): boolean {
+  if (state.sessionCardView === SESSION_CARD_VIEW.ALL) return true;
+  if (state.sessionCardView === SESSION_CARD_VIEW.NEED) return sessionNeedsYou(session);
+  return sessionTier(session) === state.sessionCardView;
+}
+
 function sessionCardViewControlsHtml(): string {
   const counts = { need: 0, work: 0, idle: 0, fail: 0 };
   for (const group of state.lastSessionGroups) {
-    if (group.online) for (const session of group.sessions) counts[sessionTier(session)]++;
+    if (!group.online) continue;
+    for (const session of group.sessions) {
+      const tier = sessionTier(session);
+      if (tier !== "need") counts[tier]++;
+      if (sessionNeedsYou(session, tier)) counts.need++;
+    }
   }
   const button = (view: Exclude<SessionCardView, "all">, label: string, color = ""): string => {
     const selected = state.sessionCardView === view;
@@ -1733,7 +1753,7 @@ function renderSessionListFromState(): void {
   const machineCount = document.getElementById("online-machine-count");
   if (machineCount) machineCount.textContent = `● ${online.length} ${online.length === 1 ? "machine" : "machines"} online`;
   const summary = document.getElementById("session-summary");
-  if (summary) summary.innerHTML = `${sessions.length} ${sessions.length === 1 ? "session" : "sessions"} across ${online.length} ${online.length === 1 ? "machine" : "machines"} · <strong>${sessions.filter(session => sessionTier(session) === "need").length} need you</strong>`;
+  if (summary) summary.innerHTML = `${sessions.length} ${sessions.length === 1 ? "session" : "sessions"} across ${online.length} ${online.length === 1 ? "machine" : "machines"} · <strong>${sessions.filter(session => sessionNeedsYou(session)).length} need you</strong>`;
   const el = document.getElementById("session-list");
   if (!el || !state.lastSessionGroups.length) return;
   const multiMachine = state.lastSessionGroups.some(group => group.machine.url);
@@ -1945,7 +1965,7 @@ function renderDashboardSessionCardHtml(
   const grouping = pinned ? { className: "", dataAttribute: "" } : delegationCardAttributes(row);
   const ordering = sessionOrderCardHtml(row, machineUrl, pinned);
   const chip = pinned ? `<span class="machine-chip">${esc(machineName)}</span>` : "";
-  return `<div class="card tier-${tier} card-stagger ${state.firstLoad ? "animate-in" : ""} ${ui.card}${grouping.className}${!pinned && tier === "need" ? " pinned-duplicate" : ""}" data-machine="${escAttr(machineUrl)}"${grouping.dataAttribute}${ordering.attributes} style="${state.firstLoad ? 'animation-delay:' + rowIndex * 30 + 'ms' : ''}">
+  return `<div class="card tier-${tier} card-stagger ${state.firstLoad ? "animate-in" : ""} ${ui.card}${grouping.className}${!pinned && showsNeedsYouGroup() && sessionNeedsYou(s, tier) ? " pinned-duplicate" : ""}" data-machine="${escAttr(machineUrl)}"${grouping.dataAttribute}${ordering.attributes} style="${state.firstLoad ? 'animation-delay:' + rowIndex * 30 + 'ms' : ''}">
     <button type="button" class="card-open" data-action="open-session" data-session="${escAttr(s.name)}" data-machine="${escAttr(machineUrl)}" aria-label="Open ${escAttr(s.name)}"${ordering.openAttributes}></button>
     ${harnessIconHtml(s.identity?.agentKind)}
     <div class="card-info">
@@ -1961,10 +1981,10 @@ function renderDashboardSessionCardHtml(
 }
 
 function renderNeedsYouGroupHtml(groups: typeof state.lastSessionGroups): string {
-  if (state.sessionCardView !== SESSION_CARD_VIEW.ALL && state.sessionCardView !== SESSION_CARD_VIEW.NEED) return "";
+  if (!showsNeedsYouGroup()) return "";
   const waiting = groups.filter(group => group.online).flatMap(group =>
     sessionOrderRows(group.sessions, group.machine.url || "")
-      .filter(row => sessionTier(row.session) === "need")
+      .filter(row => sessionNeedsYou(row.session))
       .map(row => ({ row, machine: group.machine })),
   ).sort((left, right) => compareSessionTriage(left.row.session, right.row.session));
   if (!waiting.length) return "";
@@ -2022,7 +2042,7 @@ function renderMachineGroupHtml(g, multiMachine, surface: MachineGroupSurface, i
     bodyHtml = `<div class="${surface === "sidebar" ? "sidebar-conn-status" : "group-status"}">Connecting...</div>`;
   } else if (g.online) {
     const rows = g.sessions.length ? sessionOrderRows(g.sessions, machineKey)
-      .filter(row => state.sessionCardView === SESSION_CARD_VIEW.ALL || sessionTier(row.session) === state.sessionCardView) : [];
+      .filter(row => matchesSessionCardView(row.session)) : [];
     if (!rows.length && state.sessionCardView !== SESSION_CARD_VIEW.ALL) {
       bodyHtml = idleSessionEmptyHtml();
     } else if (rows.length) {
