@@ -30,6 +30,9 @@ test("per-verb help includes authority, examples and all validated node fields",
   }
   expect(continuationHelp("decide")).toContain("env -u WOLFPACK_SESSION_ID");
   expect(continuationHelp("decide")).toContain("dashboard");
+  for (const verb of ["add", "start"]) expect(continuationHelp(verb)).toMatch(/long work.*background.*deadline/i);
+  for (const verb of ["withdraw", "complete", "set-state"]) expect(continuationHelp(verb)).toMatch(/obsolete.*withdraw.*complete/i);
+  expect(continuationHelp("escalate")).toContain("only when a human must choose");
   expect(continuationHelp("set-state")).toContain("owner may only abandon");
   expect(continuationHelp("escalate")).toContain('--question "');
 });

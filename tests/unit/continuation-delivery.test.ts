@@ -1,8 +1,16 @@
 import { expect, test } from "bun:test";
-import { createChildEventDelivery, type ContinuationPointer, type ParentObservation } from "../../src/server/child-event-delivery.js";
+import { continuationNoteText, createChildEventDelivery, type ContinuationPointer, type ParentObservation } from "../../src/server/child-event-delivery.js";
 const parent: ParentObservation = { sessionId: "owner", name: "owner", alive: true,
   runtimeState: { state: "idle", authority: "program", freshness: "fresh", stale: false } };
 const pointer: ContinuationPointer = { recordId: "01900000-0000-7000-8000-000000000001", revision: 7, key: "outcome:review:1", reason: "outcome_ready", nodeId: "review" };
+
+test("wake pointers stay bounded and tell a running owner how to retire obsolete work", () => {
+  const note = continuationNoteText(Array.from({ length: 32 }, () => ({ ...pointer, nodeId: pointer.recordId, revision: Number.MAX_SAFE_INTEGER })));
+  expect(note).toContain("+30 more");
+  expect(note).toMatch(/withdraw.*complete or abandon/i);
+  expect(note).toContain("Do not escalate to block");
+  expect(note.length).toBeLessThan(512);
+});
 
 test("direct flush synchronously owns admission before async provider preparation", async () => {
   let release!: () => void;

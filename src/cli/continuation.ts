@@ -50,6 +50,9 @@ export function continuationHelp(verb?: string): string {
       "Limits: 16 items, 32 steps, 16 open decisions, 32 resolved decisions; 8 non-terminal records per owner; 64 KiB per record. Unknown item/step properties are rejected.");
     if (verb === "add") lines.push('Optional edges: {"edges":[{"stepId":"pending-step","after":["dependency-id"]}]}');
   }
+  if (verb === "start" || verb === "add") lines.push("For long work, set the step's background to an item with a deadline when adding the step.");
+  if (verb === "escalate") lines.push("Escalate only when a human must choose. Put the choice in --question; do not escalate to block work or report a wait.");
+  if (["withdraw", "complete", "set-state"].includes(verb)) lines.push("For obsolete pending branches, withdraw the step and its dependents. Then complete the record, or use set-state --state abandoned if a failed step prevents completion.");
   if (verb === "decide") lines.push("Human approval: use env -u WOLFPACK_SESSION_ID as above, or the dashboard session row decision actions (Approve / Reject). No approval ahead of readiness.");
   return lines.join("\n");
 }

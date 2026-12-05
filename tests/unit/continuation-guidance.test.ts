@@ -3,7 +3,7 @@ import { compactPlanPrompt } from "../../src/session-plan-contract";
 
 test("continuation guidance explains integrated delegation and human decisions", async () => {
   const skill = await Bun.file("skills/wolfpack-tailnet-control/SKILL.md").text();
-  for (const text of ["agent_task_send.continuation", "withdraw", "do not add duplicate steps", "dashboard", "<verb> --help", "human caller may pre-approve"]) expect(skill).toContain(text);
+  for (const text of ["agent_task_send.continuation", "withdraw", "background", "--state abandoned", "--question", "GitHub review", "do not add duplicate steps", "dashboard", "<verb> --help", "human caller may pre-approve"]) expect(skill).toContain(text);
 });
 
 test("plan startup preserves approval boundaries and points owners at continuation state", () => {
