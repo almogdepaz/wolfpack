@@ -40,6 +40,21 @@ test("full decision capacity does not block independent automatic work and reser
   expect(r.wake.decisionCapacityLimited).toBe(true);
 });
 
+test("a started background step waits for its item without waking the owner", () => {
+  const now = new Date(start).toISOString(), deadline = start + 2 * CONTINUATION_LIMITS.NO_PROGRESS_MS;
+  const r = createContinuation({ id: Bun.randomUUIDv7(), owner, goal: "await CI", now });
+  mutateContinuation(r, { verb: "add", opId: Bun.randomUUIDv7(), items: [{ id: "ci", deadline: new Date(deadline).toISOString() }],
+    steps: [{ id: "check", title: "run CI", gate: "approved", rerun: "safe", approvalRef: "approved", background: "ci" }] }, owner, now);
+  mutateContinuation(r, { verb: "start", opId: Bun.randomUUIDv7(), stepId: "check" }, owner, now);
+  for (const time of [start, start + CONTINUATION_LIMITS.SETTLE_MS, deadline - 1]) {
+    expect(evaluateContinuation(r, facts(time))).toEqual({ ready: [], nextAt: deadline });
+    expect(r.decisions).toEqual([]);
+  }
+  expect(evaluateContinuation(r, facts(deadline)).ready.map(p => p.reason)).toEqual(["item_overdue"]);
+  mutateContinuation(r, { verb: "report", opId: Bun.randomUUIDv7(), itemId: "ci", status: "completed" }, owner, new Date(deadline).toISOString());
+  expect(evaluateContinuation(r, facts(deadline)).ready.map(p => p.reason)).toEqual(["outcome_ready", "open_attempt"]);
+});
+
 test("settle grace arms a deadline and delivers no key before it", () => {
   const r = fixture();
   const first = evaluateContinuation(r, facts(start));

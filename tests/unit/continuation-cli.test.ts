@@ -20,6 +20,9 @@ test("per-verb help includes authority, examples and all validated node fields",
     for (const fields of Object.values(CONTINUATION_NODE_INPUT_FIELDS)) {
       for (const field of fields) expect(help).toContain(`"${field}"`);
     }
+    const example = help.split("\n").find(line => line.startsWith("Example:"))!;
+    expect(example).toContain('"deadline":');
+    expect(example).toContain('"background":');
     expect(help).toContain("16 items");
     expect(help).toContain("32 steps");
     expect(help).toContain("16 open decisions");

@@ -29,9 +29,10 @@ export function continuationHelp(verb?: string): string {
     ...Object.entries(FLAGS).filter(([, field]) => [...fields!, "opId", "expectRevision"].includes(field)).map(([flag]) => `${flag} <value>`), "--data <json>", "--json",
   ];
   const authority = read ? "any caller (read-only)" : ["decide", "set-state"].includes(verb) ? "human only" : ["create", "add", "withdraw"].includes(verb) ? "owner or human" : verb === "report" ? "owner or reporting child (own item only)" : "owner only";
+  const longWork = `--data '{"items":[{"id":"ci","deadline":"<future ISO timestamp>"}],"steps":[{"id":"check","title":"wait for CI","background":"ci","gate":"approved","rerun":"safe","approvalRef":"user approved checks"}]}'`;
   const examples: Record<string, string> = {
-    create: '--goal "run checks" --data \'{"steps":[{"id":"check","title":"check","gate":"approved","rerun":"safe","approvalRef":"user approved checks"}]}\'',
-    add: '<id> --data \'{"items":[{"id":"review"}]}\'', bind: "<id> --item review --task <uuid>",
+    create: `--goal "run checks" ${longWork}`,
+    add: `<id> ${longWork}`, bind: "<id> --item review --task <uuid>",
     withdraw: "<id> --step obsolete", start: "<id> --step check", finish: "<id> --step check --attempt <start-op-id> --status succeeded --ref /project/check.log",
     report: "<id> --item review --status completed --result-ref /project/review.json", consume: "<id> --item review --status completed",
     escalate: '<id> --reason owner_request --data \'{"scope":{"kind":"record"}}\'',
