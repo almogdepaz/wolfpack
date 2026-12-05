@@ -13,7 +13,11 @@ function dueAt(decision: Decision): number {
   return decision.notify.attempts > 0 && decision.notify.lastAt
     ? Date.parse(decision.notify.lastAt) + (RETRY_DELAYS[decision.notify.attempts - 1] ?? 0) : 0;
 }
+function isTerminal(record: Continuation): boolean {
+  return record.state === "complete" || record.state === "abandoned";
+}
 export function nextNotificationAt(record: Continuation): number | undefined {
+  if (isTerminal(record)) return undefined;
   const at = Math.min(...record.decisions.filter(d => !d.resolution && d.notify.state === "pending").map(dueAt));
   return Number.isFinite(at) ? at : undefined;
 }
@@ -21,7 +25,9 @@ export function nextNotificationAt(record: Continuation): number | undefined {
 export async function notifyDecisions(store: ContinuationStore, id: string, push: ContinuationPush, now: () => number, sessionName?: string): Promise<Continuation> {
   const initial = await store.get(id);
   for (const decision of initial.decisions) {
-    const record = await store.get(id), current = record.decisions.find(d => d.id === decision.id);
+    const record = await store.get(id);
+    if (isTerminal(record)) return record;
+    const current = record.decisions.find(d => d.id === decision.id);
     if (!current || current.resolution || current.notify.state !== "pending" || dueAt(current) > now()) continue;
     let state: Decision["notify"]["state"], attempted = false;
     if (current.notify.attempts >= MAX_ATTEMPTS) state = "failed";

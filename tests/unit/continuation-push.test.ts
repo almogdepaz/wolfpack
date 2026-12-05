@@ -63,6 +63,38 @@ test("an escalation push includes the owner's question", async () => {
   expect(f.calls.at(-1)!.body).toContain(question);
 });
 
+test("owner abandon retires a pending notification retry across restart", async () => {
+  const f = await fixture(1);
+  const history = (await f.store.get(f.id)).decisions;
+  expect(history[0]!.notify).toMatchObject({ state: "pending", attempts: 1 });
+  await f.gateway.execute("set-state", { id: f.id, callerSession: f.owner, opId: crypto.randomUUID(), state: "abandoned" });
+  await f.runtime.idle();
+  const deadline = f.runtime.testHooks!.snapshot().timerAt;
+  await f.restart();
+  const restored = f.runtime.testHooks!.snapshot().timerAt;
+  await f.advance(60_000);
+  expect(f.calls).toHaveLength(1);
+  expect(deadline).toBeUndefined();
+  expect(restored).toBeUndefined();
+  expect((await f.store.get(f.id)).decisions).toEqual(history);
+});
+
+test("abandon during a send prevents paging for another decision in the same batch", async () => {
+  const f = await fixture(); f.runtime.dispose();
+  await f.store.transact(f.id, record => {
+    record.decisions[0]!.notify.state = "pending";
+    openDecision(record, "owner_request", { kind: "record" }, new Date().toISOString(), crypto.randomUUID());
+  });
+  const sent: string[] = [];
+  const record = await notifyDecisions(f.store, f.id, { getSubscriptionCount: () => 1, sendPush: async payload => {
+    sent.push(payload.body);
+    if (sent.length === 1) await f.gateway.execute("set-state", { id: f.id, callerSession: f.owner, opId: crypto.randomUUID(), state: "abandoned" });
+    return { sent: 1, failed: 0, pruned: 0 };
+  } }, Date.now);
+  expect(sent).toHaveLength(1);
+  expect(record.decisions.map(d => d.notify.state)).toEqual(["sent", "pending"]);
+});
+
 test("no subscriptions produce durable no_endpoints, zero attempts and no timer", async () => {
   const f = await fixture();
   expect(await f.notify()).toEqual({ state: "no_endpoints", attempts: 0 });
