@@ -81,6 +81,24 @@ test("consume preserves approved work and human publication gate", () => {
   expect(continuationSummary(r)).not.toBe("done_pending_complete");
 });
 
+test("owner abandon preserves failed steps and unresolved decisions just like human abandon", () => {
+  for (const caller of [null, owner]) {
+    const r = graph();
+    apply(r, { verb: "report", itemId: "review", status: "completed" });
+    apply(r, { verb: "consume", itemId: "review", status: "completed" });
+    const { attempt } = apply(r, { verb: "start", stepId: "check" });
+    apply(r, { verb: "finish", stepId: "check", status: "failed", attemptId: attempt!.id });
+    openDecision(r, "owner_request", { kind: "record" }, now, op());
+    const before = structuredClone(r);
+    expect(() => apply(r, { verb: "complete" })).toThrow();
+    apply(r, { verb: "set-state", state: "abandoned" }, caller);
+    expect(r.state).toBe("abandoned");
+    expect(r.terminalAt).toBe(now);
+    expect(r.steps).toEqual(before.steps);
+    expect(r.decisions).toEqual(before.decisions);
+  }
+});
+
 test("caller classes deny unrelated agents and child consumption", () => {
   const r = graph();
   expect(() => apply(r, { verb: "report", itemId: "review", status: "completed" }, "stranger")).toThrow();

@@ -28,7 +28,7 @@ export function continuationHelp(verb?: string): string {
   const flags = read ? ["--owner", "--owner-session <uuid>", "--json"] : [
     ...Object.entries(FLAGS).filter(([, field]) => [...fields!, "opId", "expectRevision"].includes(field)).map(([flag]) => `${flag} <value>`), "--data <json>", "--json",
   ];
-  const authority = read ? "any caller (read-only)" : ["decide", "set-state"].includes(verb) ? "human only" : ["create", "add", "withdraw"].includes(verb) ? "owner or human" : verb === "report" ? "owner or reporting child (own item only)" : "owner only";
+  const authority = read ? "any caller (read-only)" : verb === "set-state" ? "human; the owner may only abandon its own record" : verb === "decide" ? "human only" : ["create", "add", "withdraw"].includes(verb) ? "owner or human" : verb === "report" ? "owner or reporting child (own item only)" : "owner only";
   const longWork = `--data '{"items":[{"id":"ci","deadline":"<future ISO timestamp>"}],"steps":[{"id":"check","title":"wait for CI","background":"ci","gate":"approved","rerun":"safe","approvalRef":"user approved checks"}]}'`;
   const examples: Record<string, string> = {
     create: `--goal "run checks" ${longWork}`,
@@ -36,12 +36,12 @@ export function continuationHelp(verb?: string): string {
     withdraw: "<id> --step obsolete", start: "<id> --step check", finish: "<id> --step check --attempt <start-op-id> --status succeeded --ref /project/check.log",
     report: "<id> --item review --status completed --result-ref /project/review.json", consume: "<id> --item review --status completed",
     escalate: '<id> --reason owner_request --question "Which target should receive the release?" --data \'{"scope":{"kind":"record"}}\'',
-    decide: "<id> --decision <decision-id> --action approve", "set-state": "<id> --state paused", complete: "<id>",
+    decide: "<id> --decision <decision-id> --action approve", "set-state": "<id> --state abandoned", complete: "<id>",
     show: "<id> --json", get: "<id> --json", list: "--owner-session <uuid>",
   };
   const lines = [`Usage: wolfpack continuation ${verb}${verb === "create" ? "" : read ? " [id]" : " <id>"}`, `Flags: ${flags.join(", ")}`,
     `Authority: ${authority}. WOLFPACK_SESSION_ID identifies an agent, not a human.`,
-    `Example: ${verb === "decide" || verb === "set-state" ? "env -u WOLFPACK_SESSION_ID " : ""}wolfpack continuation ${verb} ${examples[verb]}`];
+    `Example: ${verb === "decide" ? "env -u WOLFPACK_SESSION_ID " : ""}wolfpack continuation ${verb} ${examples[verb]}`];
   if (verb === "create" || verb === "add") {
     const shape = Object.fromEntries(Object.entries(CONTINUATION_NODE_INPUT_FIELDS).map(([kind, names]) => [kind, [Object.fromEntries(names.map(name => [name, name === "after" ? ["dependency-id"] : `<${name}>`]))]]));
     lines.push(`--data shape: ${JSON.stringify(shape)}`, "items require id; childSessionId, deadline and resultRef are optional. deadline: future, within 30 days; resultRef: absolute path. items do not have titles.",

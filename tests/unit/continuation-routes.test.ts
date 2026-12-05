@@ -69,7 +69,12 @@ test("HTTP continuation routes preserve errors, caller identity and owner listin
   const stale = await post("add", { id: created.record.id, callerSession: owner, opId: Bun.randomUUIDv7(), expectRevision: 0, items: [] });
   expect(stale.status).toBe(409);
   expect((await stale.json()).record.revision).toBe(created.record.revision);
-  const denied = await post("set-state", { id: created.record.id, callerSession: owner, opId: Bun.randomUUIDv7(), state: "paused" });
-  expect(denied.status).toBe(403);
-  expect((await denied.json()).error.code).toBe("CONTINUATION_CALLER_NOT_ALLOWED");
+  for (const [callerSession, state] of [[owner, "paused"], [owner, "active"], [Bun.randomUUIDv7(), "abandoned"]]) {
+    const denied = await post("set-state", { id: created.record.id, callerSession, opId: Bun.randomUUIDv7(), state });
+    expect(denied.status).toBe(403);
+    expect((await denied.json()).error.code).toBe("CONTINUATION_CALLER_NOT_ALLOWED");
+  }
+  const abandoned = await post("set-state", { id: created.record.id, callerSession: owner, opId: Bun.randomUUIDv7(), state: "abandoned" });
+  expect(abandoned.status).toBe(200);
+  expect((await abandoned.json()).record.state).toBe("abandoned");
 });

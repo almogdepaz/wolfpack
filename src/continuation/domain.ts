@@ -400,7 +400,8 @@ export function mutateContinuation(record: Continuation, command: Record<string,
   const owner = caller === record.owner.sessionId;
   const human = caller === null;
   const allowed = human ? ["add", "set-state", "decide", "withdraw"].includes(verb)
-    : owner ? !["set-state", "decide"].includes(verb) : verb === "report" && caller === item?.childSessionId;
+    : owner ? verb !== "decide" && (verb !== "set-state" || command.state === "abandoned")
+    : verb === "report" && caller === item?.childSessionId;
   if (!allowed) throw new ContinuationError(403, "CONTINUATION_CALLER_NOT_ALLOWED", "caller is not allowed; a shell with WOLFPACK_SESSION_ID is an agent, not a human");
   const opId = id(command.opId);
   const previous = record.ops.find(op => op.opId === opId);

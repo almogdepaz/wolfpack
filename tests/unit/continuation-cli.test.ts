@@ -30,6 +30,7 @@ test("per-verb help includes authority, examples and all validated node fields",
   }
   expect(continuationHelp("decide")).toContain("env -u WOLFPACK_SESSION_ID");
   expect(continuationHelp("decide")).toContain("dashboard");
+  expect(continuationHelp("set-state")).toContain("owner may only abandon");
   expect(continuationHelp("escalate")).toContain('--question "');
 });
 const owner = Bun.randomUUIDv7(), opId = Bun.randomUUIDv7();
