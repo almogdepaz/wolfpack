@@ -309,7 +309,7 @@ export function openDecision(record: Continuation, reason: string, scope: Decisi
   if (reason === "owner_gone") supersedeOwnerDelivery(record, "superseded_by_owner_gone", now);
   const existing = record.decisions.find(d => !d.resolution && d.reason === reason && d.scope.kind === scope.kind && d.scope.id === scope.id);
   if (existing) {
-    if (question !== undefined && question !== existing.question) conflict(`decision ${existing.id} is already open with a different question`);
+    if (question !== undefined && question !== existing.question) conflict(`decision ${existing.id} is already open for this scope; the new question was not posted. Inspect the existing decision and wait for its resolution.`);
     return existing;
   }
   const decision: Decision = { id: id(decisionId), reason, ...(question !== undefined && { question }), scope: structuredClone(scope), openedAt: now,

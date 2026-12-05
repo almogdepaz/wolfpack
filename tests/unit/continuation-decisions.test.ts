@@ -58,6 +58,10 @@ test("an open escalation retains its question; legacy decisions still load", () 
   expect(r.decisions[0]!.question).toBe("Which target?");
   delete r.decisions[0]!.question;
   expect(validateContinuation(JSON.parse(JSON.stringify(r)))).toBe(true);
+  const legacy = structuredClone(r);
+  expect(() => ask("Which target now?")).toThrow(expect.objectContaining({ status: 409,
+    message: `decision ${r.decisions[0]!.id} is already open for this scope; the new question was not posted. Inspect the existing decision and wait for its resolution.` }));
+  expect(r).toEqual(legacy);
   r.decisions[0]!.question = " ";
   expect(validateContinuation(r)).toBe(false);
 });
