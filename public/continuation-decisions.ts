@@ -72,12 +72,15 @@ function cliAction(command: string, label: string, primary: boolean, status: HTM
   const copy = button(`organization-secondary${primary ? " continuation-primary" : ""}`, "Copy");
   copy.setAttribute("aria-label", `Copy ${label.toLowerCase()} command`);
   copy.onclick = async () => {
+    // The clipboard can settle after a decision wrote a newer status; keep that newer text.
+    const shown = status.textContent;
+    let message = "Command copied. Replace the placeholder before running it.";
     try {
       await navigator.clipboard.writeText(command);
-      status.textContent = "Command copied. Replace the placeholder before running it.";
     } catch {
-      status.textContent = "Could not copy. Select and copy the command below.";
+      message = "Could not copy. Select and copy the command below.";
     }
+    if (status.textContent === shown) status.textContent = message;
   };
   header.append(element("strong", "", `${label} on the owning machine`), copy);
   block.append(header, element("code", "", command));

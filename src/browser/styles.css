@@ -2518,7 +2518,7 @@ body:not(:has(#terminal-view.visible)) #workspace-restore,#workspace-restore[hid
 .app-dialog-actions button, .organization-secondary { min-width: 88px; min-height: 44px; border: 1px solid var(--border-strong); border-radius: var(--radius-md); padding: 8px 14px; background: var(--bg-elevated); color: var(--text-secondary); font: 600 12px/1 var(--font-ui); letter-spacing: 0; cursor: pointer; box-shadow: var(--shadow-btn); transition: color 0.15s, border-color 0.15s, background 0.15s; }
 .app-dialog-actions button:hover, .organization-secondary:hover { border-color: var(--accent-border); color: var(--accent); background: var(--bg-hover); }
 #app-dialog-confirm:not(.destructive) { border-color: var(--accent); background: var(--accent); color: var(--bg-base); }
-#app-dialog-confirm:not(.destructive):hover { background: #8af5ae; border-color: #8af5ae; }
+#app-dialog-confirm:not(.destructive):hover, .organization-dialog .organization-save:hover { background: #8af5ae; border-color: #8af5ae; color: var(--bg-base); }
 
 .app-dialog-actions .destructive { border-color: rgba(255,68,68,0.55); background: rgba(204,51,51,0.12); color: var(--danger-hot); }
 .app-dialog-actions .destructive:hover { border-color: var(--danger-hot); background: rgba(204,51,51,0.22); color: #fff; }

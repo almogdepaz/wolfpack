@@ -296,6 +296,35 @@ test("owner-request approval availability follows the scoped step gate and recor
   await expect(section("record").getByText(/--decision record-request --action approve --step <id>/)).toBeVisible();
 });
 
+test("late Copy feedback does not replace a decision error", async ({ page }) => {
+  await page.addInitScript(() => {
+    const pending: (() => void)[] = [];
+    Object.assign(window, { settleCopy: () => pending.shift()?.() });
+    Object.defineProperty(navigator, "clipboard", { value: { writeText: () => new Promise<void>(resolve => pending.push(resolve)) } });
+  });
+  await page.route("**/api/sessions", route => route.fulfill({ json: { sessions: [{ name: "owner", continuation: {
+    state: "needs_decision", openDecisions: 2, records: [{ id: "record" }],
+  } }] } }));
+  await page.route("**/api/continuations/v1/get?*", route => route.fulfill({ json: { record: { id: "record", revision: 1, goal: "Release", steps: [
+    { id: "publish", title: "Publish", gate: "human", status: "pending" },
+  ], decisions: [
+    { id: "gate", reason: "human_gate", scope: { kind: "step", id: "publish" } },
+    { id: "owner", reason: "owner_gone", scope: { kind: "record" } },
+  ] } } }));
+  await page.route("**/api/continuations/v1/decide", route => route.fulfill({ status: 409, json: { error: { message: "refused: revision changed" } } }));
+  await page.goto(server.baseUrl);
+  await page.locator("#session-list .continuation-badge").first().click();
+  const dialog = page.getByRole("dialog", { name: "Continuation decisions", exact: true });
+  const status = dialog.getByRole("status");
+  await dialog.getByRole("button", { name: "Copy replace owner command" }).click();
+  await dialog.getByRole("button", { name: "Approve", exact: true }).click();
+  await page.locator("#app-dialog-confirm").click();
+  await expect(status).toHaveText("refused: revision changed");
+  await page.evaluate(() => (window as unknown as { settleCopy: () => void }).settleCopy());
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  await expect(status).toHaveText("refused: revision changed");
+});
+
 test("session badge supports keyboard decisions, confirmation, human identity and visible errors", async ({ page, context, isMobile }) => {
   if (isMobile) await page.setViewportSize({ width: 375, height: 844 });
   let preview = "ready";
