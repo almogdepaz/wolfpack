@@ -35,7 +35,7 @@ export function continuationHelp(verb?: string): string {
     add: `<id> ${longWork}`, bind: "<id> --item review --task <uuid>",
     withdraw: "<id> --step obsolete", start: "<id> --step check", finish: "<id> --step check --attempt <start-op-id> --status succeeded --ref /project/check.log",
     report: "<id> --item review --status completed --result-ref /project/review.json", consume: "<id> --item review --status completed",
-    escalate: '<id> --reason owner_request --question "Which target should receive the release?" --data \'{"scope":{"kind":"record"}}\'',
+    escalate: '<id> --reason owner_request --question "Resume with the approved staging target, or abandon this release?" --data \'{"scope":{"kind":"record"}}\'',
     decide: "<id> --decision <decision-id> --action approve", "set-state": "<id> --state abandoned", complete: "<id>",
     show: "<id> --json", get: "<id> --json", list: "--owner-session <uuid>",
   };

@@ -34,7 +34,7 @@ test("per-verb help includes authority, examples and all validated node fields",
   for (const verb of ["withdraw", "complete", "set-state"]) expect(continuationHelp(verb)).toMatch(/obsolete.*withdraw.*complete/i);
   expect(continuationHelp("escalate")).toContain("only when a human must choose");
   expect(continuationHelp("set-state")).toContain("owner may only abandon");
-  expect(continuationHelp("escalate")).toContain('--question "');
+  expect(continuationHelp("escalate")).toMatch(/--question "[^"]*resume[^"]*abandon[^"]*\?"/i);
 });
 const owner = Bun.randomUUIDv7(), opId = Bun.randomUUIDv7();
 test("rejected fields name every input and explain accepted finish flags", () => {
