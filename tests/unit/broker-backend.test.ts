@@ -16,6 +16,7 @@ import {
 } from "../../src/server/broker-backend";
 import type { ControlResponse, OutputBinaryFrame, EventBody } from "../../src/broker/codec";
 import {
+  bindBrokerOutput,
   BrokerNotConnectedError,
   BrokerSubscribeError,
 } from "../../src/broker/client";
@@ -90,6 +91,19 @@ class FakeBrokerClient implements BrokerClientApi {
   /** Retained output frames replayed by a subsequent sinceSeq subscription. */
   outputHistory = new Map<string, OutputBinaryFrame[]>();
 
+  readonly outputPeers = new Set<FakeBrokerClient>();
+  openOutputConnection(id: string) {
+    if (this.disconnected) throw new BrokerNotConnectedError();
+    const peer = new FakeBrokerClient();
+    peer.handlers = this.handlers;
+    peer.outputHistory = this.outputHistory;
+    peer.subscribeGate = this.subscribeGate;
+    peer.nextSubscribeError = this.nextSubscribeError;
+    this.nextSubscribeError = null;
+    this.outputPeers.add(peer);
+    return { ready: Promise.resolve(bindBrokerOutput(peer, id)), close: (notify?: () => void) => { this.outputPeers.delete(peer); notify?.(); } };
+  }
+
   setHandler(method: string, h: (params: unknown) => ControlResponse | Promise<ControlResponse>): void {
     this.handlers.set(method, h);
   }
@@ -154,6 +168,11 @@ class FakeBrokerClient implements BrokerClientApi {
       const response = await respond();
       return {
         response,
+        pending: true,
+        discard: () => {},
+        canReplayFrom: () => false,
+        shareFrom: () => { throw new Error("fake has no retained cut"); },
+        adopt: cb => this.subscribeOutput(sessionId, cb),
         cancel: async () => {
           if (this.snapshotSubscriptionOwners.get(sessionId) !== owner) return;
           this.snapshotSubscriptionOwners.delete(sessionId);
@@ -168,6 +187,9 @@ class FakeBrokerClient implements BrokerClientApi {
       throw error;
     }
   }
+
+  private readonly attempt = Symbol("fake wire attempt");
+  liveAttempt(): symbol | undefined { return this.disconnected ? undefined : this.attempt; }
 
   isSubscribed(sessionId: string): boolean {
     return this.activeSubscriptions.has(sessionId);
@@ -197,8 +219,11 @@ class FakeBrokerClient implements BrokerClientApi {
     };
   }
 
-  async subscribe(sessionId: string, opts?: { sinceSeq?: bigint }): Promise<ControlResponse> {
-    if (this.disconnected) throw new BrokerNotConnectedError("broker disconnected");
+  async subscribe(sessionId: string, opts?: { sinceSeq?: bigint; cancelOnFailure?: boolean }): Promise<ControlResponse> {
+    if (this.disconnected) {
+      if (opts?.cancelOnFailure) await this.cancelSubscription(sessionId);
+      throw new BrokerNotConnectedError("broker disconnected");
+    }
     this.snapshotSubscriptionOwners.delete(sessionId);
     this.subscribeCallCount++;
     this.subscribeSeqs.set(sessionId, opts?.sinceSeq);
@@ -207,6 +232,7 @@ class FakeBrokerClient implements BrokerClientApi {
     if (this.nextSubscribeError) {
       const err = this.nextSubscribeError;
       this.nextSubscribeError = null;
+      if (opts?.cancelOnFailure) await this.cancelSubscription(sessionId);
       throw err;
     }
     this.activeSubscriptions.add(sessionId);
@@ -248,6 +274,10 @@ class FakeBrokerClient implements BrokerClientApi {
     history.push(frame);
     this.outputHistory.set(sessionId, history);
     this.deliver(frame);
+    for (const peer of this.outputPeers) {
+      peer.outputSeqs.set(sessionId, seq);
+      peer.deliver(frame);
+    }
   }
 
   private deliver(frame: OutputBinaryFrame): void {
@@ -658,6 +688,15 @@ test("a child created through the backend reports its first event state, but a r
 });
 
 describe("BrokerBackend.inspectSession", () => {
+  test("pinned inspection ignores another session named after the original UUID", async () => {
+    const collision = sessionInfo({ name: SESSION_UUID_1, id: SESSION_UUID_2 });
+    client.setHandler("list_sessions", () => okResp({ sessions: [sessionInfo({ name: "parent", id: SESSION_UUID_1 }), collision] }));
+    expect(await backend.inspectSession(SESSION_UUID_1)).toEqual({ ok: false, code: "AMBIGUOUS" });
+    expect(await backend.inspectSession(SESSION_UUID_1, { exactId: true })).toMatchObject({ ok: true, session: "parent", sessionId: SESSION_UUID_1 });
+    client.setHandler("list_sessions", () => okResp({ sessions: [collision] }));
+    expect(await backend.inspectSession(SESSION_UUID_1, { exactId: true })).toEqual({ ok: false, code: "NOT_FOUND" });
+  });
+
   test("resolves a dead session from the broker-authoritative table before active-list filtering", async () => {
     client.setHandler("list_sessions", () => okResp({
       sessions: [sessionInfo({
@@ -2711,7 +2750,7 @@ describe("BrokerBackend.onSessionData (refcounted broker subscribe)", () => {
     await Promise.resolve();
     unsub();
     unsub();
-    await Promise.resolve();
+    await unsub.closed;
     expect(client.unsubscribeCallCount).toBe(1);
   });
 
@@ -2719,7 +2758,7 @@ describe("BrokerBackend.onSessionData (refcounted broker subscribe)", () => {
     let releaseBrokerDetach!: () => void;
     client.unsubscribeGate = new Promise<void>((resolve) => { releaseBrokerDetach = resolve; });
     const unsub = backend.onSessionData("live", () => {}, noopErr)!;
-    await Promise.resolve();
+    await unsub.ready;
 
     unsub();
     let closed = false;
@@ -2785,7 +2824,7 @@ describe("BrokerBackend.onSessionData (refcounted broker subscribe)", () => {
     })!;
     await subscriptionB.ready;
 
-    expect(client.subscribeCallCount).toBe(2);
+    expect(client.outputPeers.size).toBe(1);
     expect(seenA).toEqual([11]);
     expect(seenB).toEqual([11]);
   });
@@ -2831,7 +2870,7 @@ describe("BrokerBackend.onSessionData (refcounted broker subscribe)", () => {
     })!;
     await Promise.all([subscriptionB.ready, subscriptionC.ready]);
 
-    expect(client.subscribeCallCount).toBe(3);
+    expect(client.outputPeers.size).toBe(2);
     expect(seenA).toEqual([9, 10, 11]);
     expect(seenB).toEqual([11]);
     expect(seenC).toEqual([9, 10, 11]);
@@ -2849,7 +2888,7 @@ describe("BrokerBackend.onSessionData (refcounted broker subscribe)", () => {
     expect(client.subscribeSeqs.get(SESSION_UUID_1)).toBeUndefined();
   });
 
-  test("failed replay while disconnected clears retained reconnect state", async () => {
+  test("failed conflict acquisition while disconnected preserves the original reconnect state", async () => {
     backend.onSessionData("live", () => {}, noopErr);
     await Promise.resolve();
     client.disconnected = true;
@@ -2861,13 +2900,13 @@ describe("BrokerBackend.onSessionData (refcounted broker subscribe)", () => {
     expect(await replay.ready).toBe(false);
     await Promise.resolve();
 
-    expect(client.cancelSubscriptionCallCount).toBe(1);
-    expect(client.activeSubscriptions.has(SESSION_UUID_1)).toBe(false);
+    expect(client.cancelSubscriptionCallCount).toBe(0);
+    expect(client.activeSubscriptions.has(SESSION_UUID_1)).toBe(true);
     await client.reconnect();
-    expect(client.subscribeCallCount).toBe(1);
+    expect(client.subscribeCallCount).toBe(2);
   });
 
-  test("failed replay force-cancels an established forwarder", async () => {
+  test("failed isolated replay leaves the original forwarder established", async () => {
     const errorsA: unknown[] = [];
     const errorsB: unknown[] = [];
     backend.onSessionData("live", () => {}, { onSubscribeError: (error) => errorsA.push(error) });
@@ -2881,10 +2920,11 @@ describe("BrokerBackend.onSessionData (refcounted broker subscribe)", () => {
     expect(await replay.ready).toBe(false);
     await Promise.resolve();
 
-    expect(client.cancelSubscriptionCallCount).toBe(1);
-    expect(client.activeSubscriptions.has(SESSION_UUID_1)).toBe(false);
-    expect(client.outputSubs.has(SESSION_UUID_1)).toBe(false);
-    expect(errorsA).toHaveLength(1);
+    expect(client.cancelSubscriptionCallCount).toBe(0);
+    expect(client.activeSubscriptions.has(SESSION_UUID_1)).toBe(true);
+    expect(client.outputSubs.has(SESSION_UUID_1)).toBe(true);
+    expect(client.outputPeers.size).toBe(0);
+    expect(errorsA).toHaveLength(0);
     expect(errorsB).toHaveLength(1);
   });
 
@@ -2898,9 +2938,9 @@ describe("BrokerBackend.onSessionData (refcounted broker subscribe)", () => {
     const oldRef = internal.subscriberRefs.get(SESSION_UUID_1);
     if (!oldRef) throw new Error("missing old subscriber ref");
 
-    internal.failOutputSubscribers(SESSION_UUID_1, "live", new Error("old replay failed"), oldRef);
+    backend.handleResubscribeError(SESSION_UUID_1, new Error("old replay failed"));
     await Promise.resolve();
-    expect(client.cancelSubscriptionCallCount).toBe(1);
+    expect(client.cancelSubscriptionCallCount).toBe(0); // notification cannot detach a newer wire owner
 
     const seen: number[] = [];
     const replacement = backend.onSessionData("live", (data) => seen.push(data[0]), noopErr)!;
@@ -2908,7 +2948,7 @@ describe("BrokerBackend.onSessionData (refcounted broker subscribe)", () => {
     internal.failOutputSubscribers(SESSION_UUID_1, "live", new Error("stale cleanup"), oldRef);
     client.emit(SESSION_UUID_1, new Uint8Array([1]), 1n);
 
-    expect(client.cancelSubscriptionCallCount).toBe(1);
+    expect(client.cancelSubscriptionCallCount).toBe(0);
     expect(seen).toEqual([1]);
   });
 
@@ -3220,6 +3260,27 @@ describe("BrokerBackend.beginSessionAttach (broker-rendered ANSI prefill)", () =
     await lease.cancel();
   });
 
+  test("binds the viewer to the cut's exact incarnation before an ANSI response can publish exit", async () => {
+    const seen: string[] = [];
+    let stop: (() => void) | undefined;
+    client.setHandler("snapshot_subscribe_ansi", () => {
+      backend.ingestEvent({ event: "session_exited", session_id: SESSION_UUID_1 });
+      return ansiResp();
+    });
+    const lease = await backend.beginSessionAttach("live", 120, { maxBytes: BUDGET }, id => {
+      expect(id).toBe(SESSION_UUID_1);
+      stop = backend.onSessionLifecycleById(id, event => seen.push(event.kind));
+    });
+    try {
+      expect(seen).toEqual(["exited"]);
+      expect(lease.kind).toBe("atomic");
+      expect(lease.prefill.data).toEqual(ANSI);
+    } finally {
+      stop?.();
+      await lease.cancel();
+    }
+  });
+
   test("activation adopts the ANSI cut's stream without another subscribe RPC", async () => {
     client.setHandler("snapshot_subscribe_ansi", () => ansiResp({ seq: 12, current_seq: 12 }));
     const lease = await backend.beginSessionAttach("live", 120, { maxBytes: BUDGET });
@@ -3451,6 +3512,7 @@ describe("BrokerBackend.getSessionPrefill (snapshot → ANSI bytes)", () => {
     client.setHandler("snapshot", () => okResp(snap));
 
     const lease = await backend.beginSessionAttach("live");
+    expect(lease.kind).toBe("legacy");
     expect(lease.prefill.seq).toBe(42n);
     expect(client.requests.map(request => request.method)).toEqual([
       "list_sessions",

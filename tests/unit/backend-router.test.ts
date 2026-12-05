@@ -33,12 +33,17 @@ function createTestRouter(opts: { brokerMock?: MockBackend; backends?: MockBacke
     now: () => now,
     sleep: async ms => { now += ms; },
     scheduleWatchdog(callback, intervalMs) { tick = callback; interval = intervalMs; return () => { stopped = true; }; },
-    createClient() {
-      const transport = { connected: true, closed: false };
+    createClient(options) {
+      const transport = { connected: false, closed: false };
+      const request = async (method: string) => { methods.push(method); return { id: 0, ...await respond(method) }; };
       transports.push(transport);
       return {
-        request: async method => { methods.push(method); return { id: 0, ...await respond(method) }; },
-        start() {},
+        request,
+        start() {
+          void options.verifyConnection!(request).then(() => {
+            if (!transport.closed) { transport.connected = true; options.onConnect?.(); }
+          }, () => { if (!transport.closed) options.onDisconnect?.(); });
+        },
         close() { transport.closed = true; transport.connected = false; },
         isConnected: () => transport.connected,
         snapshotSubscribe: async () => { throw new Error("unexpected snapshot"); },
@@ -48,6 +53,9 @@ function createTestRouter(opts: { brokerMock?: MockBackend; backends?: MockBacke
         subscribe: async () => { throw new Error("unexpected subscribe"); },
         unsubscribe: async () => {},
         cancelSubscription: async () => {},
+        liveAttempt: () => undefined,
+        isSubscribed: () => false,
+        openOutputConnection() { throw new Error("unexpected output connection"); },
         outputSequence: () => undefined,
       };
     },
@@ -176,7 +184,8 @@ describe("BrokerSupervisor", () => {
     const ctx = createServerContext({ supervisor: router });
     const retained = ctx.backend;
     const streaming = router.backend()!;
-    fixture.setRespond(async () => { throw new Error("disconnected"); });
+    expect(await router.verifyBrokerHandshake()).toBe(true);
+    fixture.transports[0].connected = false;
     expect(await router.verifyBrokerHandshake()).toBe(false);
     fixture.setRespond(async () => ({ status: "ok", payload: { kind: "hello", protocol_version: 2, broker_version: "replacement" } }));
     await fixture.tick();
@@ -266,8 +275,9 @@ describe("BrokerSupervisor", () => {
     test("uses the production 5s interval and no-ops while healthy", async () => {
       const fixture = createTestRouter();
       expect(fixture.interval).toBe(5000);
+      expect(await fixture.router.verifyBrokerHandshake()).toBe(true);
       await fixture.tick();
-      expect(fixture.methods).toEqual([]);
+      expect(fixture.methods).toEqual(["hello"]);
       expect(fixture.router.isBrokerReady()).toBe(true);
     });
 
@@ -303,8 +313,7 @@ describe("BrokerSupervisor", () => {
     });
 
     test("retains the 1500ms connect deadline and disposes its scheduler", async () => {
-      const fixture = createTestRouter();
-      fixture.transports[0].connected = false;
+      const fixture = createTestRouter({ respond: () => new Promise(() => {}) });
       expect(await fixture.router.verifyBrokerHandshake()).toBe(false);
       expect(fixture.now()).toBe(1500);
       expect(fixture.transports[0].closed).toBe(true);

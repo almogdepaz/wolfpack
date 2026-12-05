@@ -74,6 +74,7 @@ impl SessionRouter {
                 ResponsePayload::Hello {
                     protocol_version: PROTOCOL_VERSION,
                     broker_version: env!("CARGO_PKG_VERSION").to_string(),
+                    quiescent_unsubscribe: true,
                 },
             ),
             methods::LIST_SESSIONS => match req.parse_params::<ListSessionsParams>() {
@@ -434,10 +435,13 @@ mod tests {
         let (router, _reg) = router();
         let resp = router.handle(req(1, methods::HELLO, json!({})));
         assert_eq!(resp.status, Status::Ok);
+        let wire = serde_json::to_value(&resp).unwrap();
+        assert_eq!(wire["payload"]["quiescent_unsubscribe"], true);
         match resp.payload.expect("payload") {
             ResponsePayload::Hello {
                 protocol_version,
                 broker_version,
+                ..
             } => {
                 assert_eq!(protocol_version, PROTOCOL_VERSION);
                 assert_eq!(broker_version, env!("CARGO_PKG_VERSION"));

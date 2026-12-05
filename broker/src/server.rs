@@ -203,6 +203,20 @@ const CONTROL_REQUEST_QUEUE_CAPACITY: usize =
 
 struct ConnectionSubscriptions(HashMap<Uuid, JoinHandle<()>>);
 
+/// The ordered control worker owns the map; no lock or writer permit is held
+/// while joining. Abort also wakes a producer blocked on its response barrier
+/// or a full output queue. Already enqueued frames are not retracted.
+async fn retire_forwarder(subs: &mut HashMap<Uuid, JoinHandle<()>>, id: Uuid) {
+    if let Some(handle) = subs.remove(&id) {
+        handle.abort();
+        if let Err(error) = handle.await {
+            if !error.is_cancelled() {
+                warn!(%id, %error, "retired output forwarder failed");
+            }
+        }
+    }
+}
+
 impl Drop for ConnectionSubscriptions {
     fn drop(&mut self) {
         for (_, handle) in self.0.drain() {
@@ -972,9 +986,7 @@ async fn establish_attach_cut(
         Ok(result) => result,
         Err(error) => return send_response(writer_tx, ControlResponse::err(id, error)).await,
     };
-    if let Some(previous) = subs.remove(&params.session_id) {
-        previous.abort();
-    }
+    retire_forwarder(subs, params.session_id).await;
     let Some(response_written) =
         send_response_with_barrier(writer_tx, ControlResponse::ok(id, payload)).await
     else {
@@ -1054,11 +1066,7 @@ async fn handle_subscribe(
     let bus = session.output_bus();
     let sub = bus.subscribe(params.since_seq);
 
-    // Re-subscribe is idempotent: drop the old forwarder so we don't
-    // double-deliver bytes from two parallel attaches on one connection.
-    if let Some(prev) = subs.remove(&params.session_id) {
-        prev.abort();
-    }
+    retire_forwarder(subs, params.session_id).await;
 
     let Some(response_written) = send_response_with_barrier(
         writer_tx,
@@ -1111,13 +1119,9 @@ async fn handle_unsubscribe(
         }
     };
 
-    // Idempotent: dropping a non-existent subscription is `ok: true`.
-    // The protocol notes that frames already in flight may still arrive;
-    // aborting the forwarder here drops any not-yet-queued bytes from
-    // future broadcasts.
-    if let Some(prev) = subs.remove(&params.session_id) {
-        prev.abort();
-    }
+    // Idempotent, including after a replacement: prior producers were
+    // joined at displacement, so no detached handle can outlive this OK.
+    retire_forwarder(subs, params.session_id).await;
 
     send_response(
         writer_tx,
@@ -1338,6 +1342,113 @@ mod tests {
             ));
         }
         assert_eq!(current_process_umask(), TEST_BASELINE_UMASK);
+    }
+
+    #[tokio::test]
+    async fn replacements_retire_every_displaced_forwarder_without_a_socket_write() {
+        let (events, _) = broadcast::channel::<Event>(16);
+        let registry = Arc::new(Registry::new(events));
+        let session = registry
+            .create(CreateOptions {
+                name: None,
+                cwd: "/tmp".into(),
+                command: vec!["sleep".into(), "5".into()],
+                env: vec![],
+                cols: 80,
+                rows: 24,
+            })
+            .unwrap();
+        let id = session.id();
+        let mut subs = HashMap::new();
+        let (control, mut replies) = mpsc::channel(8);
+        let (output, _frames) = mpsc::channel(1);
+        let mut probes = Vec::new();
+        for (n, method) in [
+            methods::SUBSCRIBE,
+            methods::SNAPSHOT_SUBSCRIBE,
+            methods::SNAPSHOT_SUBSCRIBE_ANSI,
+            methods::SUBSCRIBE,
+            methods::UNSUBSCRIBE,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let r = ControlRequest {
+                id: n as u64,
+                method: method.into(),
+                params: if method == methods::SNAPSHOT_SUBSCRIBE_ANSI {
+                    json!({"session_id":id,"max_bytes":8192})
+                } else {
+                    json!({"session_id":id})
+                },
+            };
+            let ok = match method {
+                methods::SUBSCRIBE => {
+                    handle_subscribe(r, &registry, &control, &output, &mut subs).await
+                }
+                methods::SNAPSHOT_SUBSCRIBE => {
+                    handle_snapshot_subscribe(r, &registry, &control, &output, &mut subs).await
+                }
+                methods::SNAPSHOT_SUBSCRIBE_ANSI => {
+                    handle_snapshot_subscribe_ansi(r, &registry, &control, &output, &mut subs).await
+                }
+                _ => handle_unsubscribe(r, &control, &mut subs).await,
+            };
+            assert!(ok);
+            let reply = replies.try_recv().unwrap();
+            assert!(matches!(reply.frame, Frame::ControlResponse(r) if r.status == Status::Ok));
+            // Keep every write barrier unresolved. Retirement waits on the
+            // cancelled task, never on the writer's acknowledgment.
+            probes.push((subs.get(&id).map(|h| h.abort_handle()), reply.written));
+            assert!(
+                probes[..n]
+                    .iter()
+                    .all(|(p, _)| p.as_ref().unwrap().is_finished()),
+                "displaced producer still running after {method}"
+            );
+        }
+        session.kill(libc::SIGKILL).unwrap();
+        session.wait_for_exit(std::time::Duration::from_secs(5));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn unsubscribe_ok_waits_for_an_executing_producer_poll() {
+        use std::future::{poll_fn, Future};
+        use std::task::Poll;
+        use std::time::Duration;
+
+        // A cancellation request cannot interrupt synchronous work in a
+        // running poll. Gate that poll, not the socket writer or a timer.
+        let (started, running) = oneshot::channel();
+        let (release, gate) = std::sync::mpsc::channel();
+        let producer = tokio::spawn(async move {
+            started.send(()).unwrap();
+            gate.recv_timeout(Duration::from_secs(5))
+                .expect("release poll");
+        });
+        running.await.unwrap();
+        let id = Uuid::new_v4();
+        let probe = producer.abort_handle();
+        let mut subs = HashMap::from([(id, producer)]);
+        let (control, mut replies) = mpsc::channel(2);
+        let request = |n| ControlRequest {
+            id: n,
+            method: methods::UNSUBSCRIBE.to_owned(),
+            params: serde_json::json!({"session_id": id}),
+        };
+        let mut detach = Box::pin(handle_unsubscribe(request(1), &control, &mut subs));
+        let first = poll_fn(|cx| Poll::Ready(detach.as_mut().poll(cx))).await;
+        assert!(
+            first.is_pending(),
+            "OK became available inside a still-running producer poll"
+        );
+        assert!(replies.try_recv().is_err());
+        release.send(()).unwrap();
+        assert!(detach.await);
+        assert!(probe.is_finished());
+        assert!(replies.try_recv().is_ok());
+        assert!(handle_unsubscribe(request(2), &control, &mut subs).await);
+        assert!(replies.try_recv().is_ok());
     }
 
     #[tokio::test]

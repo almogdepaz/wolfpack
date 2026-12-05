@@ -160,9 +160,13 @@ export class MockBackend implements SessionBackend, PtyBackendMethods, SessionPr
     return out;
   }
 
-  async inspectSession(selector: string): Promise<SessionInspectionResult> {
+  async inspectSession(selector: string, options?: { exactId: true }): Promise<SessionInspectionResult> {
     const identities = await this.listIdentities();
-    const resolved = resolveSessionSelector(selector, [...this._sessions], identities);
+    const activeNames = [...this._sessions];
+    // An exact lookup only admits the named row when its ID actually matches.
+    const resolved = resolveSessionSelector(selector, options?.exactId
+      ? activeNames.filter(name => identities[name]?.wolfpackSessionId === selector)
+      : activeNames, identities);
     if (!resolved.ok) return resolved;
     return {
       ok: true,
@@ -443,10 +447,16 @@ export class MockBackend implements SessionBackend, PtyBackendMethods, SessionPr
     name: string,
     cols?: number,
     options?: SessionPrefillOptions,
+    onResolved?: (id: string) => void,
   ): Promise<SessionAttachLease> {
+    if (onResolved) {
+      const identity = (await this.listIdentities())[name];
+      if (identity) onResolved(identity.wolfpackSessionId);
+    }
     const prefill = await this.getSessionPrefill(name, cols, options);
     let pending = true;
     return {
+      kind: "legacy",
       prefill,
       activate: (cb, opts) => {
         if (!pending) return null;

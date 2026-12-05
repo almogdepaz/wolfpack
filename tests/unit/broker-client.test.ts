@@ -10,9 +10,13 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import * as net from "node:net";
 import * as fs from "node:fs";
 import { randomUUID } from "node:crypto";
+import type { WebSocket } from "ws";
+import { negotiateBrokerHandshake } from "../../src/broker/handshake";
+import { FakeWs } from "../fixtures/broker-viewer-socket";
 
 import {
   BrokerClient,
+  type BrokerClientOptions,
   BrokerNotConnectedError,
   BrokerRequestTimeoutError,
 } from "../../src/broker/client";
@@ -140,13 +144,14 @@ afterEach(async () => {
   }
 });
 
-async function bootClientToServer(opts: { onEvent?: (e: EventBody) => void } = {}): Promise<{
+async function bootClientToServer(opts: Pick<BrokerClientOptions, "verifyConnection" | "onEvent" | "onResubscribeError" | "onReplayTruncated"> = {}, setup?: (server: MockServer) => void): Promise<{
   server: MockServer;
   client: BrokerClient;
 }> {
   const socketPath = makeSocketPath();
   const server = await startMockServer(socketPath);
   activeServer = server;
+  setup?.(server);
   let connected = false;
   const client = new BrokerClient({
     socketPath,
@@ -154,7 +159,7 @@ async function bootClientToServer(opts: { onEvent?: (e: EventBody) => void } = {
     reconnectMaxDelayMs: 200,
     requestTimeoutMs: 1000,
     onConnect: () => { connected = true; },
-    onEvent: opts.onEvent,
+    ...opts,
   });
   activeClient = client;
   client.start();
@@ -207,10 +212,11 @@ describe("BrokerSupervisor: connection generation verification", () => {
       const server = await startMockServer(makeSocketPath());
       activeServer = server;
       let generation = 1;
+      const startupRequests: string[] = [];
       const replacementRequests: string[] = [];
       let releaseHello: (() => void) | undefined;
       server.onRequest = (req, sock) => {
-        if (generation > 1) replacementRequests.push(req.method);
+        (generation === 1 ? startupRequests : replacementRequests).push(req.method);
         const respond = () => server.send(sock, {
           kind: FRAME_KIND_CONTROL_RESPONSE,
           value: req.method === "hello" && generation > 1 && replacement === "pre_hello"
@@ -229,6 +235,7 @@ describe("BrokerSupervisor: connection generation verification", () => {
       activeClient = client;
       expect(await supervisor.verifyBrokerHandshake()).toBe(true);
       expect(supervisor.getBrokerVersion()?.brokerVersion).toBe("generation-1");
+      expect(startupRequests).toEqual(["hello"]);
       await client.subscribe(SAMPLE_UUID);
       generation = 2;
       server.connections[0]!.destroy();
@@ -615,7 +622,7 @@ describe("BrokerClient: subscribe/unsubscribe RPC", () => {
     expect(subscribed).toEqual([SAMPLE_UUID]);
     expect(client.isSubscribed(SAMPLE_UUID)).toBe(true);
     expect(client.activeSubscriptionCount()).toBe(1);
-    expect(client.outputSequence(SAMPLE_UUID)).toBeUndefined();
+    expect(client.outputSequence(SAMPLE_UUID)).toBe(0n);
   });
 
   test("re-attach during an in-flight subscription preserves the active broker stream", async () => {
@@ -973,28 +980,32 @@ describe("BrokerClient: subscribe/unsubscribe RPC", () => {
    * explicitly (tests answer in issue order, as a real broker does);
    * `unsubscribe` is answered ok immediately and counted.
    */
-  function manualAnswers(server: MockServer): {
-    held: Array<{ method: string; answer: (outcome: "ok" | string) => void }>;
+  function manualAnswers(server: MockServer, subscribeWatermark = 4): {
+    held: Array<{ method: string; socket: net.Socket; answer: (outcome: string, fields?: Record<string, unknown>) => void }>;
     unsubscribes: () => number;
   } {
-    const held: Array<{ method: string; answer: (outcome: "ok" | string) => void }> = [];
+    const held: Array<{ method: string; socket: net.Socket; answer: (outcome: string, fields?: Record<string, unknown>) => void }> = [];
     let unsubscribes = 0;
     server.onRequest = (req, sock) => {
+      if (req.method === "hello") {
+        server.send(sock, { kind: FRAME_KIND_CONTROL_RESPONSE, value: { id: req.id, status: "ok", payload: { kind: "hello", protocol_version: 2, broker_version: "fixture" } } });
+        return;
+      }
       if (req.method === "unsubscribe") {
         unsubscribes++;
         server.send(sock, { kind: FRAME_KIND_CONTROL_RESPONSE, value: { id: req.id, status: "ok", payload: { kind: "unsubscribe", ok: true } } });
         return;
       }
       held.push({
-        method: req.method,
-        answer: outcome => {
+        method: req.method, socket: sock,
+        answer: (outcome, fields) => {
           const payload = req.method === "subscribe"
-            ? { kind: "subscribe", ok: true, current_seq: 4, replay_truncated: false }
+            ? { kind: "subscribe", ok: true, current_seq: subscribeWatermark, replay_truncated: false }
             : { kind: req.method, snapshot: { seq: 5 }, current_seq: 5, replay_truncated: false };
           server.send(sock, {
             kind: FRAME_KIND_CONTROL_RESPONSE,
             value: outcome === "ok"
-              ? { id: req.id, status: "ok", payload }
+              ? { id: req.id, status: "ok", payload: { ...payload, ...fields } }
               : { id: req.id, status: "error", error: { code: outcome, message: "rejected" } },
           });
         },
@@ -1081,6 +1092,37 @@ describe("BrokerClient: subscribe/unsubscribe RPC", () => {
     expect(client.isSubscribed(SAMPLE_UUID)).toBe(false);
   });
 
+  test("subscription_dropped in the subscribe response read replays from the accepted cut before exit", async () => {
+    const observed: string[] = [];
+    const { server, client } = await bootClientToServer({ onEvent: event => observed.push(event.event) });
+    client.subscribeOutput(SAMPLE_UUID, frame => observed.push(`output:${frame.seq}`));
+    const floors: Array<number | undefined> = [];
+    server.onRequest = (req, sock) => {
+      const floor = (req.params as { since_seq?: number }).since_seq;
+      floors.push(floor);
+      const frames: Frame[] = [{ kind: FRAME_KIND_CONTROL_RESPONSE, value: { id: req.id, status: "ok",
+        payload: { kind: "subscribe", ok: true, current_seq: floors.length === 1 ? 4 : 7 } } }];
+      if (floors.length === 1) {
+        frames.push({ kind: FRAME_KIND_EVENT, value: { event: "subscription_dropped", session_id: SAMPLE_UUID, lagged: 3 } });
+      } else {
+        frames.push({ kind: FRAME_KIND_EVENT, value: { event: "session_exited", session_id: SAMPLE_UUID, final_seq: "7" } });
+      }
+      server.sendRaw(sock, Buffer.concat(frames.map(frame => encodeFrame(frame))));
+    };
+    await client.subscribe(SAMPLE_UUID);
+    await waitFor(() => floors.length === 2);
+    expect(floors).toEqual([undefined, 4]);
+    // Fence the recovery response and exit before sending the promised replay.
+    server.broadcast({ kind: FRAME_KIND_EVENT, value: { event: "snapshot_invalidated", session_id: SAMPLE_UUID } });
+    await waitFor(() => observed.includes("snapshot_invalidated"));
+    expect(observed).toEqual(["snapshot_invalidated"]);
+    for (const seq of [5n, 6n, 7n]) {
+      server.broadcast({ kind: FRAME_KIND_OUTPUT_BINARY, value: { sessionId: SAMPLE_UUID, seq, data: new Uint8Array([1]) } });
+    }
+    await waitFor(() => observed.includes("session_exited"));
+    expect(observed).toEqual(["snapshot_invalidated", "output:5", "output:6", "output:7", "session_exited"]);
+  });
+
   test("subscription_dropped resumes after the last output delivered before the barrier", async () => {
     const { server, client } = await bootClientToServer();
     const sinceSeqs: Array<number | undefined> = [];
@@ -1107,6 +1149,1309 @@ describe("BrokerClient: subscribe/unsubscribe RPC", () => {
     await waitFor(() => sinceSeqs.length === 2);
     expect(sinceSeqs).toEqual([undefined, 42]);
   });
+
+  for (const operation of ["live", "snapshot", "rollback"] as const) {
+    test(`parked exit settles at the ${operation} subscription boundary`, async () => {
+      const events: string[] = [];
+      const { client, server } = await bootClientToServer({ onEvent: event => events.push(event.event) });
+      const { held } = manualAnswers(server);
+      const pending = operation === "live" ? client.subscribe(SAMPLE_UUID) : client.snapshotSubscribe(SAMPLE_UUID);
+      await waitFor(() => held.length === 1);
+      server.broadcast({ kind: FRAME_KIND_EVENT, value: { event: "session_exited", session_id: SAMPLE_UUID,
+        final_seq: operation === "live" ? "4" : "5", exit_code: 0 } });
+      held[0]!.answer(operation === "rollback" ? "internal_error" : "ok");
+      if (operation === "rollback") await expect(pending).rejects.toThrow("internal_error");
+      else await pending;
+      expect(events).toEqual(["session_exited"]);
+    });
+  }
+
+  for (const sinceSeq of [4n, 5n]) {
+    test(`successful replacement replay since ${sinceSeq} settles only the exit it covers`, async () => {
+      const seen: string[] = [];
+      const { server, client } = await bootClientToServer({ onEvent: event => seen.push(event.event) });
+      const { held } = manualAnswers(server, 5);
+      const initial = client.subscribe(SAMPLE_UUID, { sinceSeq: 2n });
+      await waitFor(() => held.length === 1);
+      held[0]!.answer("ok");
+      await initial;
+      client.subscribeOutput(SAMPLE_UUID, frame => seen.push(String(frame.seq)));
+      server.broadcast({ kind: FRAME_KIND_EVENT, value: { event: "session_exited", session_id: SAMPLE_UUID, final_seq: "5" } });
+      // This next event fences dispatch of the preceding exit on the same socket.
+      server.broadcast({ kind: FRAME_KIND_EVENT, value: { event: "snapshot_invalidated", session_id: SAMPLE_UUID } });
+      await waitFor(() => seen.includes("snapshot_invalidated"));
+      expect(seen).toEqual(["snapshot_invalidated"]);
+      const replacement = client.subscribe(SAMPLE_UUID, { sinceSeq });
+      await waitFor(() => held.length === 2);
+      // A coalesced request does not establish a second replay cut.
+      const joined = sinceSeq === 4n ? client.subscribe(SAMPLE_UUID, { sinceSeq: 10n }) : undefined;
+      const beforeSuccess = client.outputSequence(SAMPLE_UUID);
+      held[1]!.answer("ok");
+      await Promise.all([replacement, joined]);
+      expect(beforeSuccess).toBe(2n);
+      expect(client.outputSequence(SAMPLE_UUID)).toBe(sinceSeq);
+      if (sinceSeq === 4n) {
+        expect(seen).toEqual(["snapshot_invalidated"]);
+        server.broadcast({ kind: FRAME_KIND_OUTPUT_BINARY, value: { sessionId: SAMPLE_UUID, seq: 5n, data: new Uint8Array([5]) } });
+        await waitFor(() => seen.includes("5"));
+        expect(seen).toEqual(["snapshot_invalidated", "5", "session_exited"]);
+      } else {
+        expect(seen).toEqual(["snapshot_invalidated", "session_exited"]);
+      }
+    });
+  }
+
+  async function backendStreamFixture(hello: Record<string, unknown> | null = { quiescent_unsubscribe: true }, env: string[][] = []) {
+    const negotiate = (server: MockServer, req: ControlRequest, sock: net.Socket) => {
+      if (req.method !== "hello" && !(req.method === "list_sessions" && hello === null)) return false;
+      const payload = req.method === "hello"
+        ? { kind: "hello", protocol_version: 2, broker_version: "same-release", ...hello }
+        : { kind: "list_sessions", sessions: [] };
+      server.send(sock, { kind: FRAME_KIND_CONTROL_RESPONSE, value: req.method === "hello" && hello === null
+        ? { id: req.id, status: "error", error: { code: "unknown_method", message: "old peer" } }
+        : { id: req.id, status: "ok", payload } });
+      return true;
+    };
+    const { BrokerBackend } = await import("../../src/server/broker-backend");
+    let backend: InstanceType<typeof BrokerBackend>;
+    const trace: string[] = [];
+    const { client, server } = await bootClientToServer({
+      onEvent: e => { trace.push(e.event); backend.ingestEvent(e); },
+      onResubscribeError: (id, error) => backend.handleResubscribeError(id, error),
+      onReplayTruncated: (...args) => backend.handleReplayTruncated(...args),
+      verifyConnection: request => negotiateBrokerHandshake(request, "fixture"),
+    }, server => { server.onRequest = (r, s) => { negotiate(server, r, s); }; });
+    backend = new BrokerBackend(client, () => {});
+    server.onRequest = (req, sock) => server.send(sock, { kind: FRAME_KIND_CONTROL_RESPONSE, value: {
+      id: req.id, status: "ok", payload: { kind: "list_sessions", sessions: [{ id: SAMPLE_UUID, name: "live", alive: true,
+        cwd: "/tmp", command: ["sh"], env }] },
+    } });
+    await backend.list();
+    const answers = manualAnswers(server);
+    const manual = server.onRequest!;
+    server.onRequest = (r, s) => { if (!negotiate(server, r, s)) manual(r, s); };
+    const event = (name: string, fields = {}) => server.broadcast({ kind: FRAME_KIND_EVENT,
+      value: { event: name, session_id: SAMPLE_UUID, ...fields } });
+    const output = (seq: number) => server.broadcast({ kind: FRAME_KIND_OUTPUT_BINARY,
+      value: { sessionId: SAMPLE_UUID, seq: BigInt(seq), data: Buffer.from(String(seq)) } });
+    return { backend, client, server, trace, event, output, ...answers };
+  }
+
+  test.each([
+    ["pre-hello", null, false], ["missing", {}, false],
+    ["unknown", { quiescent_unsubscribe: "yes" }, false],
+    ["positive", { quiescent_unsubscribe: true }, true],
+  ] as const)("acknowledged reuse requires a positive per-peer capability (%s)", async (_, hello, reusable) => {
+    const { backend, held, server } = await backendStreamFixture(hello);
+    const opts = { onSubscribeError: () => {} };
+    const first = backend.onSessionData("live", () => {}, opts)!;
+    await waitFor(() => held.length === 1); held[0]!.answer("ok", { current_seq: 0 }); await first.ready;
+    first(); await first.closed;
+    const bytes: string[] = [];
+    const next = backend.onSessionData("live", d => bytes.push(Buffer.from(d).toString()), opts)!;
+    await waitFor(() => held.length === 2); held[1]!.answer("ok", { current_seq: 1 }); await next.ready;
+    const primary = held[0]!.socket, source = held[1]!.socket;
+    const send = (socket: net.Socket, seq: bigint, data: string) => server.send(socket, { kind: FRAME_KIND_OUTPUT_BINARY,
+      value: { sessionId: SAMPLE_UUID, seq, data: Buffer.from(data) } });
+    if (reusable) send(primary, 1n, "x"); // legitimate queued old frame
+    else send(primary, 2n, "xy"); // old producer can coalesce across the acknowledged cut
+    send(source, 2n, "y");
+    await waitFor(() => bytes.length > 0);
+    expect(bytes).toEqual(["y"]);
+    expect(source === primary).toBe(reusable);
+    next(); await next.closed;
+  });
+
+  test.each([true, false])("reconnect renegotiates the producer boundary (initial: %s)", async initial => {
+    const hello = { quiescent_unsubscribe: initial };
+    const { backend, client, server, held } = await backendStreamFixture(hello);
+    const opts = { onSubscribeError: () => {} };
+    const first = backend.onSessionData("live", () => {}, opts)!;
+    await waitFor(() => held.length === 1); held[0]!.answer("ok", { current_seq: 0 }); await first.ready;
+    hello.quiescent_unsubscribe = !initial;
+    held[0]!.socket.destroy();
+    await waitFor(() => held.length === 2);
+    const primary = held[1]!.socket;
+    expect(primary).not.toBe(held[0]!.socket); expect(client.isConnected()).toBe(true);
+    held[1]!.answer("ok", { current_seq: 1 });
+    server.send(primary, { kind: FRAME_KIND_OUTPUT_BINARY, value: { sessionId: SAMPLE_UUID, seq: 1n, data: Buffer.from("x") } });
+    await waitFor(() => client.outputSequence(SAMPLE_UUID) === 1n);
+    first(); await first.closed;
+    const next = backend.onSessionData("live", () => {}, opts)!;
+    await waitFor(() => held.length === 3); held[2]!.answer("ok", { current_seq: 1 }); await next.ready;
+    expect(held[2]!.socket === primary).toBe(!initial); next(); await next.closed;
+  });
+
+  test("legacy reuse cannot bypass capacity even for a new live cut", async () => {
+    const { backend, held, server } = await backendStreamFixture({});
+    const opts = { onSubscribeError: () => {} };
+    const all = [];
+    for (let i = 0; i < 5; ++i) {
+      const sub = backend.onSessionData("live", () => {}, { ...opts, sinceSeq: BigInt(i) })!;
+      await waitFor(() => held.length === i + 1);
+      held[i]!.answer("ok", { current_seq: 8 }); expect(await sub.ready).toBe(true); all.push(sub);
+    }
+    const primary = all.shift()!;
+    primary(); await primary.closed;
+    const errors: string[] = [];
+    const live = backend.onSessionData("live", () => {}, { onSubscribeError: e => errors.push(String(e)) })!;
+    expect(await live.ready).toBe(false);
+    expect(errors).toHaveLength(1); expect(errors[0]).toContain("capacity");
+    expect(held).toHaveLength(5); expect(server.connections).toHaveLength(5);
+    for (const s of all) { s(); await s.closed; }
+  });
+
+  test("canonical exit waits for every continuing recipient of the final independent frame", async () => {
+    const { backend, server, held, event, trace } = await backendStreamFixture();
+    const live = backend.onSessionData("live", () => {}, { onSubscribeError: () => {} })!;
+    await waitFor(() => held.length === 1);
+    held[0]!.answer("ok", { current_seq: 7 }); await live.ready;
+    const seen: string[] = [];
+    const opts = { sinceSeq: 5n, onSubscribeError: () => seen.push("loss") };
+    const first = backend.onSessionData("live", d => {
+      seen.push("B" + Buffer.from(d).toString()); live();
+    }, opts)!;
+    await waitFor(() => held.length === 2);
+    held[1]!.answer("ok", { current_seq: 7 }); await first.ready;
+    const last = backend.onSessionData("live", d => seen.push("C" + Buffer.from(d).toString()), opts)!;
+    await last.ready;
+    expect(held).toHaveLength(2);
+    expect(held[0]!.socket).not.toBe(held[1]!.socket);
+    backend.onSessionLifecycleById(SAMPLE_UUID, e => {
+      if (e.kind === "exited") { seen.push("exit"); last(); }
+    });
+    event("session_exited", { final_seq: "7" }); event("snapshot_invalidated");
+    await waitFor(() => trace.includes("snapshot_invalidated"));
+    server.send(held[1]!.socket, { kind: FRAME_KIND_OUTPUT_BINARY, value: { sessionId: SAMPLE_UUID, seq: 7n, data: Buffer.from("67") } });
+    await waitFor(() => seen.includes("exit"));
+    expect(seen).toEqual(["B67", "C67", "exit"]);
+    expect(trace.filter(x => x === "session_exited")).toHaveLength(1);
+    first(); await first.closed;
+  });
+
+  test("a reentrant live join starts after the frame currently being offered", async () => {
+    const { backend, held, output, event, trace } = await backendStreamFixture();
+    const seen: string[] = [];
+    const opts = { onSubscribeError: () => seen.push("loss") };
+    let joined: ReturnType<typeof backend.onSessionData>;
+    const first = backend.onSessionData("live", () => {
+      joined ??= backend.onSessionData("live", d => seen.push(Buffer.from(d).toString()), opts);
+    }, opts)!;
+    await waitFor(() => held.length === 1);
+    held[0]!.answer("ok", { current_seq: 5 }); await first.ready;
+    output(6); output(7); event("snapshot_invalidated");
+    await waitFor(() => trace.includes("snapshot_invalidated"));
+    expect(seen).toEqual(["7"]);
+    first(); joined!();
+  });
+
+  test.each(["primary", "isolated"])("a %s prompt cannot write across a same-read acceptance and recovery", async mode => {
+    const { backend, client, held, server } = await backendStreamFixture();
+    const opts = { onSubscribeError: () => {} };
+    let older: ReturnType<typeof backend.onSessionData> = null;
+    if (mode === "isolated") {
+      older = backend.onSessionData("live", () => {}, { ...opts, sinceSeq: 1n });
+      await waitFor(() => held.length === 1); held[0]!.answer("ok", { current_seq: 5 }); await older!.ready;
+    }
+    const baseline = held.length;
+    const requests: ControlRequest[] = [];
+    const manual = server.onRequest!;
+    server.onRequest = (r, s) => {
+      requests.push(r);
+      if (r.method === "list_sessions") server.send(s, { kind: FRAME_KIND_CONTROL_RESPONSE, value: { id: r.id, status: "ok", payload: {kind:"list_sessions", sessions:[]} } });
+      else manual(r,s);
+    };
+    const inputs: string[] = [];
+    server.onInput = f => inputs.push(Buffer.from(f.data).toString());
+    const prompt = backend.promptAndWaitForOutput(SAMPLE_UUID, { prompt: "run", noEnter: true, timeoutMs: 1000, outputContains: "OLD" });
+    await waitFor(() => held.length === baseline + 1);
+    const source = held[baseline]!.socket;
+    expect(source === server.connections[0]).toBe(mode === "primary");
+    const bytes: string[] = [];
+    const keep = backend.onSessionData("live", d => bytes.push(Buffer.from(d).toString()), opts)!;
+    const frames: Frame[] = [
+      { kind: FRAME_KIND_CONTROL_RESPONSE, value: { id: requests.at(-1)!.id, status: "ok", payload: { kind: "subscribe", current_seq: 5 } } },
+      { kind: FRAME_KIND_EVENT, value: { event: "subscription_dropped", session_id: SAMPLE_UUID, lagged: 1 } },
+    ];
+    server.sendRaw(source, Buffer.concat(frames.map(encodeFrame)));
+    await waitFor(() => held.length === baseline + 2);
+    expect(held[baseline+1]!.socket).toBe(source);
+    expect((requests.at(-1)!.params as {since_seq:number}).since_seq).toBe(5);
+    held[baseline+1]!.answer("ok", { current_seq: 262 });
+    const old = "x".repeat(254) + "OLD";
+    server.send(source, { kind: FRAME_KIND_OUTPUT_BINARY, value: { sessionId: SAMPLE_UUID, seq: 262n, data: Buffer.from(old) } });
+    const result = await prompt;
+    await client.request("list_sessions"); // fence all writes already queued on the primary
+    expect(inputs).toEqual([]);
+    expect(result.outcome).toBe("replay_gap");
+    await waitFor(() => bytes.length > 0); expect(bytes).toEqual([old]);
+    expect(await keep.ready).toBe(true); keep(); older?.();
+  });
+
+  test("a queued prompt cannot borrow an already caught-up successor attempt", async () => {
+    const { backend, client, held, server } = await backendStreamFixture(undefined, [["WOLFPACK_AGENT_KIND", "claude"]]);
+    const opts = { onSubscribeError: () => {} };
+    const primary = backend.onSessionData("live", () => {}, { ...opts, sinceSeq: 1n })!;
+    await waitFor(() => held.length === 1); held[0]!.answer("ok", { current_seq: 5 }); await primary.ready;
+    const bytes: string[] = [], inputs: string[] = [];
+    server.onInput = f => inputs.push(Buffer.from(f.data).toString());
+    const keep = backend.onSessionData("live", d => bytes.push(Buffer.from(d).toString()), opts)!;
+    await waitFor(() => held.length === 2); held[1]!.answer("ok", { current_seq: 5 }); await keep.ready;
+    const source = held[1]!.socket;
+    expect(source).not.toBe(held[0]!.socket);
+    const info = { session: { id: SAMPLE_UUID, name: "live", alive: true, program_status: { id: "", state: "idle", updated_at_ms: 1 } } };
+    const guarded = backend.sendAndObserveSubmission(SAMPLE_UUID, {
+      text: "first", noEnter: true, observeMs: 1000, ensureSubmitted: false, writeGuard: () => true,
+    });
+    await waitFor(() => held.length === 3); held[2]!.answer("ok", info);
+    await waitFor(() => held.length === 4);
+    expect(held[3]!.method).toBe("session_info"); // holds the first serialized write on primary
+    const prompt = backend.promptAndWaitForOutput(SAMPLE_UUID, { prompt: "run", noEnter: true, timeoutMs: 1000, outputContains: "OLD" });
+    server.send(source, { kind: FRAME_KIND_EVENT, value: { event: "subscription_dropped", session_id: SAMPLE_UUID, lagged: 1 } });
+    await waitFor(() => held.length === 5); expect(held[4]!.socket).toBe(source);
+    held[4]!.answer("ok", { current_seq: 262 });
+    const old = "x".repeat(254) + "OLD";
+    server.send(source, { kind: FRAME_KIND_OUTPUT_BINARY, value: { sessionId: SAMPLE_UUID, seq: 262n, data: Buffer.from(old) } });
+    await waitFor(() => bytes.includes(old));
+    held[3]!.answer("ok", info); // successor is now live, but not either caller's attempt
+    expect((await guarded).reason).toBe("replay_gap");
+    expect((await prompt).outcome).toBe("replay_gap");
+    const fence = client.request("list_sessions");
+    await waitFor(() => held.length === 6); held[5]!.answer("ok"); await fence;
+    expect(inputs).toEqual([]); expect(bytes).toEqual([old]);
+    keep(); primary();
+  });
+
+  test.each(["drop", "reconnect", "isolated"] as const)("a prompt cannot confirm against pre-input replay during %s", async mode => {
+    const { backend, held, server } = await backendStreamFixture();
+    const opts = { onSubscribeError: () => {} };
+    const history: string[] = [];
+    const primary = backend.onSessionData("live", d => history.push(Buffer.from(d).toString()), opts)!;
+    await waitFor(() => held.length === 1);
+    held[0]!.answer("ok", { current_seq: 5 }); await primary.ready;
+    let source = held[0]!.socket;
+    let isolated: ReturnType<typeof backend.onSessionData> = null;
+    const send = (socket: net.Socket, seq: bigint, data: string) => server.send(socket, {
+      kind: FRAME_KIND_OUTPUT_BINARY, value: { sessionId: SAMPLE_UUID, seq, data: Buffer.from(data) },
+    });
+    if (mode === "isolated") {
+      isolated = backend.onSessionData("live", d => history.push(Buffer.from(d).toString()), { ...opts, sinceSeq: 2n });
+      await waitFor(() => held.length === 2);
+      held[1]!.answer("ok", { current_seq: 5 }); await isolated!.ready;
+      source = held[1]!.socket;
+      send(source, 5n, "345"); await waitFor(() => history.length === 1);
+      primary(); await primary.closed;
+    }
+    const count = held.length;
+    if (mode === "reconnect") source.destroy();
+    else server.send(source, { kind: FRAME_KIND_EVENT, value: { event: "subscription_dropped", session_id: SAMPLE_UUID, lagged: 2 } });
+    await waitFor(() => held.length === count + 1);
+    const recovery = held[count]!;
+    expect(recovery.socket === source).toBe(mode !== "reconnect");
+    recovery.answer("ok", { current_seq: 7 });
+    send(recovery.socket, 6n, "6");
+    await waitFor(() => history.includes("6")); // proves recovery accepted, not caught up
+    const inputSockets: net.Socket[] = [];
+    server.onInput = (_, s) => inputSockets.push(s);
+    const prompt = backend.promptAndWaitForOutput(SAMPLE_UUID, { prompt: "go", noEnter: true, timeoutMs: 250, outputContains: "old" });
+    await waitFor(() => held.length === count + 2 || inputSockets.length > 0);
+    const acquired = held[count + 1];
+    if (acquired) acquired.answer("ok", { current_seq: 7 });
+    await waitFor(() => inputSockets.length > 0);
+    send(recovery.socket, 7n, "old");
+    expect(await prompt).toEqual({ outcome: "timed_out", outputBoundarySeq: "7" });
+    expect(acquired!.socket).not.toBe(recovery.socket);
+    expect(inputSockets[0]).toBe(server.connections[0]);
+    expect(history.at(-1)).toBe("old");
+    const joined = backend.onSessionData("live", () => {}, opts)!;
+    expect(await joined.ready).toBe(true); // now caught up to this recovery's 7
+    expect(held.length).toBe(count + 2);
+    joined(); isolated?.(); primary();
+  });
+
+  test.each(["live", "snapshot"] as const)("a %s acquisition cannot replace a possibly installed primary producer", async kind => {
+    const { backend, client, held, server } = await backendStreamFixture();
+    // A raw capture may time out even after the daemon installed it. No
+    // unsubscribe preceded the next request. Its old output can exceed the
+    // next cut because Rust captures the cut before aborting the old task.
+    const uncertain = client.snapshotSubscribe(SAMPLE_UUID, { timeoutMs: 50 });
+    await waitFor(() => held.length === 1);
+    await expect(uncertain).rejects.toThrow("timed out");
+    const primary = held[0]!.socket;
+    expect(client.isSubscribed(SAMPLE_UUID)).toBe(false);
+    const seen: string[] = [];
+    const opts = { onSubscribeError: () => seen.push("loss") };
+    const bytes = (d: Uint8Array) => seen.push(Buffer.from(d).toString());
+    const capture = kind === "snapshot" ? backend.beginSessionAttach("live", 80, { maxBytes: 8192 }) : undefined;
+    const live = !capture ? backend.onSessionData("live", bytes, opts) : undefined;
+    await waitFor(() => held.length === 2);
+    const current = held[1]!.socket;
+    held[1]!.answer("ok", { seq: 8, current_seq: 8, ansi_base64: "WA==" });
+    const reader = capture ? (await capture).activate(bytes, opts) : live;
+    expect(await reader!.ready).toBe(true);
+    const send = (s: net.Socket, data: string) => server.send(s, { kind: FRAME_KIND_OUTPUT_BINARY,
+      value: { sessionId: SAMPLE_UUID, seq: 9n, data: Buffer.from(data) } });
+    send(primary, "89"); send(current, "9");
+    await waitFor(() => seen.length > 0);
+    expect(seen).toEqual(["9"]);
+    expect(current).not.toBe(primary);
+    reader!(); await reader!.closed;
+  });
+
+  test.each(["retired", "current"] as const)("an ambiguous post-accept %s lag notice loses only the reused source", async producer => {
+    const { backend, held, server, trace, event, unsubscribes } = await backendStreamFixture();
+    const old = backend.onSessionData("live", () => {}, { onSubscribeError: () => {} })!;
+    await waitFor(() => held.length === 1); held[0]!.answer("ok", { current_seq: 5 }); await old.ready;
+    old(); await old.closed;
+    const seen: string[] = [];
+    const join = (label: string) => backend.onSessionData("live", () => seen.push(label + ":bytes"), {
+      onSubscribeError: e => seen.push(label + ":" + (e as Error).message),
+    })!;
+    const a = join("A");
+    await waitFor(() => held.length === 2); held[1]!.answer("ok", { current_seq: 300 }); await a.ready;
+    const b = join("B"); await b.ready;
+    const bytes: string[] = [];
+    const peer = backend.onSessionData("live", d => bytes.push(Buffer.from(d).toString()), { sinceSeq: 299n, onSubscribeError: () => seen.push("peer-loss") })!;
+    await waitFor(() => held.length === 3); held[2]!.answer("ok", { current_seq: 300 }); await peer.ready;
+    const primary = held[0]!.socket, isolated = held[2]!.socket;
+    expect(held[1]!.socket).toBe(primary);
+    expect(isolated).not.toBe(primary);
+    const send = (s: net.Socket, seq: bigint, data: string) => server.send(s, { kind: FRAME_KIND_OUTPUT_BINARY,
+      value: { sessionId: SAMPLE_UUID, seq, data: Buffer.from(data) } });
+    backend.onSessionLifecycleById(SAMPLE_UUID, e => { if (e.kind === "exited") seen.push("exit"); });
+    event("session_exited", { final_seq: "558" }); event("snapshot_invalidated");
+    await waitFor(() => trace.includes("snapshot_invalidated"));
+    // Both histories expose precisely the same primary prefix. The notice can
+    // be from before detach or the current producer after 257 one-byte chunks.
+    server.send(primary, { kind: FRAME_KIND_EVENT, value: { event: "subscription_dropped", session_id: SAMPLE_UUID, lagged: 1 } });
+    const prefix = "x".repeat(257);
+    if (producer === "retired") send(primary, 557n, prefix); // valid current frame queued behind old notice
+    await waitFor(() => seen.length > 0 || held.length > 3);
+    expect(seen).toEqual(["A:broker subscribe failed [replay_truncated]: output drop generation unavailable",
+      "B:broker subscribe failed [replay_truncated]: output drop generation unavailable"]);
+    expect(held).toHaveLength(3); // no same-socket replacement
+    await waitFor(() => unsubscribes() === 2); // old release, then affected primary only
+    const tail = producer === "retired" ? "yz" : prefix + "yz";
+    send(isolated, 558n, "0" + prefix + tail);
+    await waitFor(() => seen.includes("exit"));
+    expect(bytes).toEqual(["0" + prefix + tail]);
+    expect(seen).toHaveLength(3);
+    expect(trace.filter(e => e === "session_exited")).toHaveLength(1);
+    a(); b(); peer(); await peer.closed;
+  });
+
+  test.each(["fresh", "old notice", "new binary"] as const)("attributable lag in the acceptance read resumes the exact cut (%s)", async proof => {
+    const { backend, server, held } = await backendStreamFixture();
+    const primary = server.connections[0]!;
+    const requests: ControlRequest[] = [];
+    const manual = server.onRequest!;
+    server.onRequest = (r, s) => { requests.push(r); manual(r, s); };
+    const opts = { onSubscribeError: () => {} };
+    if (proof !== "fresh") {
+      const old = backend.onSessionData("live", () => {}, opts)!;
+      await waitFor(() => held.length === 1);
+      held[0]!.answer("ok", { current_seq: 5 }); await old.ready; old(); await old.closed;
+    }
+    const count = held.length;
+    const seen: string[] = [];
+    const sub = backend.onSessionData("live", d => seen.push(Buffer.from(d).toString()), { onSubscribeError: () => seen.push("loss") })!;
+    await waitFor(() => held.length === count + 1);
+    expect(held[count]!.socket).toBe(primary);
+    const drop: Frame = { kind: FRAME_KIND_EVENT, value: { event: "subscription_dropped", session_id: SAMPLE_UUID, lagged: 1 } };
+    const binary = (seq: bigint, data: string): Frame => ({ kind: FRAME_KIND_OUTPUT_BINARY, value: { sessionId: SAMPLE_UUID, seq, data: Buffer.from(data) } });
+    const response: Frame = { kind: FRAME_KIND_CONTROL_RESPONSE, value: { id: requests.at(-1)!.id, status: "ok", payload: { kind: "subscribe", current_seq: 300 } } };
+    const frames = proof === "old notice" ? [drop, response, drop] :
+      proof === "new binary" ? [response, binary(299n, "stale"), binary(301n, "a"), drop] : [response, drop];
+    server.sendRaw(primary, Buffer.concat(frames.map(encodeFrame)));
+    await waitFor(() => held.length === count + 2 || seen.includes("loss"));
+    expect(held).toHaveLength(count + 2);
+    expect((requests.at(-1)!.params as {since_seq?: number}).since_seq).toBe(proof === "new binary" ? 301 : 300);
+    held[count + 1]!.answer("ok", { current_seq: 558 });
+    server.send(primary, binary(558n, "replay")); await waitFor(() => seen.includes("replay"));
+    expect(seen).toEqual(proof === "new binary" ? ["a", "replay"] : ["replay"]);
+    sub(); await sub.closed;
+  });
+
+  test("a retired drop before live acceptance cannot install a floorless recovery", async () => {
+    const { backend, held, server, trace, event } = await backendStreamFixture();
+    const old = backend.onSessionData("live", () => {}, { onSubscribeError: () => {} })!;
+    await waitFor(() => held.length === 1);
+    held[0]!.answer("ok", { current_seq: 5 }); await old.ready; old(); await old.closed;
+    const seen: string[] = [];
+    const next = backend.onSessionData("live", d => seen.push(Buffer.from(d).toString()), { onSubscribeError: () => seen.push("loss") })!;
+    await waitFor(() => held.length === 2);
+    const s = held[1]!.socket;
+    expect(s).toBe(held[0]!.socket);
+    const send = (seq: bigint, data: string) => server.send(s, { kind: FRAME_KIND_OUTPUT_BINARY, value: { sessionId: SAMPLE_UUID, seq, data: Buffer.from(data) } });
+    send(7n, "stale"); event("subscription_dropped", { lagged: 1 }); held[1]!.answer("ok", { current_seq: 8 });
+    send(8n, "stale"); send(9n, "9"); event("snapshot_invalidated");
+    await next.ready; await waitFor(() => trace.includes("snapshot_invalidated"));
+    expect(held).toHaveLength(2);
+    expect(seen).toEqual(["9"]);
+    let wire = "";
+    s.on("data", chunk => { wire += chunk.toString(); });
+    event("subscription_dropped", { lagged: 1 }); await waitFor(() => held.length === 3);
+    expect(wire).toContain('"since_seq":9');
+    held[2]!.answer("ok", { current_seq: 11 });
+    send(11n, "ab"); await waitFor(() => seen.includes("ab"));
+    expect(seen).toEqual(["9", "ab"]);
+    next();
+  });
+
+  test.each([undefined, 2 ** 53])("an unknown managed live watermark cannot authorize a floorless resume (%s)", async current_seq => {
+    const { backend, held, event, trace, unsubscribes } = await backendStreamFixture();
+    const seen: string[] = [];
+    const sub = backend.onSessionData("live", d => seen.push(Buffer.from(d).toString()), { onSubscribeError: () => seen.push("loss") })!;
+    await waitFor(() => held.length === 1);
+    held[0]!.answer("ok", { current_seq }); expect(await sub.ready).toBe(true);
+    event("subscription_dropped", { lagged: 1 }); event("snapshot_invalidated");
+    await waitFor(() => trace.includes("snapshot_invalidated"));
+    expect(seen).toEqual(["loss"]);
+    expect(held).toHaveLength(1); await waitFor(() => unsubscribes() === 1);
+    sub();
+  });
+
+  test.each([false, true])("a pending viewer receives the complete suffix across a live join and a coalesced terminal frame (stale drop: %s)", async staleDrop => {
+    const { backend, server, held, event, trace } = await backendStreamFixture();
+    const manual = server.onRequest!;
+    server.onRequest = (r, s) => {
+      if (["subscribe", "snapshot_subscribe_ansi", "hello", "unsubscribe"].includes(r.method)) return manual(r, s);
+      server.send(s, { kind: FRAME_KIND_CONTROL_RESPONSE, value: { id: r.id, status: "ok", payload: { kind: r.method, ok: true,
+        sessions: [{ id: SAMPLE_UUID, name: "live", cwd: "/tmp", alive: true, cols: 80, rows: 24, command: ["sh"], env: [] }] } } });
+    };
+    const { createServerContext } = await import("../../src/server/context");
+    const ctx = createServerContext({ backend, terminalPrefillDelayMs: 200 });
+    try {
+      const ws = new FakeWs();
+      ctx.terminals.handlePtyWs(ws as unknown as WebSocket, "live");
+      ws.pushJson({ type: "attach", cols: 80, rows: 24, prefillMode: "full" });
+      await waitFor(() => held.length === 1);
+      held[0]!.answer("ok", { current_seq: 4 });
+      await waitFor(() => held.length === 2);
+      if (staleDrop) {
+        expect(held[0]!.socket).toBe(held[1]!.socket);
+        server.send(held[0]!.socket, { kind: FRAME_KIND_EVENT, value: { event: "subscription_dropped", session_id: SAMPLE_UUID, lagged: 1 } });
+      }
+      held[1]!.answer("ok", { seq: 5, current_seq: 5, ansi_base64: "WA==" });
+      event("snapshot_invalidated");
+      await waitFor(() => trace.includes("snapshot_invalidated"));
+      const seen: string[] = [];
+      const join = backend.onSessionData("live", d => seen.push(Buffer.from(d).toString()), { onSubscribeError: () => seen.push("loss") })!;
+      expect(await join.ready).toBe(true);
+      expect(held).toHaveLength(2);
+      server.send(held[1]!.socket, { kind: FRAME_KIND_OUTPUT_BINARY, value: { sessionId: SAMPLE_UUID, seq: 8n, data: Buffer.from("678") } });
+      event("session_exited", { final_seq: "8" });
+      await waitFor(() => ws.closeCode !== null);
+      expect(ws.closeCode).toBe(4001);
+      expect(seen).toEqual(["678"]);
+      expect(Buffer.concat(ws.binaryFrames()).toString()).toBe("X678");
+      expect(ws.hasJsonType("pty_ready")).toBe(false);
+      join();
+    } finally { await ctx.close(); }
+  });
+
+  test("a live caller can reclaim the pending primary while an isolated terminal snapshot is captured", async () => {
+    const { backend, server, held, event, trace, unsubscribes } = await backendStreamFixture();
+    const old = backend.onSessionData("live", () => {}, { onSubscribeError: () => {} })!;
+    await waitFor(() => held.length === 1);
+    old(); // release this consumer, not its as-yet-unanswered RPC
+    const lease = backend.beginSessionAttach("live", 80, { maxBytes: 8192 });
+    await waitFor(() => held.length === 2);
+    const joined = backend.onSessionData("live", data => trace.push(Buffer.from(data).toString()), { onSubscribeError: () => trace.push("join-loss") })!;
+    held[0]!.answer("ok", { current_seq: 4 });
+    expect(await joined.ready).toBe(true);
+    event("session_exited", { final_seq: "5" });
+    held[1]!.answer("ok", { seq: 5, ansi_base64: "WA==" });
+    const captured = await lease;
+    event("snapshot_invalidated");
+    await waitFor(() => trace.includes("snapshot_invalidated"));
+    expect(trace).toEqual(["snapshot_invalidated"]);
+    expect(held).toHaveLength(2); // no replacement RPC or unsent floor for the join
+    expect(held[1]!.socket).not.toBe(held[0]!.socket);
+    server.send(held[0]!.socket, { kind: FRAME_KIND_OUTPUT_BINARY, value: { sessionId: SAMPLE_UUID, seq: 5n, data: Buffer.from("5") } });
+    await waitFor(() => trace.includes("session_exited"));
+    expect(trace).toEqual(["snapshot_invalidated", "5", "session_exited"]);
+    expect(unsubscribes()).toBe(0);
+    joined(); await joined.closed;
+    await captured.cancel();
+    expect(unsubscribes()).toBe(1);
+  });
+
+  test("output-only transports verify separately, enforce capacity and never publish lifecycle", async () => {
+    const events: string[] = [];
+    const { server, client } = await bootClientToServer({ onEvent: e => events.push(e.event) });
+    const primary = server.connections[0]!;
+    const hellos: net.Socket[] = [];
+    server.onRequest = (req, sock) => {
+      expect(req.method).toBe("hello");
+      hellos.push(sock);
+      server.send(sock, { kind: FRAME_KIND_CONTROL_RESPONSE, value: { id: req.id, status: "ok",
+        payload: { kind: "hello", protocol_version: 2, broker_version: "fixture" } } });
+    };
+    const losses: Error[] = [];
+    const opens = Array.from({ length: 4 }, () => client.openOutputConnection(SAMPLE_UUID, e => losses.push(e)));
+    expect(() => client.openOutputConnection(SAMPLE_UUID, () => {})).toThrow("capacity");
+    const ports = await Promise.all(opens.map(o => o.ready));
+    expect(hellos).toHaveLength(4);
+    expect("request" in ports[0]!).toBe(false);
+    expect("writeInput" in ports[0]!).toBe(false);
+    server.broadcast({ kind: FRAME_KIND_EVENT, value: { event: "session_exited", session_id: SAMPLE_UUID } });
+    await waitFor(() => events.length > 0);
+    expect(events).toEqual(["session_exited"]);
+    hellos[0]!.destroy();
+    await waitFor(() => losses.length === 1);
+    expect(client.isConnected()).toBe(true);
+    for (const open of opens) open.close();
+    await waitFor(() => server.connections.length === 1);
+    expect(server.connections[0]).toBe(primary);
+  });
+
+  test("a fifth incompatible backend acquisition cannot disturb the five established readers", async () => {
+    const { backend, server, held } = await backendStreamFixture();
+    const seen = Array.from({ length: 6 }, () => [] as string[]);
+    const open = (i: number) => backend.onSessionData("live", d => seen[i]!.push(Buffer.from(d).toString()), {
+      sinceSeq: BigInt(i + 1), onSubscribeError: e => seen[i]!.push(e instanceof Error ? e.message : "loss"),
+    })!;
+    const readers = [];
+    for (let i = 0; i < 5; i++) {
+      const reader = open(i); readers.push(reader);
+      await waitFor(() => held.length === i + 1);
+      held[i]!.answer("ok", { current_seq: 9 });
+      expect(await reader.ready).toBe(true);
+    }
+    const refused = open(5), joined = open(5);
+    expect(await Promise.all([refused.ready, joined.ready])).toEqual([false, false]);
+    expect(seen[5]).toHaveLength(2);
+    expect(seen[5]!.every(msg => msg.includes("capacity"))).toBe(true);
+    refused(); joined(); await Promise.all([refused.closed, joined.closed]);
+    expect(held).toHaveLength(5);
+    held.forEach(({ socket }, i) => server.send(socket, { kind: FRAME_KIND_OUTPUT_BINARY, value: {
+      sessionId: SAMPLE_UUID, seq: 9n, data: Buffer.from("123456789".slice(i + 1)),
+    } }));
+    await waitFor(() => seen.slice(0, 5).every(items => items.length === 1));
+    expect(seen.slice(0, 5)).toEqual([["23456789"], ["3456789"], ["456789"], ["56789"], ["6789"]]);
+    const released = readers.pop()!;
+    released(); await released.closed;
+    const retry = open(5); // previous refusals did not leak a slot
+    await waitFor(() => held.length === 6);
+    held[5]!.answer("ok", { current_seq: 9 });
+    expect(await retry.ready).toBe(true);
+    retry(); await retry.closed;
+    for (const r of readers) { r(); await r.closed; }
+  });
+
+  test("loss of the primary fails isolated replay and reconnects only the primary reader", async () => {
+    const { backend, client, server, held } = await backendStreamFixture();
+    const seen: string[] = [];
+    const live = backend.onSessionData("live", d => seen.push(Buffer.from(d).toString()), { onSubscribeError: () => seen.push("live-loss") })!;
+    await waitFor(() => held.length === 1);
+    held[0]!.answer("ok", { current_seq: 7 }); await live.ready;
+    const replay = backend.onSessionData("live", () => {}, { sinceSeq: 5n, onSubscribeError: () => seen.push("replay-loss") })!;
+    await waitFor(() => held.length === 2);
+    held[1]!.answer("ok", { current_seq: 7 }); await replay.ready;
+    held[0]!.socket.destroy();
+    await waitFor(() => held.length === 3);
+    expect(server.connections).toHaveLength(1);
+    held[2]!.answer("ok", { current_seq: 8 });
+    server.send(held[2]!.socket, { kind: FRAME_KIND_OUTPUT_BINARY, value: { sessionId: SAMPLE_UUID, seq: 8n, data: Buffer.from("8") } });
+    await waitFor(() => seen.includes("8"));
+    expect(seen).toEqual(["replay-loss", "8"]);
+    expect(client.isConnected()).toBe(true);
+    live(); await live.closed;
+  });
+
+  test.each(["incompatible", "silent"])("an %s output peer fails only its acquisition and frees its socket", async mode => {
+    const { server, client } = await bootClientToServer();
+    server.onRequest = (req, sock) => {
+      if (mode === "incompatible") server.send(sock, { kind: FRAME_KIND_CONTROL_RESPONSE,
+        value: { id: req.id, status: "ok", payload: { kind: "hello", protocol_version: 99, broker_version: "fixture" } } });
+    };
+    const losses: Error[] = [];
+    const open = client.openOutputConnection(SAMPLE_UUID, e => losses.push(e));
+    await expect(open.ready).rejects.toThrow();
+    await waitFor(() => server.connections.length === 1);
+    expect(losses).toHaveLength(1);
+    expect(client.isConnected()).toBe(true);
+  });
+
+  test.each([["x", "yz"], ["xy", "z"]])("a coalesced replay %s|%s preserves both readers' exact bytes", async (six, seven) => {
+    const { backend, server, held } = await backendStreamFixture();
+    const live: string[] = [], replay: string[] = [];
+    const a = backend.onSessionData("live", d => live.push(Buffer.from(d).toString()), { onSubscribeError: () => live.push("loss") })!;
+    await waitFor(() => held.length === 1);
+    held[0]!.answer("ok", { current_seq: 6 });
+    await a.ready;
+    const b = backend.onSessionData("live", d => replay.push(Buffer.from(d).toString()), { sinceSeq: 5n, onSubscribeError: () => replay.push("loss") })!;
+    await waitFor(() => held.length === 2);
+    held[1]!.answer("ok", { current_seq: 7 });
+    await b.ready;
+    const send = (socket: net.Socket, data: string) => server.send(socket, { kind: FRAME_KIND_OUTPUT_BINARY,
+      value: { sessionId: SAMPLE_UUID, seq: 7n, data: Buffer.from(data) } });
+    // A replacement aborts the previous forwarder. Independent streams keep
+    // their exact boundaries even when the replay comes as one frame.
+    if (held[0]!.socket !== held[1]!.socket) send(held[0]!.socket, seven);
+    send(held[1]!.socket, six + seven);
+    await waitFor(() => live.length > 0 && replay.length > 0);
+    expect(live).toEqual([seven]);
+    expect(replay).toEqual(["xyz"]);
+    b();
+    await b.closed;
+    await waitFor(() => server.connections.length === 1);
+    a();
+    await a.closed;
+  });
+
+  test("a managed replay and its recovery send the exact u64 floor instead of clamping a coalesced frame", async () => {
+    const { backend, server, held, event } = await backendStreamFixture();
+    const floor = 9007199254741003n;
+    let wire = "";
+    server.connections[0]!.on("data", chunk => { wire += chunk.toString(); });
+    const seen: string[] = [];
+    const sub = backend.onSessionData("live", d => seen.push(Buffer.from(d).toString()), { sinceSeq: floor, onSubscribeError: () => seen.push("loss") })!;
+    await waitFor(() => held.length === 1);
+    held[0]!.answer("ok", { current_seq: Number(floor + 1n) });
+    expect(await sub.ready).toBe(true);
+    const exact = () => wire.includes(`"since_seq":${floor}`);
+    expect(exact()).toBe(true);
+    wire = "";
+    event("subscription_dropped", { lagged: 1 });
+    await waitFor(() => held.length === 2);
+    expect(exact()).toBe(true);
+    held[1]!.answer("ok", { current_seq: Number(floor + 1n) });
+    server.send(held[1]!.socket, { kind: FRAME_KIND_OUTPUT_BINARY, value: { sessionId: SAMPLE_UUID, seq: floor + 2n, data: Buffer.from("ab") } });
+    await waitFor(() => seen.length > 0);
+    expect(seen).toEqual(["ab"]);
+    sub(); await sub.closed;
+  });
+
+  test("an unrepresentable response watermark is not proof that a replay has reached live", async () => {
+    const { backend, held } = await backendStreamFixture();
+    const replay = backend.onSessionData("live", () => {}, { sinceSeq: 5n, onSubscribeError: () => {} })!;
+    await waitFor(() => held.length === 1);
+    held[0]!.answer("ok", { current_seq: 2 ** 53 });
+    expect(await replay.ready).toBe(true);
+    const live = backend.onSessionData("live", () => {}, { onSubscribeError: () => {} })!;
+    await waitFor(() => held.length === 2);
+    expect(held[1]!.socket).not.toBe(held[0]!.socket);
+    held[1]!.answer("ok", { current_seq: 2 ** 53 });
+    expect(await live.ready).toBe(true);
+    live(); replay(); await replay.closed;
+  });
+
+  test("a rejected isolated replay reports loss before its parked canonical exit", async () => {
+    const { backend, held, event, trace } = await backendStreamFixture();
+    const live = backend.onSessionData("live", () => {}, { onSubscribeError: () => {} })!;
+    await waitFor(() => held.length === 1);
+    held[0]!.answer("ok", { current_seq: 7 }); await live.ready;
+    const seen: string[] = [];
+    const replay = backend.onSessionData("live", () => {}, { sinceSeq: 5n, onSubscribeError: () => seen.push("loss") })!;
+    await waitFor(() => held.length === 2);
+    backend.onSessionLifecycleById(SAMPLE_UUID, e => { if (e.kind === "exited") seen.push("exit"); });
+    event("session_exited", { final_seq: "7" }); event("snapshot_invalidated");
+    await waitFor(() => trace.includes("snapshot_invalidated"));
+    held[1]!.answer("internal_error");
+    expect(await replay.ready).toBe(false);
+    await waitFor(() => seen.includes("exit"));
+    expect(seen).toEqual(["loss", "exit"]);
+    live(); await live.closed;
+  });
+
+  test("canonical exit cannot stop an isolated replay before its final coalesced frame", async () => {
+    const { backend, server, held, trace } = await backendStreamFixture();
+    const live = backend.onSessionData("live", () => {}, { onSubscribeError: () => {} })!;
+    await waitFor(() => held.length === 1);
+    held[0]!.answer("ok", { current_seq: 7 });
+    await live.ready;
+    const seen: string[] = [];
+    const replay = backend.onSessionData("live", d => seen.push(Buffer.from(d).toString()), {
+      sinceSeq: 5n, onSubscribeError: () => seen.push("loss"),
+    })!;
+    await waitFor(() => held.length === 2);
+    held[1]!.answer("ok", { current_seq: 7 });
+    await replay.ready;
+    const facts: bigint[] = [];
+    const off = backend.onSessionLifecycleById(SAMPLE_UUID, e => {
+      if (e.kind === "exited" && e.finalSeq !== undefined) facts.push(e.finalSeq);
+    }, "observed");
+    backend.onSessionLifecycleById(SAMPLE_UUID, e => {
+      if (e.kind === "exited") { seen.push("exited"); replay(); }
+    });
+    server.broadcast({ kind: FRAME_KIND_EVENT, value: { event: "session_exited", session_id: SAMPLE_UUID, final_seq: "7" } });
+    server.send(held[0]!.socket, { kind: FRAME_KIND_EVENT, value: { event: "snapshot_invalidated", session_id: SAMPLE_UUID } });
+    await waitFor(() => trace.includes("snapshot_invalidated"));
+    expect(seen).toEqual([]);
+    expect(facts).toEqual([7n]); // leased viewer can ban control immediately
+    server.send(held[1]!.socket, { kind: FRAME_KIND_OUTPUT_BINARY, value: { sessionId: SAMPLE_UUID, seq: 7n, data: Buffer.from("67") } });
+    await waitFor(() => seen.includes("exited"));
+    expect(seen).toEqual(["67", "exited"]);
+    expect(trace.filter(e => e === "session_exited")).toHaveLength(1);
+    expect(facts).toEqual([7n]);
+    off(); live();
+  });
+
+  test.each(["live", "replay"] as const)("queued old frames after detach cannot enter a fresh %s acquisition", async kind => {
+    const { backend, server, held } = await backendStreamFixture();
+    const old = backend.onSessionData("live", () => {}, { onSubscribeError: () => {} })!;
+    await waitFor(() => held.length === 1);
+    held[0]!.answer("ok", { current_seq: 6 });
+    await old.ready; old(); await old.closed;
+    const seen: string[] = [];
+    const next = backend.onSessionData("live", d => seen.push(Buffer.from(d).toString()), {
+      sinceSeq: kind === "live" ? undefined : 5n, onSubscribeError: () => seen.push("loss"),
+    })!;
+    await waitFor(() => held.length === 2);
+    const send = (s: net.Socket, seq: bigint, data: string) => server.send(s, { kind: FRAME_KIND_OUTPUT_BINARY,
+      value: { sessionId: SAMPLE_UUID, seq, data: Buffer.from(data) } });
+    send(held[0]!.socket, 7n, "old-before");
+    held[1]!.answer("ok", { current_seq: 8 });
+    send(held[0]!.socket, 8n, "old-after");
+    if (kind === "replay") send(held[1]!.socket, 8n, "678");
+    send(held[1]!.socket, 9n, "9");
+    expect(await next.ready).toBe(true);
+    await waitFor(() => seen.includes("9"));
+    expect(seen).toEqual(kind === "live" ? ["9"] : ["678", "9"]);
+    next(); await next.closed;
+  });
+
+  test("a caller at a retained whole-frame boundary shares without consuming the provisional lease", async () => {
+    const { backend, server, held, trace, event } = await backendStreamFixture();
+    const capture = backend.beginSessionAttach("live", 80, { maxBytes: 8192 });
+    await waitFor(() => held.length === 1);
+    held[0]!.answer("ok", { seq: 5, current_seq: 5, ansi_base64: "WA==" });
+    const lease = await capture;
+    for (const [seq, data] of [[7n, "67"], [9n, "89"]] as const) {
+      server.send(held[0]!.socket, { kind: FRAME_KIND_OUTPUT_BINARY, value: { sessionId: SAMPLE_UUID, seq, data: Buffer.from(data) } });
+    }
+    event("snapshot_invalidated");
+    await waitFor(() => trace.includes("snapshot_invalidated"));
+    const seen: string[] = [];
+    const join = backend.onSessionData("live", d => seen.push(Buffer.from(d).toString()), { sinceSeq: 7n, onSubscribeError: () => seen.push("loss") })!;
+    expect(await join.ready).toBe(true);
+    expect(seen).toEqual(["89"]);
+    expect(held).toHaveLength(1);
+    const old: string[] = [];
+    const viewer = lease.activate(d => old.push(Buffer.from(d).toString()), { onSubscribeError: () => old.push("loss") })!;
+    expect(old).toEqual(["67", "89"]);
+    join(); viewer(); await viewer.closed;
+  });
+
+  test("a provisional atomic lease reports its own recovery failure on adoption", async () => {
+    const { backend, held, event, output, trace } = await backendStreamFixture();
+    const capture = backend.beginSessionAttach("live", 80, { maxBytes: 8192 });
+    await waitFor(() => held.length === 1);
+    held[0]!.answer("ok", { seq: 5, ansi_base64: "WA==" });
+    const lease = await capture;
+    output(6);
+    event("session_exited", { final_seq: "7" });
+    event("subscription_dropped", { lagged: 1 });
+    await waitFor(() => held.length === 2);
+    held[1]!.answer("internal_error");
+    await waitFor(() => trace.includes("session_exited"));
+    const errors: unknown[] = [];
+    const adopted = lease.activate(() => {}, { onSubscribeError: error => errors.push(error) });
+    expect(await adopted?.ready).toBe(false);
+    expect(errors).toHaveLength(1);
+    adopted?.();
+  });
+
+  test("overflow before the first subscriber retires the orphaned remote forwarder", async () => {
+    const { backend, client, server, held, event, trace, unsubscribes } = await backendStreamFixture();
+    const capture = backend.beginSessionAttach("live", 80, { maxBytes: 8192 });
+    await waitFor(() => held.length === 1);
+    held[0]!.answer("ok", { seq: 5, current_seq: 5, ansi_base64: "WA==" });
+    const lease = await capture;
+    for (const seq of [6n, 7n, 8n]) server.broadcast({ kind: FRAME_KIND_OUTPUT_BINARY,
+      value: { sessionId: SAMPLE_UUID, seq, data: Buffer.alloc(400_000) } });
+    event("snapshot_invalidated");
+    await waitFor(() => trace.includes("snapshot_invalidated"));
+    const errors: unknown[] = [];
+    const adopted = lease.activate(() => {}, { onSubscribeError: e => errors.push(e) });
+    expect(await adopted?.ready).toBe(false);
+    expect(errors).toHaveLength(1);
+    expect(client.isSubscribed(SAMPLE_UUID)).toBe(false);
+    await waitFor(() => unsubscribes() === 1);
+    adopted?.();
+    await adopted?.closed;
+    expect(unsubscribes()).toBe(1);
+  });
+
+  test.each(["activate", "cancel"] as const)("a dead suffix cannot pin the last healthy reader or detach its replacement on late %s", async late => {
+    const { backend, client, server, held } = await backendStreamFixture();
+    const detaches: net.Socket[] = [];
+    const manual = server.onRequest!;
+    server.onRequest = (r, s) => { if (r.method === "unsubscribe") detaches.push(s); manual(r, s); };
+    const capture = backend.beginSessionAttach("live", 80, { maxBytes: 8192 });
+    await waitFor(() => held.length === 1);
+    const socket = held[0]!.socket;
+    held[0]!.answer("ok", { seq: 5, current_seq: 5, ansi_base64: "WA==" });
+    const lease = await capture;
+    const sizes: number[] = [];
+    const freshBytes: string[] = [];
+    let replacement: ReturnType<typeof backend.onSessionData> = null;
+    const live = backend.onSessionData("live", data => {
+      sizes.push(data.length);
+      if (sizes.length !== 3) return;
+      live();
+      replacement = backend.onSessionData("live", d => freshBytes.push(Buffer.from(d).toString()), { onSubscribeError: () => freshBytes.push("loss") });
+    }, { onSubscribeError: () => sizes.push(-1) })!;
+    expect(await live.ready).toBe(true);
+    for (let seq = 6n; seq <= 8n; seq++) server.send(socket, { kind: FRAME_KIND_OUTPUT_BINARY, value: {
+      sessionId: SAMPLE_UUID, seq, data: Buffer.alloc(400_000),
+    } });
+    await waitFor(() => sizes.length === 3);
+    await live.closed;
+    expect(sizes).toEqual([400_000, 400_000, 400_000]);
+    expect(detaches).toEqual([socket]);
+    await waitFor(() => held.length === 2);
+    held[1]!.answer("ok", { current_seq: 8 }); expect(await replacement!.ready).toBe(true);
+    let loss = 0;
+    if (late === "activate") {
+      const failed = lease.activate(() => { throw new Error("dead suffix delivered"); }, { onSubscribeError: () => loss++ });
+      expect(await failed?.ready).toBe(false);
+      expect(loss).toBe(1);
+    }
+    await lease.cancel();
+    server.send(held[1]!.socket, { kind: FRAME_KIND_OUTPUT_BINARY, value: { sessionId: SAMPLE_UUID, seq: 9n, data: Buffer.from("9") } });
+    await waitFor(() => freshBytes.length > 0);
+    expect(freshBytes).toEqual(["9"]);
+    expect(detaches).toEqual([socket]);
+    replacement!(); await replacement!.closed;
+    expect(client.isSubscribed(SAMPLE_UUID)).toBe(false);
+  });
+
+  test.each(["released", "pending"] as const)("a %s older snapshot cannot charge its prefix against a later lease", async mode => {
+    const { backend, server, held, event, trace } = await backendStreamFixture();
+    const liveBytes: number[] = [];
+    const live = backend.onSessionData("live", d => liveBytes.push(d.length), { onSubscribeError: () => liveBytes.push(-1) })!;
+    await waitFor(() => held.length === 1);
+    held[0]!.answer("ok", { current_seq: 5 });
+    await live.ready;
+    async function capture(seq: number) {
+      const index = held.length;
+      const lease = backend.beginSessionAttach("live", 80, { maxBytes: 8192 });
+      await waitFor(() => held.length > index);
+      held[index]!.answer("ok", { seq, current_seq: seq, ansi_base64: "WA==" });
+      return lease;
+    }
+    async function sendBytes(seq: number, bytes: number) {
+      const fences = trace.length;
+      server.broadcast({ kind: FRAME_KIND_OUTPUT_BINARY, value: { sessionId: SAMPLE_UUID, seq: BigInt(seq), data: Buffer.alloc(bytes) } });
+      event("snapshot_invalidated");
+      await waitFor(() => trace.length > fences);
+    }
+    const a = await capture(5);
+    await sendBytes(6, 700_000);
+    const b = await capture(6);
+    if (mode === "released") await a.cancel();
+    await sendBytes(7, 400_000);
+    const bytes: number[] = [];
+    const adopted = b.activate(d => bytes.push(d.length), { onSubscribeError: () => bytes.push(-1) });
+    expect(await adopted?.ready).toBe(true);
+    expect(bytes).toEqual([400_000]);
+    if (mode === "pending") {
+      const errors: unknown[] = [];
+      const lost = a.activate(() => {}, { onSubscribeError: err => errors.push(err) });
+      expect(await lost?.ready).toBe(false);
+      expect(errors).toHaveLength(1);
+      lost?.();
+    }
+    expect(liveBytes).toEqual([700_000, 400_000]);
+    live();
+    adopted?.();
+  });
+
+  test.each(["activate", "cancel"] as const)("a live join shares a provisional cut through %s without replacing its stream", async mode => {
+    const { backend, held, output, event, trace, unsubscribes } = await backendStreamFixture();
+    const capture = backend.beginSessionAttach("live", 80, { maxBytes: 8192 });
+    await waitFor(() => held.length === 1);
+    held[0]!.answer("ok", { seq: 5, current_seq: 5, ansi_base64: "WA==" });
+    const lease = await capture;
+    output(6);
+    event("snapshot_invalidated");
+    await waitFor(() => trace.includes("snapshot_invalidated"));
+    const live: string[] = [];
+    const joined = backend.onSessionData("live", data => live.push(Buffer.from(data).toString()), { onSubscribeError: () => live.push("loss") })!;
+    expect(await joined.ready).toBe(true);
+    expect(held).toHaveLength(1);
+    if (mode === "cancel") await lease.cancel();
+    output(7);
+    await waitFor(() => live.length > 0);
+    expect(live).toEqual(["7"]);
+    joined();
+    await joined.closed;
+    if (mode === "activate") {
+      expect(unsubscribes()).toBe(0);
+      const leased: string[] = [];
+      const adopted = lease.activate(d => leased.push(Buffer.from(d).toString()), { onSubscribeError: () => leased.push("loss") })!;
+      expect(await adopted.ready).toBe(true);
+      expect(leased).toEqual(["6", "7"]);
+      adopted(); await adopted.closed;
+    }
+    expect(unsubscribes()).toBe(1);
+  });
+
+  test("releasing the last active reader does not detach an outstanding capture", async () => {
+    const { backend, held, server } = await backendStreamFixture();
+    const old = backend.onSessionData("live", () => {}, { onSubscribeError: () => {} })!;
+    await waitFor(() => held.length === 1);
+    held[0]!.answer("ok", { current_seq: 5 });
+    await old.ready;
+    const capture = backend.beginSessionAttach("live", 80, { maxBytes: 4096 });
+    await waitFor(() => held.length === 2);
+    held[1]!.answer("ok", { seq: 5, current_seq: 5, ansi_base64: "WA==" });
+    const lease = await capture;
+    old(); await old.closed;
+    const seen: string[] = [];
+    const adopted = lease.activate(data => seen.push(Buffer.from(data).toString()), { onSubscribeError: () => seen.push("loss") })!;
+    expect(await adopted.ready).toBe(true);
+    server.send(held[1]!.socket, { kind: FRAME_KIND_OUTPUT_BINARY, value: { sessionId: SAMPLE_UUID, seq: 6n, data: Buffer.from("tail") } });
+    await waitFor(() => seen.length > 0);
+    expect(seen).toEqual(["tail"]);
+    adopted(); await adopted.closed;
+    await waitFor(() => server.connections.length === 1);
+  });
+
+  test("a timed-out managed snapshot detaches its possibly installed primary forwarder", async () => {
+    const { backend, client, held, unsubscribes } = await backendStreamFixture();
+    const capture = backend.beginSessionAttach("live", 80, { maxBytes: 8192 });
+    await expect(capture).rejects.toThrow("timed out");
+    expect(held).toHaveLength(1);
+    held[0]!.answer("ok", { seq: 8, current_seq: 8, ansi_base64: "WA==" }); // late reply cannot reacquire
+    await waitFor(() => unsubscribes() === 1);
+    expect(client.isSubscribed(SAMPLE_UUID)).toBe(false);
+  });
+
+  test("a pending capture cannot suppress an existing reader's genuine lag notice", async () => {
+    const { backend, client, held, server } = await backendStreamFixture();
+    const seen: string[] = [];
+    const raw = client.subscribe(SAMPLE_UUID, { sinceSeq: 2n });
+    await waitFor(() => held.length === 1);
+    held[0]!.answer("ok", { current_seq: 2 }); await raw;
+    const off = client.subscribeOutput(SAMPLE_UUID, f => seen.push(Buffer.from(f.data).toString()));
+    const capture = backend.beginSessionAttach("live", 80, { maxBytes: 8192 });
+    await waitFor(() => held.length === 2);
+    const primary = held[0]!.socket, child = held[1]!.socket;
+    expect(primary).not.toBe(child);
+    let requests = "";
+    primary.on("data", chunk => { requests += chunk.toString(); });
+    const lag: Frame = { kind: FRAME_KIND_EVENT, value: { event: "subscription_dropped", session_id: SAMPLE_UUID, lagged: 1 } };
+    server.send(primary, lag); // source has an accepted reader; child does not
+    await waitFor(() => held.length === 3);
+    expect(held[2]!.socket).toBe(primary);
+    expect(requests).toContain('"since_seq":2');
+    held[2]!.answer("ok", { current_seq: 260 });
+    server.send(primary, { kind: FRAME_KIND_OUTPUT_BINARY, value: { sessionId: SAMPLE_UUID, seq: 260n, data: Buffer.alloc(258, 120) } });
+    held[1]!.answer("ok", { seq: 260, current_seq: 260, ansi_base64: "WA==" });
+    const lease = await capture; await lease.cancel();
+    await waitFor(() => seen.length > 0);
+    expect(seen).toEqual(["x".repeat(258)]);
+    expect(client.isSubscribed(SAMPLE_UUID)).toBe(true);
+    off(); await client.unsubscribe(SAMPLE_UUID);
+  });
+
+  test("a managed capture does not replace a low-level replay it does not own", async () => {
+    const { backend, client, held } = await backendStreamFixture();
+    const plain = client.subscribe(SAMPLE_UUID, { sinceSeq: 2n });
+    await waitFor(() => held.length === 1);
+    held[0]!.answer("ok", { current_seq: 8 });
+    await plain;
+    const capture = backend.beginSessionAttach("live", 80, { maxBytes: 8192 });
+    await waitFor(() => held.length === 2);
+    held[1]!.answer("ok", { seq: 8, current_seq: 8, ansi_base64: "WA==" });
+    const lease = await capture;
+    expect(held[0]!.socket).not.toBe(held[1]!.socket);
+    await lease.cancel();
+    expect(client.isSubscribed(SAMPLE_UUID)).toBe(true);
+    await client.unsubscribe(SAMPLE_UUID);
+  });
+
+  test("a snapshot never displaces a partially delivered replay even at an equal cursor", async () => {
+    const { backend, server, held } = await backendStreamFixture();
+    const lag: string[] = [];
+    const a = backend.onSessionData("live", data => lag.push(Buffer.from(data).toString()), { sinceSeq: 2n, onSubscribeError: () => lag.push("loss") })!;
+    await waitFor(() => held.length === 1);
+    held[0]!.answer("ok", { current_seq: 8 });
+    await a.ready;
+    const send = (n: number, bytes: string) => server.send(held[0]!.socket, { kind: FRAME_KIND_OUTPUT_BINARY, value: { sessionId: SAMPLE_UUID, seq: BigInt(n), data: Buffer.from(bytes) } });
+    send(3, "3");
+    const capture = backend.beginSessionAttach("live", 80, { maxBytes: 8192 });
+    await waitFor(() => held.length === 2);
+    held[1]!.answer("ok", { seq: 8, current_seq: 8, ansi_base64: "WA==" });
+    const lease = await capture;
+    if (held[0]!.socket !== held[1]!.socket) send(8, "45678");
+    send(9, "9");
+    await waitFor(() => lag.includes("9") || lag.includes("loss"));
+    expect(lag.join("")).toBe("3456789");
+    await lease.cancel();
+    a();
+  });
+
+  test("a pending snapshot and a current observer both receive its post-cut suffix", async () => {
+    const { backend, held, event, output, trace } = await backendStreamFixture();
+    const oldData: string[] = [], newData: string[] = [];
+    const old = backend.onSessionData("live", data => oldData.push(Buffer.from(data).toString()), { onSubscribeError: () => oldData.push("loss") })!;
+    await waitFor(() => held.length === 1);
+    held[0]!.answer("ok", { current_seq: 5 });
+    await old.ready;
+    const capture = backend.beginSessionAttach("live", 80, { maxBytes: 8192 });
+    await waitFor(() => held.length === 2);
+    held[1]!.answer("ok", { seq: 5, ansi_base64: "WA==" });
+    const lease = await capture;
+    output(6);
+    event("snapshot_invalidated");
+    await waitFor(() => trace.includes("snapshot_invalidated"));
+    const adopted = lease.activate(data => newData.push(Buffer.from(data).toString()), { onSubscribeError: () => newData.push("loss") });
+    expect(await adopted?.ready).toBe(true);
+    expect(oldData).toEqual(["6"]);
+    expect(newData).toEqual(["6"]);
+    old();
+    adopted?.();
+  });
+
+  test("a retry inside truncated response dispatch must negotiate its own replay", async () => {
+    const { backend, held, output } = await backendStreamFixture();
+    const seen: string[] = [];
+    const retried = Promise.withResolvers<NonNullable<ReturnType<typeof backend.onSessionData>>>();
+    const first = backend.onSessionData("live", () => {}, { sinceSeq: 2n, onSubscribeError: () => {
+      seen.push("loss");
+      retried.resolve(backend.onSessionData("live", data => seen.push(Buffer.from(data).toString()), {
+        sinceSeq: 3n, onSubscribeError: () => seen.push("retry loss"),
+      })!);
+    } })!;
+    await waitFor(() => held.length === 1);
+    held[0]!.answer("ok", { current_seq: 8, replay_truncated: true });
+    expect(await first.ready).toBe(false);
+    const handle = await retried.promise;
+    await waitFor(() => held.length === 2);
+    held[1]!.answer("ok", { current_seq: 4 });
+    output(4);
+    await waitFor(() => seen.length === 2);
+    expect(seen).toEqual(["loss", "4"]);
+    expect(await handle.ready).toBe(true);
+    handle();
+  });
+
+  test("truncation of the final logical observer releases its unshared forwarder", async () => {
+    const { backend, held, event, server, client, unsubscribes } = await backendStreamFixture();
+    const input = Promise.withResolvers<void>();
+    server.onInput = () => input.resolve();
+    const prompt = backend.promptAndWaitForOutput(SAMPLE_UUID, {
+      prompt: "run", noEnter: true, timeoutMs: 3000, outputContains: "done",
+    });
+    await waitFor(() => held.length === 1);
+    held[0]!.answer("ok", { current_seq: 4 });
+    await input.promise;
+    event("subscription_dropped", { lagged: 3 });
+    await waitFor(() => held.length === 2);
+    held[1]!.answer("ok", { current_seq: 7, replay_truncated: true });
+    expect((await prompt).outcome).toBe("replay_gap");
+    expect(client.isSubscribed(SAMPLE_UUID)).toBe(false);
+    await waitFor(() => unsubscribes() === 1);
+  });
+
+  test("a truncated older floor fails its requester, not a covered prompt or a late live join", async () => {
+    const { backend, server, held, output, event, trace } = await backendStreamFixture();
+    const input = Promise.withResolvers<void>();
+    server.onInput = () => input.resolve();
+    const prompt = backend.promptAndWaitForOutput(SAMPLE_UUID, {
+      prompt: "run", noEnter: true, timeoutMs: 3000, outputContains: "67",
+    });
+    await waitFor(() => held.length === 1);
+    held[0]!.answer("ok", { current_seq: 5 });
+    await input.promise;
+    output(6);
+    event("snapshot_invalidated");
+    await waitFor(() => trace.includes("snapshot_invalidated"));
+    const lateSeen: string[] = [];
+    const late = backend.onSessionData("live", data => lateSeen.push(Buffer.from(data).toString()), {
+      onSubscribeError: () => lateSeen.push("loss"),
+    })!;
+    expect(await late.ready).toBe(true);
+    const losses: unknown[] = [];
+    const replay = backend.onSessionData("live", () => {}, { sinceSeq: 2n, onSubscribeError: err => losses.push(err) })!;
+    await waitFor(() => held.length === 2);
+    held[1]!.answer("ok", { current_seq: 6, replay_truncated: true });
+    output(7);
+    expect((await prompt).outcome).toBe("matched");
+    expect(await replay.ready).toBe(false);
+    expect(losses).toHaveLength(1);
+    expect(lateSeen).toEqual(["7"]);
+    replay();
+    late();
+  });
+
+  test("an earlier prompt cannot match across recovery failure and a later viewer cut", async () => {
+    const { backend, client, server, held, event, output, unsubscribes } = await backendStreamFixture();
+    const input = Promise.withResolvers<void>();
+    server.onInput = () => input.resolve();
+    const prompt = backend.promptAndWaitForOutput(SAMPLE_UUID, {
+      prompt: "run", noEnter: true, timeoutMs: 3000, outputContains: "59",
+    });
+    await waitFor(() => held.length === 1);
+    held[0]!.answer("ok");
+    await input.promise;
+    output(5);
+    event("subscription_dropped", { lagged: 3 });
+    await waitFor(() => held.length === 2);
+    const snapshot = client.snapshotSubscribe(SAMPLE_UUID);
+    await waitFor(() => held.length === 3);
+    held[1]!.answer("internal_error");
+    held[2]!.answer("ok");
+    await snapshot;
+    output(9);
+    expect((await prompt).outcome).toBe("backend_unavailable");
+    expect(client.isSubscribed(SAMPLE_UUID)).toBe(true);
+    expect(unsubscribes()).toBe(0);
+  });
+
+  test("failure handoff honors replay reacquired by the backend loss callback", async () => {
+    const { backend, held, event, output, trace } = await backendStreamFixture();
+    const seen: string[] = [];
+    let retry: (() => void) | null = null;
+    backend.onSessionLifecycleById(SAMPLE_UUID, e => {
+      if (e.kind === "exited") { seen.push("exit"); retry?.(); }
+    });
+    backend.onSessionData("live", () => {}, { sinceSeq: 2n, onSubscribeError: () => {
+      seen.push("loss");
+      retry = backend.onSessionData("live", data => seen.push(Buffer.from(data).toString()), {
+        sinceSeq: 4n, onSubscribeError: () => seen.push("retry failed"),
+      });
+    } });
+    await waitFor(() => held.length === 1);
+    event("session_exited", { final_seq: "5" });
+    held[0]!.answer("internal_error");
+    await waitFor(() => held.length === 2);
+    held[1]!.answer("ok");
+    output(5);
+    event("snapshot_invalidated");
+    await waitFor(() => trace.includes("snapshot_invalidated"));
+    expect(seen).toEqual(["loss", "5", "exit"]);
+  });
+
+  test("plain failure reports loss before the parked exit, which can start a fresh subscribe", async () => {
+    const seen: string[] = [];
+    let retry: Promise<unknown> | undefined;
+    const { server, client } = await bootClientToServer({ onEvent: event => {
+      if (event.event !== "session_exited") return;
+      seen.push("exit");
+      retry = client.subscribe(SAMPLE_UUID).then(() => "subscribed", () => "rejected");
+    } });
+    const { held } = manualAnswers(server);
+    const first = client.subscribe(SAMPLE_UUID, { sinceSeq: 2n, cancelOnFailure: true }).catch(() => { seen.push("loss"); });
+    await waitFor(() => held.length === 1);
+    server.broadcast({ kind: FRAME_KIND_EVENT, value: { event: "session_exited", session_id: SAMPLE_UUID, final_seq: "6" } });
+    held[0]!.answer("internal_error");
+    await first;
+    await waitFor(() => retry !== undefined);
+    expect(seen).toEqual(["loss", "exit"]);
+    await waitFor(() => held.length === 2);
+    held[1]!.answer("ok");
+    expect(await retry).toBe("subscribed");
+    expect(client.isSubscribed(SAMPLE_UUID)).toBe(true);
+  });
+
+  for (const prior of ["plain", "drop recovery"] as const) {
+    for (const snapshotResult of ["ok", "internal_error"] as const) {
+      test(`failed ${prior} cannot release a replacement snapshot's exit barrier (${snapshotResult})`, async () => {
+        const seen: string[] = [];
+        const { client, server } = await bootClientToServer({ onEvent: event => seen.push(event.event) });
+        const { held, unsubscribes } = manualAnswers(server);
+        const first = client.subscribe(SAMPLE_UUID, { cancelOnFailure: true });
+        await waitFor(() => held.length === 1);
+        if (prior === "drop recovery") {
+          held[0]!.answer("ok");
+          await first;
+          server.broadcast({ kind: FRAME_KIND_EVENT, value: { event: "subscription_dropped", session_id: SAMPLE_UUID } });
+          await waitFor(() => held.length === 2);
+        }
+        const failed = held.length - 1;
+        const snapshot = client.snapshotSubscribe(SAMPLE_UUID);
+        await waitFor(() => held.length === failed + 2);
+        server.broadcast({ kind: FRAME_KIND_EVENT, value: { event: "session_exited", session_id: SAMPLE_UUID, final_seq: "6" } });
+        held[failed]!.answer("internal_error");
+        if (prior === "plain") await expect(first).rejects.toThrow("internal_error");
+        // Fence failure handling even for fire-and-forget drop recovery.
+        server.broadcast({ kind: FRAME_KIND_EVENT, value: { event: "snapshot_invalidated", session_id: SAMPLE_UUID } });
+        await waitFor(() => seen.includes("snapshot_invalidated"));
+        const beforeSnapshot = seen.splice(0);
+        held[failed + 1]!.answer(snapshotResult);
+        if (snapshotResult === "ok") {
+          await snapshot;
+          expect(client.isSubscribed(SAMPLE_UUID)).toBe(true);
+          expect(client.outputSequence(SAMPLE_UUID)).toBe(5n);
+          expect(unsubscribes()).toBe(0);
+          expect(seen).toEqual([]);
+          client.subscribeOutput(SAMPLE_UUID, frame => seen.push(String(frame.seq)));
+          server.broadcast({ kind: FRAME_KIND_OUTPUT_BINARY, value: { sessionId: SAMPLE_UUID, seq: 6n, data: new Uint8Array([6]) } });
+          await waitFor(() => seen.includes("session_exited"));
+          expect(seen).toEqual(["6", "session_exited"]);
+        } else {
+          await expect(snapshot).rejects.toThrow("internal_error");
+          expect(client.isSubscribed(SAMPLE_UUID)).toBe(false);
+          if (!beforeSnapshot.includes("session_exited")) await waitFor(() => seen.includes("session_exited"));
+        }
+        expect(beforeSnapshot).toEqual(["snapshot_invalidated"]);
+      });
+    }
+  }
+
+  test("joining a pending plain replay revokes an intervening snapshot's cancellation", async () => {
+    const gaps: string[] = [];
+    const { server, client } = await bootClientToServer({ onReplayTruncated: id => gaps.push(id) });
+    const { held, unsubscribes } = manualAnswers(server);
+    const replay = client.subscribe(SAMPLE_UUID, { sinceSeq: 2n });
+    await waitFor(() => held.length === 1);
+    const snapshot = client.snapshotSubscribe(SAMPLE_UUID);
+    await waitFor(() => held.length === 2);
+    const joined = client.subscribe(SAMPLE_UUID, { sinceSeq: 20n });
+    held[0]!.answer("ok");
+    await Promise.all([replay, joined]);
+    expect(client.outputSequence(SAMPLE_UUID)).toBe(2n); // never the joiner's unsent 20
+    expect(gaps).toEqual([]);
+    held[1]!.answer("ok");
+    await (await snapshot).cancel();
+    expect(client.isSubscribed(SAMPLE_UUID)).toBe(true);
+    expect(unsubscribes()).toBe(0);
+    expect(gaps).toEqual([SAMPLE_UUID]);
+    expect(client.outputSequence(SAMPLE_UUID)).toBe(5n); // accepted physical snapshot, not delivery to the failed replay
+  });
+
+  test("a failed snapshot does not strand the concurrent live subscriber's cut", async () => {
+    const events: string[] = [];
+    const { server, client } = await bootClientToServer({ onEvent: event => events.push(event.event) });
+    const { held } = manualAnswers(server);
+    const live = client.subscribe(SAMPLE_UUID);
+    await waitFor(() => held.length === 1);
+    const joining = client.snapshotSubscribe(SAMPLE_UUID);
+    await waitFor(() => held.length === 2);
+    held[0]!.answer("ok");
+    await live;
+    server.broadcast({ kind: FRAME_KIND_EVENT, value: { event: "session_exited", session_id: SAMPLE_UUID, final_seq: "4" } });
+    held[1]!.answer("internal_error");
+    await expect(joining).rejects.toThrow("internal_error");
+    expect(events).toEqual(["session_exited"]);
+    expect(client.outputSequence(SAMPLE_UUID)).toBe(4n);
+  });
+
+  for (const release of ["unsubscribe", "cancelSubscription"] as const) {
+    test(`${release} releases a parked exit without skipping replay while subscribed`, async () => {
+      const seen: string[] = [];
+      const { server, client } = await bootClientToServer({ onEvent: event => seen.push(event.event) });
+      const { held } = manualAnswers(server);
+      const pending = client.subscribe(SAMPLE_UUID, { sinceSeq: 2n });
+      await waitFor(() => held.length === 1);
+      held[0]!.answer("ok"); // current_seq=4, but frames 3 and 4 are owed
+      await pending;
+      const off = client.subscribeOutput(SAMPLE_UUID, frame => seen.push(String(frame.seq)));
+      server.broadcast({ kind: FRAME_KIND_EVENT, value: { event: "session_exited", session_id: SAMPLE_UUID, final_seq: "4" } });
+      server.broadcast({ kind: FRAME_KIND_OUTPUT_BINARY, value: { sessionId: SAMPLE_UUID, seq: 3n, data: new Uint8Array([3]) } });
+      await waitFor(() => seen.includes("3"));
+      expect(seen).toEqual(["3"]);
+      off();
+      await client[release](SAMPLE_UUID);
+      expect(seen).toEqual(["3", "session_exited"]);
+    });
+  }
 
   test("session exit waits for its final output sequence barrier", async () => {
     const observed: string[] = [];
@@ -1155,6 +2500,7 @@ describe("BrokerClient: subscribe/unsubscribe RPC", () => {
 
     expect(captured).not.toBeNull();
     expect(captured!.since_seq).toBe(Number.MAX_SAFE_INTEGER);
+    expect(client.outputSequence(SAMPLE_UUID)).toBe(BigInt(Number.MAX_SAFE_INTEGER));
   });
 
   test("unsubscribe issues an unsubscribe RPC and drops from the active set", async () => {

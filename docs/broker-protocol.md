@@ -19,9 +19,15 @@ Control messages and stdin bytes share the transport but never share a frame.
 
 - One Unix domain socket per host (default: `$XDG_RUNTIME_DIR/wolfpack-broker.sock`,
   fall back to `~/.wolfpack/broker.sock`).
-- Wolfpack opens **one persistent connection** per process and multiplexes all
-  sessions over it. The broker tolerates arbitrary numbers of concurrent
-  connections; each connection is its own subscription scope.
+- Wolfpack multiplexes sessions on one persistent primary connection. Only
+  the verified primary establishes service readiness, sends mutations, and
+  publishes canonical lifecycle events.
+- Each connection has its own output subscriptions. Readers share a stream
+  when it can deliver their exact bytes. For an incompatible output cut,
+  Wolfpack can open up to four additional connections per primary (including
+  handshakes in progress). Each verifies compatibility independently, serves
+  output for one session ID, and closes on final release or failure. At
+  capacity, the new acquisition fails without replacing an existing reader.
 - The broker does not perform authentication on the socket — the socket's
   filesystem permissions (0600 + per-user runtime dir) are the auth boundary.
 - A custom/existing socket parent must be euid-owned and not group- or
@@ -137,9 +143,14 @@ client can detect a broker left running from a different release.
 - params: `{}`
 - ok payload:
   ```json
-  { "kind": "hello", "protocol_version": 2, "broker_version": "1.6.26" }
+  { "kind": "hello", "protocol_version": 2, "broker_version": "1.6.28", "quiescent_unsubscribe": true }
   ```
-- brokers that predate this method answer `unknown_method`.
+- Only the literal boolean `quiescent_unsubscribe: true` certifies the
+  producer boundary below. Older clients may ignore this additive field.
+  Negotiate on every connection, including reconnect and output-only peers;
+  do not infer it from the release string or protocol version.
+- Brokers that predate this method answer `unknown_method`. A compatible
+  peer with no positive capability can still serve new or shared streams.
 
 #### `list_sessions`
 
@@ -328,8 +339,18 @@ this connection. This is the only way live output reaches the client.
 
 #### `unsubscribe`
 
-Stops `output_binary` delivery for a session on this connection. Any frames
-already in flight may still arrive; clients dedupe by `seq`.
+With `quiescent_unsubscribe`, OK means all prior producers for this
+session on this connection have stopped. They cannot enqueue newly produced
+output beyond a later cut. Already-queued frames or lag notices may still
+arrive; OK does not flush the writer. Replacements retire displaced producers
+before acknowledging success, but a replacement may capture its cut before
+retirement, so its floor alone does not identify old queued bytes.
+
+Without the capability, even an acknowledged detach may leave an old
+producer running. If it cannot exclude residual output, Wolfpack uses a clean,
+verified output connection for a new cut rather than guessing the generation
+from the ending sequence. At the four-connection limit, acquisition fails;
+it does not reuse the unsafe socket or displace a healthy reader.
 
 - params: `{ "session_id": "<uuid>" }`
 - ok payload: `{ "kind": "unsubscribe", "ok": true }`
@@ -416,8 +437,17 @@ Lifecycle events are best-effort and global: a connection may receive them
 without subscribing to the affected session. They use the prioritized control
 queue and can overtake output. `subscription_dropped` is different: it is sent
 only to the affected connection through its output queue, after all previously
-accepted output frames. That ordering barrier makes replay from the client's
-last delivered `seq` safe.
+accepted output frames from that forwarder. A forwarder sends at most one
+such notice and then stops. When the client can attribute the notice to its
+current forwarder and knows its exact floor, it can resume from that floor.
+
+A lag notice contains no generation ID. A notice queued before detach can
+arrive after the next subscribe response. Wolfpack ignores notices that
+precede the new forwarder's written response when the prior owner has already
+retired. If a post-response notice could belong to either producer, resuming
+on that socket could duplicate or skip bytes. Wolfpack reports a local
+`replay_truncated` continuity error to readers of that source and releases
+it; it does not restart live-only or fail independent output connections.
 
 ---
 

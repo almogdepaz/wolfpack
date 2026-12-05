@@ -12,8 +12,12 @@ export interface BrokerVersionInfo {
   readonly brokerVersion: string;
 }
 
+export interface BrokerHandshakeInfo extends BrokerVersionInfo {
+  readonly quiescentUnsubscribe?: true;
+}
+
 export type BrokerHelloResult =
-  | ({ readonly kind: "compatible" } & BrokerVersionInfo)
+  | ({ readonly kind: "compatible" } & BrokerHandshakeInfo)
   | ({ readonly kind: "incompatible" } & BrokerVersionInfo)
   /** The broker answered `unknown_method`: it predates `hello`, version unknown. */
   | { readonly kind: "pre_hello" }
@@ -22,7 +26,7 @@ export type BrokerHelloResult =
 export function classifyBrokerHello(response: unknown): BrokerHelloResult {
   const resp = response as {
     status?: unknown;
-    payload?: { kind?: unknown; protocol_version?: unknown; broker_version?: unknown };
+    payload?: { kind?: unknown; protocol_version?: unknown; broker_version?: unknown; quiescent_unsubscribe?: unknown };
     error?: { code?: unknown; message?: unknown };
   } | null;
   if (resp?.status !== "ok") {
@@ -38,6 +42,6 @@ export function classifyBrokerHello(response: unknown): BrokerHelloResult {
   }
   const info = { protocolVersion: payload.protocol_version as number, brokerVersion: payload.broker_version };
   return info.protocolVersion === BROKER_PROTOCOL_VERSION
-    ? { kind: "compatible", ...info }
+    ? { kind: "compatible", ...info, ...(payload.quiescent_unsubscribe === true && { quiescentUnsubscribe: true }) }
     : { kind: "incompatible", ...info };
 }

@@ -146,7 +146,7 @@ export function createServerContext(overrides: ServerContextOptions = {}): Serve
         const root = overrides.taskRoot ?? process.env.WOLFPACK_TASK_ROOT;
         cache.taskGateway = new TaskGateway({
           root, store: new TaskStore({ root, publishEvent: body => context.events.publishEvent(body) }),
-          inspectSession: selector => context.backend.inspectSession(selector),
+          inspectSession: (selector, options) => context.backend.inspectSession(selector, options),
         });
       }
       return cache.taskGateway;
