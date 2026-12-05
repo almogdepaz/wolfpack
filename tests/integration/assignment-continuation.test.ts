@@ -219,7 +219,7 @@ for (const rerun of ["safe", "never"] as const) integration(`A8: replace dead ow
 integration("A8: an alive owner cannot be replaced through an owner-request decision", async () => {
   const f = await fixture(), owner = await f.parent(), replacement = await f.parent("replacement");
   const created = await f.post("create", { callerSession: owner, goal: "waiting", items: [{ id: "review" }] });
-  const escalated = await f.post("escalate", { id: created.record.id, callerSession: owner, reason: "owner_request", scope: { kind: "record" } });
+  const escalated = await f.post("escalate", { id: created.record.id, callerSession: owner, reason: "owner_request", question: "Proceed?", scope: { kind: "record" } });
   await f.post("decide", { id: created.record.id, decisionId: escalated.record.decisions[0].id, action: "replace_owner", newSessionId: replacement }, 400);
   expect((await f.get(created.record.id)).record.owner.sessionId).toBe(owner);
 }, 30_000);

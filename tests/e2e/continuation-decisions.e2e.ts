@@ -275,7 +275,7 @@ test("owner-request approval availability follows the scoped step gate and recor
   await page.route("**/api/continuations/v1/get?id=record", route => route.fulfill({ json: { record: { id: "record", revision: 3,
     steps: [{ id: "safe", title: "Safe step", gate: "approved" }, { id: "gated", title: "Human step", gate: "human" }],
     decisions: [
-      { id: "safe-request", reason: "owner_request", scope: { kind: "step", id: "safe" } },
+      { id: "safe-request", reason: "owner_request", question: "Use <b>staging</b>?", scope: { kind: "step", id: "safe" } },
       { id: "human-request", reason: "owner_request", scope: { kind: "step", id: "gated" } },
       { id: "item-request", reason: "owner_request", scope: { kind: "item", id: "result" } },
       { id: "record-request", reason: "owner_request", scope: { kind: "record" } },
@@ -286,6 +286,8 @@ test("owner-request approval availability follows the scoped step gate and recor
   const dialog = page.getByRole("dialog", { name: "Continuation decisions", exact: true });
   await expect(dialog.getByRole("heading", { name: "Agent asks for a decision" })).toHaveCount(4);
   const section = (scope: string) => dialog.getByRole("article").filter({ has: page.getByText(`${scope} · owner_request`, { exact: true }) });
+  await expect(section("step: safe").locator(".continuation-subject")).toHaveText("Use <b>staging</b>?");
+  await expect(section("step: safe").locator("b")).toHaveCount(0);
   for (const scope of ["step: safe", "item: result"]) {
     await expect.soft(section(scope).getByRole("button", { name: "Approve", exact: true })).toHaveCount(0);
     await expect.soft(section(scope).getByText(/--action approve/)).toHaveCount(0);

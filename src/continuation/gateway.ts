@@ -8,7 +8,7 @@ import { continuationDue } from "./evaluator.js";
 export const CONTINUATION_MUTATION_FIELDS: Readonly<Record<string, readonly string[]>> = {
   create: ["ownerSessionId", "goal", "items", "steps"], add: ["items", "steps", "edges"], bind: ["itemId", "taskId"],
   withdraw: ["stepId"], start: ["stepId"], finish: ["stepId", "attemptId", "status", "ref"], report: ["itemId", "status", "resultRef"],
-  consume: ["itemId", "status", "digest"], escalate: ["reason", "scope"],
+  consume: ["itemId", "status", "digest"], escalate: ["reason", "scope", "question"],
   decide: ["decisionId", "action", "reportIndex", "newSessionId", "stepId"], "set-state": ["state"], complete: [],
 };
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;

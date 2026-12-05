@@ -30,7 +30,7 @@ export async function notifyDecisions(store: ContinuationStore, id: string, push
       attempted = true;
       let sent = 0;
       try {
-        sent = (await push.sendPush({ title: "Wolfpack", body: `Continuation needs a decision: ${current.reason}`,
+        sent = (await push.sendPush({ title: "Wolfpack", body: `Continuation needs a decision: ${current.question ?? current.reason}`,
           tag: `wolfpack-continuation-${id}-${current.id}`,
           url: buildSessionNotificationUrl({ sessionId: record.owner.sessionId, sessionName: sessionName ?? record.owner.sessionId, machineIdentity: LOCAL_MACHINE_IDENTITY }),
         }, { retry: false })).sent;

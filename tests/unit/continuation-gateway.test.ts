@@ -65,7 +65,7 @@ test("due work is server-derived, read-only and excludes conflicted items", asyn
 test("session projections expose decisions without changing durable records", async () => {
   const f = fixture();
   const { record } = await f.invoke("create", { ownerSessionId: owner, goal: "goal" });
-  await f.invoke("escalate", { id: record.id, reason: "owner_request", scope: { kind: "record" } });
+  await f.invoke("escalate", { id: record.id, reason: "owner_request", question: "Proceed?", scope: { kind: "record" } });
   const before = await f.gateway.get(record.id);
   const projected = await f.gateway.projectOwners([owner, child]);
   expect(projected.get(owner)?.state).toBe("needs_decision");

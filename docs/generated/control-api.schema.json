@@ -824,13 +824,20 @@
               "kind"
             ],
             "additionalProperties": false
+          },
+          "question": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 280,
+            "description": "Non-blank, single-line plain text from the owner; control characters are not allowed."
           }
         },
         "required": [
           "id",
           "opId",
           "reason",
-          "scope"
+          "scope",
+          "question"
         ],
         "additionalProperties": false
       },
@@ -5794,7 +5801,15 @@
           "type": "array",
           "maxItems": 48,
           "items": {
-            "type": "object"
+            "type": "object",
+            "properties": {
+              "question": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 280,
+                "description": "Non-blank, single-line plain text from the owner; control characters are not allowed."
+              }
+            }
           }
         },
         "wake": {

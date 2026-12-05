@@ -1,4 +1,5 @@
 import { CONTINUATION_MUTATION_FIELDS } from "./gateway.js";
+import { MAX_ESCALATION_QUESTION } from "./domain.js";
 type Schema = Record<string, unknown>;
 const object = (properties: Record<string, Schema>, required: readonly string[] = []): Schema => ({ type: "object", properties, required, additionalProperties: false });
 const string = (maxLength?: number): Schema => ({ type: "string", ...(maxLength && { minLength: 1, maxLength }) });
@@ -10,19 +11,20 @@ const ref = (name: string): Schema => ({ $ref: `#/$defs/${name}` });
 const itemInput = object({ id: nodeId, childSessionId: uuid, resultRef: string(4096), deadline: { type: "string", format: "date-time" } }, ["id"]);
 const stepInput = object({ id: nodeId, title: string(200), gate: { enum: ["approved", "human"] }, rerun: { enum: ["safe", "never"] }, approvalRef: string(500),
   after: { type: "array", items: nodeId, uniqueItems: true, maxItems: 48 }, background: nodeId }, ["id", "title", "gate", "rerun"]);
+const question = { ...string(MAX_ESCALATION_QUESTION), description: "Non-blank, single-line plain text from the owner; control characters are not allowed." };
 const fields: Record<string, Schema> = {
   id: uuid, callerSession: { anyOf: [uuid, { type: "null" }] }, opId: uuid, expectRevision: integer,
   ownerSessionId: uuid, goal: string(200), items: { type: "array", items: itemInput, maxItems: 16 }, steps: { type: "array", items: stepInput, maxItems: 32 },
   edges: { type: "array", maxItems: 32, items: object({ stepId: nodeId, after: { type: "array", items: nodeId, maxItems: 48 } }, ["stepId", "after"]) },
   itemId: nodeId, taskId: uuid, stepId: nodeId, attemptId: uuid, status: { enum: ["completed", "failed", "succeeded"] }, ref: string(4096),
-  resultRef: string(4096), digest, reason: { enum: ["owner_request", "ambiguous_side_effect"] },
+  resultRef: string(4096), digest, question, reason: { enum: ["owner_request", "ambiguous_side_effect"] },
   scope: object({ kind: { enum: ["record", "step", "item"] }, id: nodeId }, ["kind"]),
   decisionId: nodeId, action: { enum: ["approve", "reject", "mark_succeeded", "mark_failed", "retry", "accept", "clear", "retry_wake", "pause", "abandon", "skip", "replace_owner", "resume"] },
   reportIndex: integer, newSessionId: uuid, state: { enum: ["paused", "active", "abandoned"] },
 };
 const required: Readonly<Record<string, readonly string[]>> = {
   create: ["goal"], add: [], withdraw: ["stepId"], bind: ["itemId", "taskId"], start: ["stepId"], finish: ["stepId", "attemptId", "status"],
-  report: ["itemId", "status"], consume: ["itemId", "status"], escalate: ["reason", "scope"], decide: ["decisionId", "action"], "set-state": ["state"], complete: [],
+  report: ["itemId", "status"], consume: ["itemId", "status"], escalate: ["reason", "scope", "question"], decide: ["decisionId", "action"], "set-state": ["state"], complete: [],
 };
 const viewProperties = { record: ref("ContinuationRecord"), summary: { enum: ["needs_decision", "runnable", "waiting", "dead_end", "done_pending_complete"] },
   runnable: { type: "array", items: nodeId }, due: { type: "array", items: object({ recordId: uuid, revision: { type: "integer", minimum: 0 }, key: string(), nodeId,
@@ -37,7 +39,7 @@ export const continuationDefinitions: Record<string, Schema> = {
     properties: { format: { const: "wolfpack.continuation/v1" }, id: uuid, revision: { type: "integer", minimum: 1 }, owner: object({ sessionId: uuid }, ["sessionId"]),
       state: { enum: ["active", "paused", "complete", "abandoned"] }, goal: string(200),
       items: { type: "array", maxItems: 16, items: { type: "object" } }, steps: { type: "array", maxItems: 32, items: { type: "object" } },
-      decisions: { type: "array", maxItems: 48, items: { type: "object" } }, wake: { type: "object" }, ops: { type: "array", maxItems: 64, items: { type: "object" } },
+      decisions: { type: "array", maxItems: 48, items: { type: "object", properties: { question } } }, wake: { type: "object" }, ops: { type: "array", maxItems: 64, items: { type: "object" } },
       ownerHistory: { type: "array", items: { type: "object" } }, terminalAt: { type: "string", format: "date-time" } }, additionalProperties: false,
   },
   ContinuationView: object(viewProperties, ["record", "summary", "runnable"]),

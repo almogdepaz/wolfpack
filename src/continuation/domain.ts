@@ -20,6 +20,7 @@ type OwnerDeliverySupersession = "superseded_by_owner_gone" | "superseded_by_own
 export interface Decision {
   id: string; reason: string; scope: { kind: "step" | "item" | "record"; id?: string };
   openedAt: string; openedRevision: number; reports?: Outcome[];
+  question?: string;
   detail?: "not_writable" | "no_program_status";
   resolution?: { action: string; by: "human"; at: string; opId: string; reportIndex?: number; newSessionId?: string; stepId?: string }
     | { action: OwnerDeliverySupersession | "superseded_by_withdrawal"; by: "server"; at: string };
@@ -50,6 +51,13 @@ function invalid(message: string): never { throw new ContinuationError(400, "CON
 function conflict(message: string): never { throw new ContinuationError(409, "CONTINUATION_CONFLICT", message); }
 function text(value: unknown, limit: number): string {
   if (typeof value !== "string" || !value.length || value.length > limit) invalid("invalid text field");
+  return value;
+}
+export const MAX_ESCALATION_QUESTION = 280;
+function escalationQuestion(value: unknown): string {
+  if (typeof value !== "string" || !value.trim() || value.length > MAX_ESCALATION_QUESTION || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(value)) {
+    invalid(`question must be non-empty single-line text (at most ${MAX_ESCALATION_QUESTION} characters)`);
+  }
   return value;
 }
 function object(value: unknown): Record<string, unknown> {
@@ -146,6 +154,10 @@ export function validateContinuation(value: unknown): value is Continuation {
       const d = object(v); id(d.id); if (!DECISION_ACTIONS[String(d.reason)]) return false;
       const scope = object(d.scope); if (!["record", "step", "item"].includes(String(scope.kind))) return false;
       if (scope.kind !== "record" && !(scope.kind === "step" ? steps : items).some(n => object(n).id === scope.id)) return false;
+      if (d.question !== undefined) {
+        if (d.reason !== "owner_request" && d.reason !== "ambiguous_side_effect") return false;
+        escalationQuestion(d.question);
+      }
       date(d.openedAt);
       if (!natural(d.openedRevision) || Number(d.openedRevision) > Number(r.revision)) return false;
       if (d.reports !== undefined) { const reports = array(d.reports); if (reports.length > 64) return false; reports.forEach(outcome); }
@@ -421,7 +433,9 @@ export function mutateContinuation(record: Continuation, command: Record<string,
       if (scope.kind !== "record" && scope.kind !== "item" && scope.kind !== "step") invalid("invalid scope");
       const reason = text(command.reason, 64);
       if (!["owner_request", "ambiguous_side_effect"].includes(reason)) invalid("owner cannot open this decision reason");
-      openDecision(next, reason, { kind: scope.kind, ...(scope.id !== undefined && { id: id(scope.id) }) }, now, opId);
+      const question = escalationQuestion(command.question);
+      const decision = openDecision(next, reason, { kind: scope.kind, ...(scope.id !== undefined && { id: id(scope.id) }) }, now, opId);
+      decision.question ??= question;
       break;
     }
     case "set-state": {

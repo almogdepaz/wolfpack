@@ -94,7 +94,7 @@ function decisionCard(record: Continuation, decision: Decision, decide: Decide, 
   const step = record.steps.find(s => s.id === decision.scope.id);
   const scope = decision.scope.kind + (decision.scope.id ? `: ${decision.scope.id}` : "");
   const subject = decision.scope.kind === "step" && step ? step.title : decision.scope.kind === "item" ? `Item: ${decision.scope.id}` : record.goal || "This continuation";
-  card.append(element("h4", "", title), element("p", "continuation-subject", subject), element("code", "continuation-meta", `${scope} · ${decision.reason}`));
+  card.append(element("h4", "", title), element("p", "continuation-subject", decision.question ?? subject), element("code", "continuation-meta", `${scope} · ${decision.reason}`));
   const actions = element("div", "continuation-actions");
   const controls: HTMLElement[] = [];
   // Authority and order come from the shared matrix. The first eligible action is primary.

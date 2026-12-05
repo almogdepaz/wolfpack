@@ -12,14 +12,14 @@ export const CONTINUATION_USAGE = `Usage: wolfpack continuation show <id> [--jso
 Mutation flags: --op-id <uuid> (reuse for retries), --expect-revision <n>, --json.
 Node flags: --item <id>, --step <id>, --status <value>, --attempt <start-op-id>,
 --result-ref <absolute-path>, --digest <sha256>, --task <uuid>, --ref <text>.
-Decision flags: --decision <id>, --action <value>, --report-index <n>, --new-owner <uuid>.
+Decision flags: --question <text>, --decision <id>, --action <value>, --report-index <n>, --new-owner <uuid>.
 Use --data for items, steps, dependency edges and escalation scope objects.
 Same machine only. WOLFPACK_SESSION_ID identifies an agent, not a human.`;
 const FLAGS: Readonly<Record<string, string>> = {
   "--owner-session": "ownerSessionId", "--goal": "goal", "--item": "itemId", "--step": "stepId", "--status": "status",
   "--attempt": "attemptId", "--result-ref": "resultRef", "--digest": "digest", "--task": "taskId", "--ref": "ref",
   "--decision": "decisionId", "--action": "action", "--report-index": "reportIndex", "--new-owner": "newSessionId",
-  "--state": "state", "--reason": "reason", "--op-id": "opId", "--expect-revision": "expectRevision",
+  "--state": "state", "--reason": "reason", "--question": "question", "--op-id": "opId", "--expect-revision": "expectRevision",
 };
 export function continuationHelp(verb?: string): string {
   const read = verb === "show" || verb === "get" || verb === "list";
@@ -35,7 +35,7 @@ export function continuationHelp(verb?: string): string {
     add: `<id> ${longWork}`, bind: "<id> --item review --task <uuid>",
     withdraw: "<id> --step obsolete", start: "<id> --step check", finish: "<id> --step check --attempt <start-op-id> --status succeeded --ref /project/check.log",
     report: "<id> --item review --status completed --result-ref /project/review.json", consume: "<id> --item review --status completed",
-    escalate: '<id> --reason owner_request --data \'{"scope":{"kind":"record"}}\'',
+    escalate: '<id> --reason owner_request --question "Which target should receive the release?" --data \'{"scope":{"kind":"record"}}\'',
     decide: "<id> --decision <decision-id> --action approve", "set-state": "<id> --state paused", complete: "<id>",
     show: "<id> --json", get: "<id> --json", list: "--owner-session <uuid>",
   };

@@ -35,7 +35,7 @@ test("dashboard and session status expose decision summaries without evaluating 
   try {
     context.continuationSessions.set(owner, { sessionId: owner, projectPath: root, alive: true });
     const created = await context.continuationGateway.execute("create", { callerSession: owner, goal: "goal", opId: Bun.randomUUIDv7() });
-    await context.continuationGateway.execute("escalate", { id: created.record.id, callerSession: owner, reason: "owner_request", scope: { kind: "record" }, opId: Bun.randomUUIDv7() });
+    await context.continuationGateway.execute("escalate", { id: created.record.id, callerSession: owner, reason: "owner_request", question: "Proceed?", scope: { kind: "record" }, opId: Bun.randomUUIDv7() });
     await context.continuationRuntime.idle();
     const evaluations = context.continuationRuntime.testHooks!.snapshot().evaluations;
     const routes = createRoutes(context);

@@ -56,6 +56,13 @@ test("superseded delivery decisions do not send or retry and retain sent notific
   }
 });
 
+test("an escalation push includes the owner's question", async () => {
+  const f = await fixture(1, 1), question = "Which target should receive the release?";
+  await f.gateway.execute("escalate", { id: f.id, callerSession: f.owner, opId: crypto.randomUUID(), reason: "owner_request", scope: { kind: "record" }, question });
+  await f.runtime.idle();
+  expect(f.calls.at(-1)!.body).toContain(question);
+});
+
 test("no subscriptions produce durable no_endpoints, zero attempts and no timer", async () => {
   const f = await fixture();
   expect(await f.notify()).toEqual({ state: "no_endpoints", attempts: 0 });

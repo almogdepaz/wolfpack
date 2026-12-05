@@ -15,6 +15,26 @@ function fixture() {
   return r;
 }
 
+test("escalation rejects missing, blank, multiline and oversized questions without opening a decision", () => {
+  const r = fixture();
+  for (const question of [undefined, "   ", "line\nbreak", "x".repeat(281)]) {
+    expect(() => mutateContinuation(r, { verb: "escalate", opId: op(), reason: "owner_request", scope: { kind: "record" }, question }, owner, now)).toThrow("question");
+    expect(r.decisions).toHaveLength(0);
+  }
+});
+
+test("an open escalation retains its question; legacy decisions still load", () => {
+  const r = fixture();
+  const ask = (question: string) => mutateContinuation(r, { verb: "escalate", opId: op(), reason: "owner_request", scope: { kind: "record" }, question }, owner, now);
+  ask("Which target?"); ask("Another target?");
+  expect(r.decisions).toHaveLength(1);
+  expect(r.decisions[0]!.question).toBe("Which target?");
+  delete r.decisions[0]!.question;
+  expect(validateContinuation(JSON.parse(JSON.stringify(r)))).toBe(true);
+  r.decisions[0]!.question = " ";
+  expect(validateContinuation(r)).toBe(false);
+});
+
 for (const kind of ["escalate", "report"]) test(`${kind} mutations reserve owner recovery capacity`, () => {
   const r = createContinuation({ id: op(), owner, goal: "capacity", now });
   mutateContinuation(r, { verb: "add", opId: op(),
@@ -22,7 +42,7 @@ for (const kind of ["escalate", "report"]) test(`${kind} mutations reserve owner
     items: Array.from({ length: 16 }, (_, i) => ({ id: `i${i}` })) }, owner, now);
   if (kind === "report") for (const item of r.items) mutateContinuation(r, { verb: "report", opId: op(), itemId: item.id, status: "completed" }, owner, now);
   const command = (i: number) => kind === "escalate"
-    ? { verb: "escalate", opId: op(), reason: "ambiguous_side_effect", scope: { kind: "step", id: `s${i}` } }
+    ? { verb: "escalate", opId: op(), reason: "ambiguous_side_effect", question: "Did this run?", scope: { kind: "step", id: `s${i}` } }
     : { verb: "report", opId: op(), itemId: `i${i}`, status: "failed" };
   for (let i = 0; i < 14; i++) {
     if (kind === "report") expect(() => mutateContinuation(r, command(i), owner, now)).toThrow("reported outcome conflicts");
@@ -51,7 +71,7 @@ for (const startedCount of [1, 2]) test(`replacement admits the final open set w
     mutateContinuation(r, { verb: "start", opId: op(), stepId: gate.scope.id }, owner, now);
   }
   mutateContinuation(r, { verb: "add", opId: op(), steps: Array.from({ length: 13 }, (_, i) => ({ id: `ordinary-${i}`, title: "ordinary", gate: "human", rerun: "never" })) }, owner, now);
-  for (let i = 0; i < 13; i++) mutateContinuation(r, { verb: "escalate", opId: op(), reason: "ambiguous_side_effect", scope: { kind: "step", id: `ordinary-${i}` } }, owner, now);
+  for (let i = 0; i < 13; i++) mutateContinuation(r, { verb: "escalate", opId: op(), reason: "ambiguous_side_effect", question: "Did this run?", scope: { kind: "step", id: `ordinary-${i}` } }, owner, now);
   evaluateContinuation(r, { ...facts, owner: { ...facts.owner, alive: false }, dead: new Set([owner]) });
   const gone = r.decisions.find(d => d.reason === "owner_gone")!;
   expect(r.decisions.filter(d => !d.resolution)).toHaveLength(14);
@@ -121,7 +141,7 @@ test("owner-request approval preserves scope precedence and only approves human-
 
 test("owner escalation is scoped; human resume resolves it", () => {
   const r = fixture();
-  mutateContinuation(r, { verb: "escalate", reason: "owner_request", scope: { kind: "step", id: "independent" }, opId: op() }, owner, now);
+  mutateContinuation(r, { verb: "escalate", reason: "owner_request", question: "Proceed?", scope: { kind: "step", id: "independent" }, opId: op() }, owner, now);
   expect(runnableSteps(r)).toEqual([]);
   mutateContinuation(r, { verb: "decide", decisionId: r.decisions[0]!.id, action: "resume", opId: op() }, null, now);
   expect(runnableSteps(r).map(s => s.id)).toEqual(["independent"]);
