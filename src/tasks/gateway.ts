@@ -52,9 +52,10 @@ type TaskResponse<T> = { readonly ok: true } & T;
 type PeerFetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 type TaskFailure = { readonly ok: false; readonly error: { readonly code: TaskApiErrorCode; readonly message: string; readonly retryable: boolean; readonly path?: string }; readonly status: number };
 type GatewayResult<T> = TaskResponse<T> | TaskFailure;
+type SendResult = GatewayResult<{ readonly taskId: string; readonly eventId: string; readonly sequence: string; readonly warnings: readonly TaskWarning[] }>;
 type Inspection = Extract<SessionInspectionResult, { readonly ok: true }>;
 
-type SessionInspector = (selector: string) => Promise<SessionInspectionResult>;
+type SessionInspector = (selector: string, options?: { exactId: true }) => Promise<SessionInspectionResult>;
 
 interface GatewayOptions {
   readonly inspectSession?: SessionInspector;
@@ -178,7 +179,7 @@ export class TaskGateway {
     return this.#initialized;
   }
 
-  async send(input: SendInput, idempotencyLocked = false): Promise<GatewayResult<{ readonly taskId: string; readonly eventId: string; readonly sequence: string; readonly warnings: readonly TaskWarning[] }>> {
+  async send(input: SendInput): Promise<SendResult> {
     const bounds = taskPayloadBoundsError(validateTaskPayloadBounds({ task: input.task, contextSummary: input.context?.summary, assignmentEnvelope: assignmentEnvelope(input), httpBody: input.rawBody }));
     if (bounds) return { ...bounds, status: 413 };
     const validationPath = this.#sendValidationPath(input);
@@ -186,13 +187,24 @@ export class TaskGateway {
     if (input.timeoutMs !== undefined && (!Number.isInteger(input.timeoutMs) || input.timeoutMs < MIN_TIMEOUT_MS || input.timeoutMs > MAX_TIMEOUT_MS)) {
       return failure(TASK_API_ERROR.INVALID_REQUEST, "timeoutMs must be an integer from 1000ms through 24h", false, "/timeoutMs");
     }
-    await this.#sweep();
+    if (input.idempotencyKey === undefined) await this.#sweep();
     const caller = await this.#resolve(input.callerSession, "caller");
     if (!caller.ok) return caller;
-    if (input.idempotencyKey !== undefined && !idempotencyLocked) {
+    if (input.idempotencyKey !== undefined) {
       const scope = `${this.#machineId}\u0000${caller.value.sessionId}\u0000${input.idempotencyKey}`;
-      return serialize(this.#idempotencyLocks, scope, () => this.send(input, true));
+      const parentId = caller.value.sessionId;
+      return serialize(this.#idempotencyLocks, scope, async () => {
+        // A preceding sender may have committed a receipt but not its confirmation.
+        await this.#sweep();
+        const current = await this.#resolve(parentId, "caller", { exactId: true });
+        if (!current.ok) return current;
+        return this.#sendFrom(input, current.value);
+      });
     }
+    return this.#sendFrom(input, caller.value);
+  }
+
+  async #sendFrom(input: SendInput, caller: Inspection): Promise<SendResult> {
     const remote = input.to.machine !== "local" && input.to.machine !== this.#machineId;
     if (remote && process.env.WOLFPACK_JWT_SECRET?.trim()) {
       return failure(TASK_API_ERROR.PEER_AUTH_UNSUPPORTED, "peer federation requires WOLFPACK_JWT_SECRET to be unset");
@@ -215,7 +227,7 @@ export class TaskGateway {
     const createdAtMs = createdAt.getTime();
     const createdAtTimestamp = createdAt.toISOString();
     const taskId = generateUuidV7(createdAtMs);
-    const parent: TaskAddress = { machine: peerOrigin ?? this.#machineId, sessionId: caller.value.sessionId };
+    const parent: TaskAddress = { machine: peerOrigin ?? this.#machineId, sessionId: caller.sessionId };
     const receiver: TaskAddress = { machine: remote ? input.to.machine : this.#machineId, sessionId: remote ? input.to.sessionId : target!.value.sessionId };
     const assignment: ImmutableTaskAssignment = {
       taskId,
@@ -298,7 +310,7 @@ export class TaskGateway {
     const createdEvent = (await this.#senderLedger(taskId)).state.events.find((event) => event.id === created.eventId);
     if (!createdEvent) throw new Error("canonical assignment event disappeared before inbox delivery");
     await this.#store.appendInboxRecord(receiverLedger, { id: `inbox:${created.eventId}`, eventId: created.eventId, occurredAt: createdEvent.occurredAt });
-    const warnings = this.#contextWarnings(input.context?.refs, caller.value.projectPath, target!.value.projectPath);
+    const warnings = this.#contextWarnings(input.context?.refs, caller.projectPath, target!.value.projectPath);
     if (warnings.length > 0) {
       const occurredAt = this.#now().toISOString();
       for (const warning of warnings) {
@@ -656,12 +668,12 @@ export class TaskGateway {
     }
   }
 
-  async #resolve(selector: string, role: "caller" | "target"): Promise<{ readonly ok: true; readonly value: Inspection } | TaskFailure> {
+  async #resolve(selector: string, role: "caller" | "target", options?: { exactId: true }): Promise<{ readonly ok: true; readonly value: Inspection } | TaskFailure> {
     if (!isNonEmptyString(selector)) return failure(role === "caller" ? TASK_API_ERROR.CALLER_NOT_FOUND : TASK_API_ERROR.TARGET_NOT_FOUND, `${role} session not found`);
     const inspect = this.#inspectSession;
     let session: SessionInspectionResult;
-    try { session = await inspect(selector); } catch { return failure(TASK_API_ERROR.STORE_UNAVAILABLE, "session backend is unavailable", true); }
-    if (!session.ok) return failure(role === "caller" ? TASK_API_ERROR.CALLER_NOT_FOUND : TASK_API_ERROR.TARGET_NOT_FOUND, `${role} session not found`);
+    try { session = await inspect(selector, options); } catch { return failure(TASK_API_ERROR.STORE_UNAVAILABLE, "session backend is unavailable", true); }
+    if (!session.ok || (options?.exactId && session.sessionId !== selector)) return failure(role === "caller" ? TASK_API_ERROR.CALLER_NOT_FOUND : TASK_API_ERROR.TARGET_NOT_FOUND, `${role} session not found`);
     if (!session.alive) return failure(TASK_API_ERROR.TARGET_DEAD, `${role} terminal is not live`);
     return { ok: true, value: session };
   }

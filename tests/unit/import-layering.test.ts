@@ -42,12 +42,13 @@ test("no runtime import cycle passes through tasks or task-relay", () => {
     const visited = new Set<string>();
     function findCycle(node: string, path: string[]): string[] | undefined {
       if (node === origin) return path;
-      if (visited.has(node)) return;
+      if (visited.has(node)) return undefined;
       visited.add(node);
       for (const target of graph.get(node) ?? []) {
         const cycle = findCycle(target, [...path, target]);
         if (cycle) return cycle;
       }
+      return undefined;
     }
     for (const target of graph.get(origin) ?? []) {
       const cycle = findCycle(target, [origin, target]);

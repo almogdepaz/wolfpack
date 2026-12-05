@@ -45,12 +45,9 @@ export async function consumeEventStream(
   body: ReadableStream<Uint8Array>,
   onEvent: (event: WolfpackEvent) => void,
 ): Promise<void> {
-  const reader = body.getReader();
   const decoder = new TextDecoder();
   let pending = "";
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) return;
+  for await (const value of body) {
     const parsed = parseSseEvents(pending + decoder.decode(value, { stream: true }));
     pending = parsed.rest;
     for (const event of parsed.events) onEvent(event);

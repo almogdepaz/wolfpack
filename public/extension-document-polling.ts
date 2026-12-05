@@ -20,7 +20,6 @@ export class SharedDocumentPoller {
   private timer: ReturnType<typeof setTimeout> | null = null;
   private paused = false;
   private disposed = false;
-  private inFlight = false;
   private failures = 0;
   private current: PolledExtensionDocument = { document: null, revision: 0 };
 
@@ -100,7 +99,6 @@ export class SharedDocumentPoller {
   private stop(): void {
     this.clearTimer();
     this.controller?.abort();
-    this.controller = null;
   }
 
   private clearTimer(): void {
@@ -109,7 +107,7 @@ export class SharedDocumentPoller {
   }
 
   private schedule(delay: number): void {
-    if (this.disposed || this.paused || this.inFlight || !this.hasConsumers() || this.timer !== null) return;
+    if (this.disposed || this.paused || this.controller || !this.hasConsumers() || this.timer !== null) return;
     this.timer = setTimeout(() => {
       this.timer = null;
       void this.poll();
@@ -117,13 +115,12 @@ export class SharedDocumentPoller {
   }
 
   private async poll(): Promise<void> {
-    if (this.disposed || this.paused || this.inFlight || !this.hasConsumers()) return;
-    this.inFlight = true;
+    if (this.disposed || this.paused || this.controller || !this.hasConsumers()) return;
     const controller = new AbortController();
     this.controller = controller;
     try {
       const next = await this.options.read(controller.signal);
-      if (this.disposed || this.paused || this.controller !== controller) return;
+      if (controller.signal.aborted) return;
       this.failures = 0;
       if (next.revision >= this.current.revision) this.current = next;
       this.options.onState?.("fresh");
@@ -139,8 +136,7 @@ export class SharedDocumentPoller {
         this.rejectReaders(new Error("extension document unavailable"));
       }
     } finally {
-      if (this.controller === controller) this.controller = null;
-      this.inFlight = false;
+      this.controller = null;
       const delay = Math.min(this.maxBackoffMs, this.intervalMs * 2 ** this.failures);
       this.schedule(delay);
     }

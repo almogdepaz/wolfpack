@@ -10,7 +10,7 @@ test("direct flush synchronously owns admission before async provider preparatio
   const service = createChildEventDelivery({
     hostEnvelope: async () => ({ kind: "unsupported" }),
     send: async () => { sends++; return { delivery: "delivered", outcome: "submitted", observedMs: 0 }; },
-    typedNotesEnabled: () => true, lastViewerInputAt: () => undefined, now: () => 100_000,
+    typedNotesEnabled: () => true, lastViewerInputAt: () => undefined, childEventConsumed: () => false, now: () => 100_000,
     resolveParent: () => parent,
     continuation: { take: async () => { takes++; await new Promise<void>(resolve => { release = resolve; }); return [pointer]; }, commit: async () => { commits++; } },
   });
@@ -29,7 +29,7 @@ test("direct flush refuses working or disabled parents without provider take", a
   let takes = 0;
   const service = createChildEventDelivery({
     hostEnvelope: async () => ({ kind: "unsupported" }), send: async () => { throw new Error("must not send"); },
-    typedNotesEnabled: () => false, lastViewerInputAt: () => undefined, now: Date.now, resolveParent: () => parent,
+    typedNotesEnabled: () => false, lastViewerInputAt: () => undefined, childEventConsumed: () => false, now: Date.now, resolveParent: () => parent,
     continuation: { take: async () => { takes++; return [pointer]; }, commit: async () => {} },
   });
   expect((await service.flush("owner")).kind).toBe("refused");

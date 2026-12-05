@@ -39,6 +39,8 @@ import {
   type EventBody,
   type OutputBinaryFrame,
 } from "./codec.js";
+import type { BrokerHandshakeInfo } from "./hello.js";
+import { negotiateBrokerHandshake } from "./handshake.js";
 import { resolveWolfpackDir } from "../wolfpack-dir.js";
 
 export type OutputSubscriber = (frame: OutputBinaryFrame) => void;
@@ -53,7 +55,8 @@ const UNKNOWN_METHOD = "unknown_method";
  */
 interface SnapshotSubscribeGroup {
   readonly priorOwner: symbol | undefined;
-  readonly wasActive: boolean;
+  /** The prior stream failed while the snapshot owned the exit barrier. Apply only on rollback. */
+  priorFailure?: () => void;
   readonly hadSeq: boolean;
   readonly owners: Set<symbol>;
   inFlight: number;
@@ -64,7 +67,34 @@ interface SnapshotSubscribeGroup {
 
 export interface BrokerSnapshotSubscription {
   readonly response: ControlResponse;
+  /** True only while the physical suffix reader still owns a complete cut. */
+  readonly pending: boolean;
+  /** Transfer the captured suffix, or throw if this cut lost output before adoption. */
+  adopt(cb: OutputSubscriber): () => void;
+  /** Discard only this cut's retained suffix when another reader owns the stream. */
+  discard(): void;
+  /** Only complete retained frames may be shared with a historical join. */
+  canReplayFrom(floor: bigint): boolean;
+  shareFrom(floor: bigint, cb: OutputSubscriber): () => void;
   cancel(): Promise<void>;
+}
+
+// Each lease points at its own start in one shared chain. The tail does
+// not reference the prefix, so releasing its last reader frees that prefix.
+interface SuffixCursor {
+  readonly offset: bigint;
+  next?: { frame: OutputBinaryFrame; tail: SuffixCursor };
+}
+interface SuffixReader {
+  cursor?: SuffixCursor;
+  loss?: Error;
+}
+interface SnapshotSuffix {
+  /** Managed ports transfer by lease, never by a second first-bind backlog. */
+  leaseOwner?: symbol;
+  tail: SuffixCursor;
+  readonly readers: Set<SuffixReader>;
+  through: bigint | undefined;
 }
 
 function snapshotRpcParams(
@@ -77,7 +107,50 @@ function snapshotRpcParams(
     ...(params.targetCols !== undefined && { target_cols: params.targetCols }),
   };
 }
+function safeWireSeq(seq: unknown): bigint | undefined {
+  return typeof seq === "number" && Number.isSafeInteger(seq) && seq >= 0 ? BigInt(seq) : undefined;
+}
+
 const PENDING_OUTPUT_MAX_BYTES_PER_SESSION = 1024 * 1024;
+
+// Four conflict sockets total per primary, not per UUID. Each can hold at most
+// one forwarder (daemon limit: 32 per connection) and one bounded snapshot.
+const MAX_CONFLICT_SOCKETS = 4;
+const MAX_TRACKED_OUTPUT_UUIDS = 256;
+const OUTPUT_CONNECT_TIMEOUT_MS = 1500;
+
+type WireProgress =
+  | { kind: "acquiring" | "recovering" }
+  | { kind: "live"; floor?: bigint }
+  | { kind: "replay"; floor?: bigint; watermark?: bigint };
+
+interface ManagedWireCut {
+  readonly owner: symbol;
+  attempt: symbol;
+  reused: boolean;
+  progress: WireProgress;
+}
+
+type StreamClient = Pick<BrokerClient, "liveAttempt" | "subscribe" | "unsubscribe" | "subscribeOutput" | "outputSequence" | "snapshotSubscribe" | "snapshotSubscribeAnsi">;
+
+/** Bind capabilities to one UUID. No generic request or input operation escapes. */
+export function bindBrokerOutput(client: StreamClient, id: string) {
+  return {
+    subscribe: (opts: Parameters<StreamClient["subscribe"]>[1]) => client.subscribe(id, { ...opts, managed: true }),
+    unsubscribe: () => client.unsubscribe(id),
+    subscribeOutput: (cb: OutputSubscriber, liveOnly = false) => client.subscribeOutput(id, cb, liveOnly),
+    outputSequence: () => client.outputSequence(id),
+    liveAttempt: () => client.liveAttempt(id),
+    snapshotSubscribe: (opts: Parameters<StreamClient["snapshotSubscribe"]>[1]) => client.snapshotSubscribe(id, { ...opts, leaseOnly: true }),
+    snapshotSubscribeAnsi: (opts: Parameters<StreamClient["snapshotSubscribeAnsi"]>[1]) => client.snapshotSubscribeAnsi(id, { ...opts, leaseOnly: true }),
+  };
+}
+export type BrokerOutputPort = ReturnType<typeof bindBrokerOutput>;
+export interface BrokerOutputConnection {
+  ready: Promise<BrokerOutputPort>;
+  /** Release capacity, notify retired readers, then reconsider canonical exit. */
+  close(notifyReleased?: () => void): void;
+}
 
 export type BrokerConnectionRequest = (method: string, params?: unknown, opts?: { timeoutMs?: number }) => Promise<unknown>;
 
@@ -105,7 +178,7 @@ export interface BrokerClientOptions {
   requestTimeoutCircuitBreakerThreshold?: number;
   /** Verify each socket before exposing readiness, ordinary RPC/input or replay.
    * The supplied request function is scoped to that socket and expires with it. */
-  verifyConnection?: (request: BrokerConnectionRequest) => Promise<void>;
+  verifyConnection?: (request: BrokerConnectionRequest) => Promise<BrokerHandshakeInfo | null | void>;
   /** Called after verification on every connection (initial + each reconnect). */
   onConnect?: () => void;
   /** Called when an established connection dies. */
@@ -141,7 +214,7 @@ export interface BrokerClientOptions {
    * retained entry. Callers should re-snapshot to fill the gap before
    * consuming the live stream.
    */
-  onReplayTruncated?: (sessionId: string) => void;
+  onReplayTruncated?: (sessionId: string, through?: bigint, releaseUnused?: () => void) => void;
 }
 
 interface PendingRpc {
@@ -197,13 +270,14 @@ export class BrokerClient {
   private readonly requestTimeoutMs: number;
   private readonly requestTimeoutCircuitBreakerThreshold: number;
   private readonly onConnectCb?: () => void;
-  private readonly verifyConnectionCb?: (request: BrokerConnectionRequest) => Promise<void>;
+  private readonly verifyConnectionCb: BrokerClientOptions["verifyConnection"];
+  private quiescentUnsubscribe = false;
   private readonly onDisconnectCb?: (err?: Error) => void;
   private readonly onProtocolErrorCb?: (err: Error) => void;
   private readonly onEventCb?: EventSubscriber;
   private readonly onResubscribeErrorCb?: (sessionId: string, err: Error) => void;
   private readonly onSubscriptionDroppedCb?: (sessionId: string, lagged: number) => void;
-  private readonly onReplayTruncatedCb?: (sessionId: string) => void;
+  private readonly onReplayTruncatedCb?: BrokerClientOptions["onReplayTruncated"];
   private readonly onCircuitBreakCb?: (consecutive: number) => void;
   /** Consecutive request timeouts since the last successful response.
    *  Drives the circuit breaker that tears down a wedged-but-handshaking
@@ -216,14 +290,34 @@ export class BrokerClient {
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private currentReconnectDelay = 0;
 
+  private readonly outputConnections = new Map<(error: Error) => void, { id: string; child: BrokerClient }>();
+  /** Only a conflict child has a parent barrier. Its events are never canonical. */
+  private notifyParentProgress?: () => void;
+  /** Shared only by this primary and its children, for synchronous publication. */
+  private publishingOutput = new Set<string>();
   private nextId = 1;
   private readonly pending = new Map<number, PendingRpc>();
+  private readonly exitObservers = new Map<string, Set<EventSubscriber>>();
   private readonly outputSubs = new Map<string, Set<OutputSubscriber>>();
   private readonly pendingOutput = new Map<string, OutputBinaryFrame[]>();
+  // A detach reply cannot retract output already queued on this socket. Keep
+  // bounded *negative* evidence: after saturation no historical floor is
+  // assumed fresh. A new verified socket resets the history.
+  // Entry identity fences a detach reply against a later install on this
+  // socket. An absent entry after saturation is unknown, never safe history.
+  private readonly outputHistory = new Map<string, { detached: boolean; possibleDrops: number }>();
+  private outputHistorySaturated = false;
+  private readonly managedCuts = new Map<string, ManagedWireCut>();
   private readonly pendingOutputBytes = new Map<string, number>();
+  /** One bounded suffix per session, shared by leases awaiting adoption. */
+  private readonly snapshotSuffixes = new Map<string, SnapshotSuffix>();
   /** Sessions the caller has asked us to subscribe to. Re-issued on reconnect. */
-  private readonly activeSubscriptions = new Set<string>();
-  private readonly pendingSubscriptions = new Map<string, Promise<ControlResponse>>();
+  private readonly activeSubscriptions = new Map<string, symbol>();
+  private readonly pendingSubscriptions = new Map<string, {
+    readonly owner: symbol;
+    readonly result: Promise<ControlResponse>;
+    cancelOnFailure: boolean;
+  }>();
   /** Deferred detaches awaiting an in-flight subscribe response. A new
    *  subscriber cancels the detach so the broker stream remains active. */
   private readonly pendingUnsubscribes = new Map<string, Promise<void>>();
@@ -235,8 +329,6 @@ export class BrokerClient {
   private snapshotAnsiUnsupportedGeneration: number | null = null;
   /** Overlapping atomic snapshot subscribes per session, settled in issue order. */
   private readonly snapshotSubscribeGroups = new Map<string, SnapshotSubscribeGroup>();
-  /** Identity of the latest provisional atomic snapshot owner per session. */
-  private readonly snapshotSubscriptionOwners = new Map<string, symbol>();
   /** Last observed output seq per active session (used for reconnect replay). */
   private readonly activeSubscriptionSeq = new Map<string, bigint | undefined>();
   /** Exit events held until their final output watermark has been delivered. */
@@ -270,9 +362,89 @@ export class BrokerClient {
     this.connect();
   }
 
+  private mayHaveQueuedOutput(id: string): boolean {
+    return this.outputHistorySaturated || this.outputHistory.has(id);
+  }
+
+  needsCleanOutputConnection(id: string, sinceSeq?: bigint): boolean {
+    if (!this.mayHaveQueuedOutput(id)) return false;
+    // An overlapping install captures its cut *before* aborting the old
+    // producer. Even binaries ending above that cut may be old. A confirmed
+    // detach precedes a later live/snapshot cut, but not a historical floor.
+    return sinceSeq !== undefined || !this.quiescentUnsubscribe || this.outputHistory.get(id)?.detached !== true;
+  }
+
+  private fencePriorDetach(id: string): void {
+    const history = this.outputHistory.get(id);
+    if (history) this.outputHistory.set(id, { ...history, detached: false });
+  }
+
+  private noteOutputRequest(id: string): void {
+    const prior = this.outputHistory.get(id);
+    if (prior || this.outputHistory.size < MAX_TRACKED_OUTPUT_UUIDS) {
+      // Each installed (or possibly installed) forwarder contributes at most
+      // one terminal lag notice. Refused installs contribute none.
+      const n = prior?.possibleDrops ?? 0;
+      this.outputHistory.set(id, { detached: false, possibleDrops: n < Number.MAX_SAFE_INTEGER ? n + 1 : Infinity });
+    } else this.outputHistorySaturated = true;
+  }
+
+  private detachOutput(id: string, opts: { timeoutMs?: number }): Promise<ControlResponse> {
+    const entry = this.outputHistory.get(id);
+    return this.requestConnected("unsubscribe", { session_id: id }, opts, reply => {
+      if (reply.status === "ok" && entry && this.outputHistory.get(id) === entry) entry.detached = true;
+    });
+  }
+
+  /** A conflict socket never retries across a broken transport: report loss
+   * to this stream only. A subsequent acquisition negotiates a fresh socket. */
+  openOutputConnection(id: string, onLoss: (error: Error) => void): BrokerOutputConnection {
+    if (!this.isConnected()) throw new BrokerNotConnectedError();
+    if (this.outputConnections.size >= MAX_CONFLICT_SOCKETS) {
+      throw new BrokerSubscribeError("capacity", "broker output connection capacity reached");
+    }
+    const ready = Promise.withResolvers<BrokerOutputPort>();
+    const child = new BrokerClient({
+      socketPath: this.socketPath,
+      requestTimeoutMs: this.requestTimeoutMs,
+      verifyConnection: request => negotiateBrokerHandshake(request, this.socketPath),
+      onConnect: () => {
+        clearTimeout(timer);
+        ready.resolve(bindBrokerOutput(child, id));
+      },
+      onDisconnect: () => fail(new BrokerNotConnectedError("broker output connection lost")),
+      onProtocolError: e => fail(e),
+      onReplayTruncated: () => fail(new BrokerSubscribeError("replay_truncated", "output interval unavailable")),
+      onResubscribeError: (_, error) => fail(error),
+    });
+    const close = (error: Error) => {
+      if (!this.outputConnections.delete(fail)) return false;
+      clearTimeout(timer);
+      child.notifyParentProgress = undefined;
+      child.close();
+      ready.reject(error);
+      return true;
+    };
+    const fail = (error: Error) => {
+      if (!close(error)) return;
+      try { onLoss(error); } catch (e) { this.reportProtocolError(toError(e)); }
+      this.releaseExitIfComplete(id);
+    };
+    const timer = setTimeout(() => fail(new BrokerNotConnectedError("broker output handshake timed out")), OUTPUT_CONNECT_TIMEOUT_MS);
+    this.outputConnections.set(fail, { id, child });
+    child.publishingOutput = this.publishingOutput;
+    child.notifyParentProgress = () => this.releaseExitIfComplete(id);
+    child.start();
+    return { ready: ready.promise, close: notifyReleased => {
+      const retired = close(new BrokerNotConnectedError("broker output reader released"));
+      try { notifyReleased?.(); } finally { if (retired) this.releaseExitIfComplete(id); }
+    } };
+  }
+
   /** Permanent shutdown. After this, `start()` throws. */
   close(): void {
     this.state = "closed";
+    for (const fail of this.outputConnections.keys()) fail(new BrokerNotConnectedError("primary broker client closed"));
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
@@ -280,10 +452,12 @@ export class BrokerClient {
     this.failPending(new BrokerNotConnectedError("broker client closed"));
     this.activeSubscriptions.clear();
     this.activeSubscriptionSeq.clear();
+    for (const sessionId of this.pendingExitEvents.keys()) this.releaseExitIfComplete(sessionId);
     this.pendingSubscriptions.clear();
     this.pendingUnsubscribes.clear();
     this.pendingSubscriptionCancellations.clear();
     this.snapshotSubscribeGroups.clear();
+    for (const id of this.snapshotSuffixes.keys()) this.invalidateSuffix(id, new BrokerNotConnectedError("broker client closed"));
     if (this.socket) {
       this.socket.removeAllListeners();
       this.socket.destroy();
@@ -302,17 +476,21 @@ export class BrokerClient {
     params: unknown = {},
     opts: { timeoutMs?: number } = {},
   ): Promise<ControlResponse> {
+    return this.requestConnected(method, params, opts);
+  }
+
+  private requestConnected(method: string, params: unknown, opts: { timeoutMs?: number }, onResponse?: (response: ControlResponse) => void): Promise<ControlResponse> {
     if (this.state === "closed") {
       return Promise.reject(new BrokerNotConnectedError("broker client closed"));
     }
     if (!this.socket || this.state !== "connected") {
       return Promise.reject(new BrokerNotConnectedError());
     }
-    return this.sendRequest(method, params, opts);
+    return this.sendRequest(method, params, opts, onResponse);
   }
 
-  /** Only request() and the generation-scoped handshake may enter here. */
-  private sendRequest(method: string, params: unknown, opts: { timeoutMs?: number }): Promise<ControlResponse> {
+  /** Only connected requests and the generation-scoped handshake may enter here. */
+  private sendRequest(method: string, params: unknown, opts: { timeoutMs?: number }, onResponse?: (response: ControlResponse) => void): Promise<ControlResponse> {
     const id = this.nextId++;
     const req: ControlRequest = { id, method, params };
     let frame: Uint8Array;
@@ -335,7 +513,12 @@ export class BrokerClient {
               this.recordRequestTimeout();
             }, timeoutMs)
           : null;
-      this.pending.set(id, { resolve, reject, timer, method });
+      // Apply subscription state before dispatching the next frame in this read.
+      const settle = onResponse ? (response: ControlResponse) => {
+        try { onResponse(response); } catch (error) { reject(error); return; }
+        resolve(response);
+      } : resolve;
+      this.pending.set(id, { resolve: settle, reject, timer, method });
       this.socket!.write(frame, (writeErr) => {
         if (!writeErr) return;
         const p = this.pending.get(id);
@@ -406,7 +589,11 @@ export class BrokerClient {
    * Multiple subscribers per session are supported; each is called for every
    * frame routed to that session_id.
    */
-  subscribeOutput(sessionId: string, cb: OutputSubscriber): () => void {
+  subscribeOutput(sessionId: string, cb: OutputSubscriber, liveOnly = false): () => void {
+    return this.bindOutput(sessionId, cb, !liveOnly);
+  }
+
+  private bindOutput(sessionId: string, cb: OutputSubscriber, deliverPending: boolean): () => void {
     let set = this.outputSubs.get(sessionId);
     if (!set) {
       set = new Set();
@@ -417,7 +604,7 @@ export class BrokerClient {
     if (buffered) {
       this.pendingOutput.delete(sessionId);
       this.pendingOutputBytes.delete(sessionId);
-      for (const frame of buffered) {
+      if (deliverPending) for (const frame of buffered) {
         try { cb(frame); } catch { /* subscriber errors are isolated */ }
       }
     }
@@ -429,6 +616,20 @@ export class BrokerClient {
     };
   }
 
+  /** Raw death evidence for a viewer which independently fences its output.
+   * It never publishes lifecycle or tears down the canonical stream. */
+  observeExit(id: string, cb: EventSubscriber): () => void {
+    const observers = this.exitObservers.get(id) ?? new Set<EventSubscriber>();
+    this.exitObservers.set(id, observers);
+    observers.add(cb);
+    const parked = this.pendingExitEvents.get(id);
+    if (parked) cb(parked.event);
+    return () => {
+      observers.delete(cb);
+      if (!observers.size && this.exitObservers.get(id) === observers) this.exitObservers.delete(id);
+    };
+  }
+
   /** Number of distinct sessions with at least one output subscriber. */
   outputSubscriptionCount(): number {
     return this.outputSubs.size;
@@ -437,13 +638,13 @@ export class BrokerClient {
   /** Atomically snapshot and establish replay/live output on this connection. */
   async snapshotSubscribe(
     sessionId: string,
-    params: { scrollbackLines?: number; targetCols?: number; timeoutMs?: number } = {},
+    params: { scrollbackLines?: number; targetCols?: number; timeoutMs?: number; leaseOnly?: boolean } = {},
   ): Promise<BrokerSnapshotSubscription> {
     return this.atomicSnapshotSubscribe(
       sessionId,
       "snapshot_subscribe",
       snapshotRpcParams(sessionId, params),
-      params.timeoutMs,
+      params.timeoutMs, params.leaseOnly,
       payload => (payload.snapshot as Record<string, unknown> | undefined)?.seq,
     );
   }
@@ -456,7 +657,7 @@ export class BrokerClient {
    */
   async snapshotSubscribeAnsi(
     sessionId: string,
-    params: { scrollbackLines?: number; targetCols?: number; maxBytes: number; timeoutMs?: number },
+    params: { scrollbackLines?: number; targetCols?: number; maxBytes: number; timeoutMs?: number; leaseOnly?: boolean },
   ): Promise<BrokerSnapshotSubscription> {
     if (this.state === "connected" && this.snapshotAnsiUnsupportedGeneration === this.connectionGeneration) {
       throw new BrokerSubscribeError(UNKNOWN_METHOD, "snapshot_subscribe_ansi unsupported on this broker connection");
@@ -467,7 +668,7 @@ export class BrokerClient {
         sessionId,
         "snapshot_subscribe_ansi",
         { ...snapshotRpcParams(sessionId, params), max_bytes: params.maxBytes },
-        params.timeoutMs,
+        params.timeoutMs, params.leaseOnly,
         payload => payload.seq,
       );
     } catch (error: unknown) {
@@ -483,15 +684,19 @@ export class BrokerClient {
     method: string,
     rpcParams: Record<string, unknown>,
     timeoutMs: number | undefined,
+    leaseOnly: boolean | undefined,
     snapshotSeqOf: (payload: Record<string, unknown>) => unknown,
   ): Promise<BrokerSnapshotSubscription> {
     if (this.state !== "connected") throw new BrokerNotConnectedError();
     const owner = Symbol("snapshot subscription owner");
+    if (leaseOnly) this.beginManagedCut(sessionId, owner);
+    this.fencePriorDetach(sessionId);
+    // Joining this earlier RPC is not a wire operation after the snapshot.
+    const precedingPlain = this.pendingSubscriptions.get(sessionId);
     let group = this.snapshotSubscribeGroups.get(sessionId);
     if (!group) {
       group = {
-        priorOwner: this.snapshotSubscriptionOwners.get(sessionId),
-        wasActive: this.activeSubscriptions.has(sessionId),
+        priorOwner: this.activeSubscriptions.get(sessionId),
         hadSeq: this.activeSubscriptionSeq.has(sessionId),
         owners: new Set(),
         inFlight: 0,
@@ -504,18 +709,47 @@ export class BrokerClient {
     group.inFlight++;
     this.pendingUnsubscribes.delete(sessionId);
     this.pendingSubscriptionCancellations.delete(sessionId);
-    this.snapshotSubscriptionOwners.set(sessionId, owner);
-    this.activeSubscriptions.add(sessionId);
+    this.activeSubscriptions.set(sessionId, owner);
     if (!this.activeSubscriptionSeq.has(sessionId)) this.activeSubscriptionSeq.set(sessionId, undefined);
     let response: ControlResponse;
+    let claim: ReturnType<BrokerClient["claimSuffix"]> | undefined;
     try {
-      response = await this.request(method, rpcParams, { timeoutMs });
+      response = await this.requestConnected(method, rpcParams, { timeoutMs }, reply => {
+        if (reply.status !== "ok") {
+          if (this.managedCuts.get(sessionId)?.owner === owner) this.managedCuts.delete(sessionId);
+          return;
+        }
+        this.noteOutputRequest(sessionId);
+        if (!this.activeSubscriptions.has(sessionId)) return;
+        const seq = snapshotSeqOf((reply.payload ?? {}) as Record<string, unknown>);
+        const current = (reply.payload as Record<string, unknown>).current_seq;
+        this.acceptManagedCut(sessionId, owner, seq, { current });
+        const previous = this.activeSubscriptionSeq.get(sessionId);
+        if (typeof seq === "number" && Number.isSafeInteger(seq) && previous !== undefined && previous < BigInt(seq)) {
+          // Replacement aborts the old forwarder. Its consumers do not own
+          // this snapshot and cannot count the skipped interval as delivered.
+          this.reportReplayGap(sessionId, BigInt(seq), () => {
+            // If every joined plain observer just released, this accepted
+            // snapshot is the remaining owner, including the right to detach.
+            if (precedingPlain && this.activeSubscriptions.get(sessionId) === precedingPlain.owner) {
+              this.activeSubscriptions.set(sessionId, owner);
+            }
+          });
+        }
+        if (!this.activeSubscriptions.has(sessionId)) return;
+        claim = this.claimSuffix(sessionId, leaseOnly ? owner : undefined, typeof seq === "number" && Number.isSafeInteger(seq) ? BigInt(seq) : undefined);
+        const laterPlain = this.pendingSubscriptions.get(sessionId); // loss handlers may have subscribed
+        if (!laterPlain || laterPlain === precedingPlain) this.establishSubscriptionCut(sessionId, seq);
+      });
     } catch (error: unknown) {
+      this.noteOutputRequest(sessionId);
       this.settleSnapshotSubscribe(sessionId, group);
-      // Transport failure: the broker may or may not have installed the cut.
-      if (this.snapshotSubscriptionOwners.get(sessionId) === owner) {
-        this.clearSubscriptionState(sessionId);
-      }
+      // No response is not a refusal: the broker may already have installed
+      // the forwarder. Only the still-current managed claim can detach it.
+      this.failSubscriptionOwner(sessionId, owner, () => {
+        if (leaseOnly) void this.cancelSubscription(sessionId).catch(err => this.reportProtocolError(toError(err)));
+        else this.clearSubscriptionState(sessionId);
+      });
       throw error;
     }
     if (response.status !== "ok") {
@@ -525,16 +759,22 @@ export class BrokerClient {
     }
     group.lastSucceededOwner = owner;
     this.settleSnapshotSubscribe(sessionId, group);
-    const seq = snapshotSeqOf((response.payload ?? {}) as Record<string, unknown>);
-    if (typeof seq === "number" && Number.isSafeInteger(seq) && seq >= 0) {
-      const snapshotSeq = BigInt(seq);
-      const observed = this.activeSubscriptionSeq.get(sessionId);
-      this.activeSubscriptionSeq.set(sessionId, observed !== undefined && observed > snapshotSeq ? observed : snapshotSeq);
-    }
     return {
       response,
+      get pending() { return claim?.pending === true; },
+      discard: () => claim?.release(),
+      canReplayFrom: floor => !!claim?.canReplayFrom(floor),
+      shareFrom: (floor, cb) => {
+        if (!claim) throw new BrokerNotConnectedError("snapshot subscription no longer active");
+        return claim.shareFrom(floor, cb);
+      },
+      adopt: cb => {
+        if (!claim) throw new BrokerNotConnectedError("snapshot subscription no longer active");
+        return claim.adopt(cb);
+      },
       cancel: async () => {
-        if (this.snapshotSubscriptionOwners.get(sessionId) !== owner) {
+        claim?.release();
+        if (this.activeSubscriptions.get(sessionId) !== owner) {
           // A later call in this group owns the session for now. If it fails,
           // the broker cut is this one's again, so record the release for the
           // rollback to honor instead of handing ownership back.
@@ -544,7 +784,6 @@ export class BrokerClient {
           }
           return;
         }
-        this.snapshotSubscriptionOwners.delete(sessionId);
         await this.cancelSubscription(sessionId);
       },
     };
@@ -568,22 +807,25 @@ export class BrokerClient {
    * subscribe, a cancellation) has since taken over the session.
    */
   private rollbackSnapshotSubscribes(sessionId: string, group: SnapshotSubscribeGroup): void {
-    const currentOwner = this.snapshotSubscriptionOwners.get(sessionId);
+    const currentOwner = this.activeSubscriptions.get(sessionId);
     if (currentOwner === undefined || !group.owners.has(currentOwner)) return;
     if (group.lastSucceededOwner !== undefined) {
-      this.snapshotSubscriptionOwners.set(sessionId, group.lastSucceededOwner);
+      this.activeSubscriptions.set(sessionId, group.lastSucceededOwner);
       return;
     }
     if (group.releasedSuccess) {
       // The broker still holds the released success's cut; finish its cancel.
-      this.snapshotSubscriptionOwners.delete(sessionId);
       this.cancelSubscription(sessionId).catch((error: unknown) => this.reportProtocolError(toError(error)));
       return;
     }
-    if (group.priorOwner === undefined) this.snapshotSubscriptionOwners.delete(sessionId);
-    else this.snapshotSubscriptionOwners.set(sessionId, group.priorOwner);
-    if (!group.wasActive) this.activeSubscriptions.delete(sessionId);
+    if (group.priorOwner === undefined) this.activeSubscriptions.delete(sessionId);
+    else this.activeSubscriptions.set(sessionId, group.priorOwner);
+    if (group.priorFailure) {
+      group.priorFailure();
+      return;
+    }
     if (!group.hadSeq) this.activeSubscriptionSeq.delete(sessionId);
+    this.releaseExitIfComplete(sessionId);
   }
 
   /**
@@ -595,15 +837,18 @@ export class BrokerClient {
    *
    * `sinceSeq` matches the protocol field — pass it to ask for a replay from
    * the broker's cache after the given seq before it catches up to live.
+   * A caller that requires remote teardown on failure must request it here,
+   * not cancel by session ID after rejection: ownership can change meanwhile.
    */
   async subscribe(
     sessionId: string,
-    opts: { sinceSeq?: bigint; timeoutMs?: number } = {},
+    opts: { sinceSeq?: bigint; timeoutMs?: number; cancelOnFailure?: boolean; managed?: boolean } = {},
   ): Promise<ControlResponse> {
     if (this.state === "closed") {
       throw new BrokerNotConnectedError("broker client closed");
     }
     if (this.state !== "connected") {
+      if (opts.cancelOnFailure) this.failPlainSubscribe(sessionId, true);
       throw new BrokerNotConnectedError();
     }
     // A new consumer replaces a detach that was waiting for the initial
@@ -611,39 +856,49 @@ export class BrokerClient {
     // the shared stream after this caller reuses the in-flight subscription.
     this.pendingUnsubscribes.delete(sessionId);
     this.pendingSubscriptionCancellations.delete(sessionId);
-    this.snapshotSubscriptionOwners.delete(sessionId);
+    const pending = this.pendingSubscriptions.get(sessionId);
+    const owner = pending?.owner ?? Symbol("plain subscription owner");
+    this.activeSubscriptions.set(sessionId, owner);
     // The plain subscription now owns the session: later snapshot calls start
     // a fresh group whose prior state includes it. Late settles of the old
     // group no-op through the group identity / owner checks.
     this.snapshotSubscribeGroups.delete(sessionId);
-    this.activeSubscriptions.add(sessionId);
-    if (opts.sinceSeq !== undefined) {
-      // Take max(prev, sinceSeq): never lower the floor below what we've
-      // already observed via OUTPUT_BINARY frames. A caller passing a stale
-      // sinceSeq would otherwise force redundant replay on reconnect.
-      // The broker handles redundancy gracefully but the duplicate bytes
-      // are wasted work.
-      const prev = this.activeSubscriptionSeq.get(sessionId);
-      const next = prev !== undefined && prev > opts.sinceSeq ? prev : opts.sinceSeq;
-      this.activeSubscriptionSeq.set(sessionId, next);
-    } else if (!this.activeSubscriptionSeq.has(sessionId)) {
-      this.activeSubscriptionSeq.set(sessionId, undefined);
+    if (pending) {
+      if (opts.cancelOnFailure) pending.cancelOnFailure = true;
+      return pending.result;
     }
+    if (!this.activeSubscriptionSeq.has(sessionId)) this.activeSubscriptionSeq.set(sessionId, undefined);
+    // Direct callers retain their documented compatibility clamp. Managed
+    // readers need their exact floor: replay from before it can coalesce
+    // owed and unowed bytes in the same frame.
+    const sinceSeq = opts.managed ? opts.sinceSeq : this.wireReplayFloor(opts.sinceSeq);
+    if (opts.managed) this.beginManagedCut(sessionId, owner);
 
-    const pending = this.pendingSubscriptions.get(sessionId);
-    if (pending) return pending;
-
-    const attempt = this.issueSubscribe(sessionId, opts)
+    const retire = () => {
+      if (this.pendingSubscriptions.get(sessionId)?.owner === owner) this.pendingSubscriptions.delete(sessionId);
+    };
+    const accepted = (response: ControlResponse) => {
+      // With no since_seq the broker promises only bytes AFTER this cut.
+      // A replay subscriber still needs every promised frame through it.
+      const joining = this.snapshotSubscribeGroups.get(sessionId);
+      const stillOwnsStream = this.activeSubscriptions.get(sessionId) === owner ||
+        (joining?.priorOwner === owner && joining.lastSucceededOwner === undefined);
+      if (this.activeSubscriptions.has(sessionId) && stillOwnsStream) {
+        const current = (response.payload as Record<string, unknown> | undefined)?.current_seq;
+        const cut = sinceSeq ?? current;
+        this.acceptManagedCut(sessionId, owner, cut, sinceSeq === undefined ? undefined : { current });
+        this.establishSubscriptionCut(sessionId, cut);
+      }
+    };
+    const attempt = this.issueSubscribe(sessionId, owner, sinceSeq, { timeoutMs: opts.timeoutMs, retire, accepted })
       .catch((error: unknown) => {
-        this.clearSubscriptionState(sessionId);
+        if (!(error instanceof BrokerSubscribeError)) this.noteOutputRequest(sessionId);
+        retire(); // also covers timeouts/disconnect, which have no response frame
+        this.failSubscriptionOwner(sessionId, owner, () => this.failPlainSubscribe(sessionId, subscription.cancelOnFailure));
         throw error;
-      })
-      .finally(() => {
-        if (this.pendingSubscriptions.get(sessionId) === attempt) {
-          this.pendingSubscriptions.delete(sessionId);
-        }
       });
-    this.pendingSubscriptions.set(sessionId, attempt);
+    const subscription = { owner, result: attempt, cancelOnFailure: opts.cancelOnFailure === true };
+    this.pendingSubscriptions.set(sessionId, subscription);
     return attempt;
   }
 
@@ -662,7 +917,7 @@ export class BrokerClient {
     const pending = this.pendingSubscriptions.get(sessionId);
     if (pending) {
       let deferred!: Promise<void>;
-      deferred = pending.catch(() => undefined).then(async () => {
+      deferred = pending.result.catch(() => undefined).then(async () => {
         if (this.pendingUnsubscribes.get(sessionId) !== deferred) return;
         this.pendingUnsubscribes.delete(sessionId);
         await this.unsubscribe(sessionId, opts);
@@ -672,9 +927,10 @@ export class BrokerClient {
       return;
     }
 
+    // Queue the detach before exit callbacks can subscribe again.
+    const detach = this.state === "connected" ? this.detachOutput(sessionId, opts) : undefined;
     this.clearSubscriptionState(sessionId);
-    if (this.state !== "connected") return;
-    await this.request("unsubscribe", { session_id: sessionId }, opts);
+    await detach;
   }
 
   /**
@@ -692,10 +948,10 @@ export class BrokerClient {
     this.clearSubscriptionState(sessionId);
     try {
       const pending = this.pendingSubscriptions.get(sessionId);
-      if (pending) await pending.catch(() => undefined);
+      if (pending) await pending.result.catch(() => undefined);
       if (this.pendingSubscriptionCancellations.get(sessionId) !== cancellation) return;
       if (this.state !== "connected") return;
-      await this.request("unsubscribe", { session_id: sessionId }, opts);
+      await this.detachOutput(sessionId, opts);
     } catch (error: unknown) {
       // A failed forced unsubscribe leaves the broker's connection-local
       // forwarder live. Only this still-current cancellation may fail-close
@@ -730,12 +986,72 @@ export class BrokerClient {
     return this.activeSubscriptionSeq.get(sessionId);
   }
 
-  private clearSubscriptionState(sessionId: string): void {
-    this.snapshotSubscriptionOwners.delete(sessionId);
+  private beginManagedCut(id: string, owner: symbol): void {
+    this.managedCuts.set(id, { owner, attempt: owner, reused: this.mayHaveQueuedOutput(id), progress: { kind: "acquiring" } });
+  }
+
+  /** A pending initial live request can be joined. Its identity survives
+   * acceptance, but never recovery, even after the replay catches up. */
+  liveAttempt(id: string): symbol | undefined {
+    const cut = this.managedCuts.get(id);
+    if (!this.isConnected() || !cut || cut.progress.kind === "recovering") return undefined;
+    if (cut.progress.kind === "replay" && (cut.progress.watermark === undefined ||
+      (this.outputSequence(id) ?? -1n) < cut.progress.watermark)) return undefined;
+    return cut.attempt;
+  }
+
+  private acceptManagedCut(id: string, owner: symbol, seq: unknown, replay?: { current: unknown }): void {
+    const cut = this.managedCuts.get(id);
+    if (cut?.owner !== owner) return;
+    const floor = typeof seq === "bigint" ? seq : safeWireSeq(seq);
+    if (cut.reused && floor === undefined) {
+      throw new BrokerSubscribeError("invalid_cut", "cannot order queued output without a valid cut");
+    }
+    cut.progress = replay ? { kind: "replay", floor, watermark: safeWireSeq(replay.current) } : { kind: "live", floor };
+  }
+
+  private establishSubscriptionCut(sessionId: string, seq: unknown): void {
+    if (typeof seq !== "bigint" && (typeof seq !== "number" || !Number.isSafeInteger(seq) || seq < 0)) return;
+    const cut = BigInt(seq);
+    const observed = this.activeSubscriptionSeq.get(sessionId);
+    if (observed === undefined || observed < cut) this.activeSubscriptionSeq.set(sessionId, cut);
+    this.releaseExitIfComplete(sessionId);
+  }
+
+  private failPlainSubscribe(sessionId: string, cancelOnFailure: boolean): void {
+    // Unlike recovery's synchronous loss callback, plain callers learn of loss
+    // through promise rejection. Capture only this owner's terminal event and
+    // deliver it after those rejection handlers have unwound their subscribers.
+    const exit = this.pendingExitEvents.get(sessionId);
+    this.pendingExitEvents.delete(sessionId);
+    if (cancelOnFailure) {
+      void this.cancelSubscription(sessionId).catch(err => this.reportProtocolError(toError(err)));
+    } else {
+      this.clearSubscriptionState(sessionId);
+    }
+    if (exit) setImmediate(() => {
+      // Rejection handlers may have acquired a fresh replay. The terminal
+      // fact survives failure; its watermark still fences that replacement.
+      this.pendingExitEvents.set(sessionId, exit);
+      this.releaseExitIfComplete(sessionId);
+    });
+  }
+
+  private clearSubscriptionState(sessionId: string, notifyLoss?: () => void): void {
+    this.invalidateSuffix(sessionId, new BrokerNotConnectedError("snapshot subscription ended before adoption"));
     this.activeSubscriptions.delete(sessionId);
+    this.managedCuts.delete(sessionId);
     this.activeSubscriptionSeq.delete(sessionId);
     this.pendingOutput.delete(sessionId);
     this.pendingOutputBytes.delete(sessionId);
+    const exit = this.pendingExitEvents.get(sessionId);
+    this.pendingExitEvents.delete(sessionId);
+    try { notifyLoss?.(); } finally {
+      if (exit) {
+        this.pendingExitEvents.set(sessionId, exit);
+        this.releaseExitIfComplete(sessionId);
+      }
+    }
   }
 
   // ── Internals ──
@@ -762,15 +1078,23 @@ export class BrokerClient {
   private async handleConnect(sock: net.Socket): Promise<void> {
     if (this.socket !== sock || this.state !== "connecting") return;
     this.state = "verifying";
+    this.quiescentUnsubscribe = false;
+    this.outputHistory.clear();
+    this.outputHistorySaturated = false;
+    for (const cut of this.managedCuts.values()) {
+      cut.reused = false; // no output crosses sockets
+      cut.progress = { kind: "recovering" };
+    }
     const generation = ++this.connectionGeneration;
     const current = () => this.socket === sock && !sock.destroyed && this.connectionGeneration === generation && this.state === "verifying";
     // Fresh connection starts with a clean breaker counter — stale timeouts
     // from the previous (now dead) socket must not bias this one.
     this.consecutiveRequestTimeouts = 0;
     try {
-      await this.verifyConnectionCb?.((method, params = {}, opts = {}) => current()
+      const handshake = await this.verifyConnectionCb?.((method, params = {}, opts = {}) => current()
         ? this.sendRequest(method, params, opts)
         : Promise.reject(new BrokerNotConnectedError("broker handshake generation expired")));
+      if (current()) this.quiescentUnsubscribe = handshake?.quiescentUnsubscribe === true;
     } catch (error) {
       if (current()) {
         this.reportProtocolError(toError(error));
@@ -791,56 +1115,195 @@ export class BrokerClient {
     // unsubscribe) doesn't trip the iterator. Errors are surfaced through
     // onResubscribeError but never thrown — the connection stays up.
     if (this.activeSubscriptions.size > 0) {
-      const ids = Array.from(this.activeSubscriptions);
-      for (const sessionId of ids) {
-        const sinceSeq = this.activeSubscriptionSeq.get(sessionId);
-        this.issueSubscribe(sessionId, { sinceSeq }).catch((err) => {
-          if (this.connectionGeneration !== generation || this.state !== "connected") return;
-          this.clearSubscriptionState(sessionId);
-          if (this.onResubscribeErrorCb) {
-            try {
-              this.onResubscribeErrorCb(sessionId, toError(err));
-            } catch {
-              // swallow — resubscribe-error callbacks must not crash transport
-            }
-          }
-        });
-      }
+      for (const [sessionId, owner] of Array.from(this.activeSubscriptions)) this.recoverSubscription(sessionId, owner);
     }
   }
 
-  private issueSubscribe(
-    sessionId: string,
-    opts: { sinceSeq?: bigint; timeoutMs?: number },
-  ): Promise<ControlResponse> {
-    const params: Record<string, unknown> = { session_id: sessionId };
-    if (opts.sinceSeq !== undefined) {
-      // Protocol field is JSON number (broker expects u64). Guard against
-      // bigint→Number precision loss past MAX_SAFE_INTEGER.
-      const maxSafeSeq = BigInt(Number.MAX_SAFE_INTEGER);
-      if (opts.sinceSeq > maxSafeSeq) {
-        process.emitWarning(
-          `[broker-client] sinceSeq=${opts.sinceSeq} exceeds Number.MAX_SAFE_INTEGER; clamping subscribe.since_seq to ${Number.MAX_SAFE_INTEGER}`,
-        );
-        params.since_seq = Number.MAX_SAFE_INTEGER;
-      } else {
-        params.since_seq = Number(opts.sinceSeq);
-      }
+  private failSubscriptionOwner(sessionId: string, owner: symbol, fail: () => void): void {
+    if (this.activeSubscriptions.get(sessionId) === owner) {
+      fail();
+      return;
     }
-    return this.request("subscribe", params, { timeoutMs: opts.timeoutMs }).then((resp) => {
+    const group = this.snapshotSubscribeGroups.get(sessionId);
+    if (group?.priorOwner === owner) group.priorFailure = fail;
+  }
+
+  private recoverSubscription(sessionId: string, owner: symbol): void {
+    const generation = this.connectionGeneration;
+    const sinceSeq = this.activeSubscriptionSeq.get(sessionId);
+    const failed = (error: unknown) => {
+      if (this.connectionGeneration === generation && this.state === "connected") this.loseStream(sessionId, owner, toError(error));
+    };
+    const cut = this.managedCuts.get(sessionId);
+    if (cut?.owner === owner) {
+      if (sinceSeq === undefined) {
+        failed(new BrokerSubscribeError("replay_truncated", "managed recovery has no exact replay floor"));
+        return;
+      }
+      cut.attempt = Symbol("output recovery");
+      cut.progress = { kind: "recovering" };
+    }
+    this.issueSubscribe(sessionId, owner, sinceSeq, {
+      rejected: failed,
+      accepted: response => this.acceptManagedCut(sessionId, owner, sinceSeq, {
+        current: (response.payload as Record<string, unknown> | undefined)?.current_seq,
+      }),
+    }).catch(error => {
+      // Broker rejections are handled in frame order. Transport failures have
+      // no response frame and arrive through the request promise instead.
+      if (!(error instanceof BrokerSubscribeError) && this.connectionGeneration === generation) {
+        this.noteOutputRequest(sessionId);
+        failed(error);
+      }
+    });
+  }
+
+  private loseStream(sessionId: string, owner: symbol, error: Error): void {
+    const exit = this.pendingExitEvents.get(sessionId);
+    this.pendingExitEvents.delete(sessionId);
+    this.invalidateSuffix(sessionId, error);
+    this.failSubscriptionOwner(sessionId, owner, () => {
+      void this.cancelSubscription(sessionId).catch(err => this.reportProtocolError(toError(err)));
+    });
+    try { this.onResubscribeErrorCb?.(sessionId, error); } catch { /* subscriber isolation */ }
+    if (exit) {
+      this.pendingExitEvents.set(sessionId, exit);
+      this.releaseExitIfComplete(sessionId);
+    }
+  }
+
+  private invalidateSuffix(sessionId: string, error: Error): void {
+    const suffix = this.snapshotSuffixes.get(sessionId);
+    if (!suffix) return;
+    this.snapshotSuffixes.delete(sessionId);
+    for (const reader of suffix.readers) {
+      reader.cursor = undefined;
+      reader.loss = error;
+    }
+    suffix.readers.clear();
+  }
+
+  private claimSuffix(sessionId: string, leaseOwner: symbol | undefined, cut: bigint | undefined) {
+    const suffix: SnapshotSuffix = this.snapshotSuffixes.get(sessionId) ?? { tail: { offset: 0n }, readers: new Set(), through: cut };
+    suffix.leaseOwner = leaseOwner;
+    this.snapshotSuffixes.set(sessionId, suffix);
+    const reader: SuffixReader = { cursor: suffix.tail };
+    suffix.readers.add(reader);
+    const release = () => {
+      reader.cursor = undefined;
+      suffix.readers.delete(reader);
+      if (!suffix.readers.size && this.snapshotSuffixes.get(sessionId) === suffix) this.snapshotSuffixes.delete(sessionId);
+    };
+    const cursorAt = (floor: bigint): SuffixCursor | undefined => {
+      if (cut === undefined || floor < cut || !reader.cursor) return undefined;
+      let cursor: SuffixCursor = reader.cursor;
+      if (floor === cut) return cursor;
+      while (cursor.next) {
+        const { frame, tail } = cursor.next;
+        if (frame.seq === floor) return tail;
+        if (frame.seq > floor) break; // no byte offset inside a coalesced frame
+        cursor = tail;
+      }
+      return undefined;
+    };
+    const bind = (cursor: SuffixCursor | undefined, cb: OutputSubscriber, transfer: boolean) => {
+      if (reader.loss) throw reader.loss;
+      if (!cursor) throw new BrokerSubscribeError("replay_truncated", "snapshot boundary not retained");
+      const off = this.bindOutput(sessionId, cb, false);
+      if (transfer) release();
+      try {
+        while (cursor.next) {
+          cb(cursor.next.frame);
+          cursor = cursor.next.tail;
+        }
+        return off;
+      } catch (error) {
+        off();
+        throw error;
+      }
+    };
+    return {
+      release,
+      get pending() { return reader.cursor !== undefined; },
+      canReplayFrom: (floor: bigint) => !!cursorAt(floor),
+      shareFrom: (floor: bigint, cb: OutputSubscriber) => bind(cursorAt(floor), cb, false),
+      adopt: (cb: OutputSubscriber) => bind(reader.cursor, cb, true),
+    };
+  }
+
+  private retainSuffixFrame(sessionId: string, suffix: SnapshotSuffix, frame: OutputBinaryFrame): void {
+    // Charge at least one unit so empty frames cannot grow the chain without bound.
+    const next = { offset: suffix.tail.offset + BigInt(Math.max(1, frame.data.byteLength)) };
+    const oldestAllowed = next.offset - BigInt(PENDING_OUTPUT_MAX_BYTES_PER_SESSION);
+    for (const reader of suffix.readers) {
+      // Readers are inserted at the current tail, in nondecreasing offset order.
+      if (reader.cursor!.offset >= oldestAllowed) break;
+      reader.loss = new BrokerSubscribeError("replay_truncated", "pending snapshot exceeded output budget");
+      reader.cursor = undefined;
+      suffix.readers.delete(reader);
+    }
+    if (!suffix.readers.size) {
+      this.snapshotSuffixes.delete(sessionId);
+      return;
+    }
+    suffix.tail.next = { frame, tail: next };
+    suffix.tail = next;
+    if (suffix.through === undefined || suffix.through < frame.seq) suffix.through = frame.seq;
+  }
+
+  private reportReplayGap(sessionId: string, through: bigint | undefined, releaseUnused: () => void): void {
+    const captured = this.snapshotSuffixes.get(sessionId)?.through;
+    if (through === undefined || captured === undefined || captured < through) {
+      this.invalidateSuffix(sessionId, new BrokerSubscribeError("replay_truncated", "snapshot suffix unavailable"));
+    }
+    try { this.onReplayTruncatedCb?.(sessionId, through, releaseUnused); } catch { /* subscriber isolation */ }
+  }
+
+  private wireReplayFloor(sinceSeq: bigint | undefined): number | undefined {
+    if (sinceSeq === undefined) return undefined;
+    if (sinceSeq > BigInt(Number.MAX_SAFE_INTEGER)) {
+      process.emitWarning(`[broker-client] sinceSeq=${sinceSeq} exceeds Number.MAX_SAFE_INTEGER; clamping subscribe.since_seq to ${Number.MAX_SAFE_INTEGER}`);
+      return Number.MAX_SAFE_INTEGER;
+    }
+    return Number(sinceSeq);
+  }
+
+  private issueSubscribe(sessionId: string, owner: symbol, sinceSeq: number | bigint | undefined, attempt: {
+    timeoutMs?: number;
+    retire?: () => void;
+    accepted?: (response: ControlResponse) => void;
+    rejected?: (error: BrokerSubscribeError) => void;
+  }): Promise<ControlResponse> {
+    // The protocol requires a JSON number, not a quoted decimal. JSON.rawJSON
+    // emits its exact integer token even beyond the JavaScript number range.
+    this.fencePriorDetach(sessionId);
+    const params = { session_id: sessionId, since_seq: typeof sinceSeq !== "bigint" ? sinceSeq
+      : sinceSeq <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(sinceSeq)
+      : (JSON as JSON & { rawJSON(source: string): unknown }).rawJSON(sinceSeq.toString()) };
+    return this.requestConnected("subscribe", params, { timeoutMs: attempt.timeoutMs }, resp => {
+      // A callback triggered by this reply can subscribe again in the same read.
+      // It must not join this request, even when this reply is a truncated success.
+      attempt.retire?.();
       if (resp.status !== "ok") {
-        throw new BrokerSubscribeError(
+        const error = new BrokerSubscribeError(
           resp.error?.code ?? "unknown",
           resp.error?.message ?? "broker returned an error response",
         );
+        attempt.rejected?.(error);
+        throw error;
       }
-      if (
-        (resp.payload as Record<string, unknown> | undefined)?.replay_truncated === true &&
-        this.onReplayTruncatedCb
-      ) {
-        try { this.onReplayTruncatedCb(sessionId); } catch { /* swallow */ }
+      this.noteOutputRequest(sessionId);
+      const payload = resp.payload as Record<string, unknown> | undefined;
+      if (payload?.replay_truncated === true) {
+        const seq = payload.current_seq;
+        this.reportReplayGap(sessionId, typeof seq === "number" && Number.isSafeInteger(seq) && seq >= 0 ? BigInt(seq) : undefined, () => {
+          if (this.snapshotSuffixes.has(sessionId)) return; // an accepted cut still has a reader
+          this.failSubscriptionOwner(sessionId, owner, () => {
+            void this.cancelSubscription(sessionId).catch(err => this.reportProtocolError(toError(err)));
+          });
+        });
       }
-      return resp;
+      attempt.accepted?.(resp);
     });
   }
 
@@ -865,6 +1328,7 @@ export class BrokerClient {
     if (this.state !== "closed") this.state = "idle";
     this.socket = null;
     this.inputBackpressured = false;
+    for (const fail of this.outputConnections.keys()) fail(new BrokerNotConnectedError("primary broker connection lost"));
     this.failPending(new BrokerNotConnectedError("broker disconnected"));
     if (wasConnected) {
       try {
@@ -882,12 +1346,72 @@ export class BrokerClient {
   }
 
   private releaseExitIfComplete(sessionId: string): void {
+    if (this.publishingOutput.has(sessionId)) return;
+    this.notifyParentProgress?.();
     const pending = this.pendingExitEvents.get(sessionId);
     if (!pending) return;
     const delivered = this.activeSubscriptionSeq.get(sessionId) ?? 0n;
-    if (delivered < pending.finalSeq) return;
+    if (this.activeSubscriptions.has(sessionId) && delivered < pending.finalSeq) return;
+    for (const { id, child } of this.outputConnections.values()) {
+      if (id === sessionId && (child.outputSequence(id) ?? 0n) < pending.finalSeq) return;
+    }
     this.pendingExitEvents.delete(sessionId);
     this.emitEvent(pending.event);
+  }
+
+  private offerOutput(frame: { value: OutputBinaryFrame }): void {
+    const sessionId = frame.value.sessionId;
+    const gate = this.managedCuts.get(sessionId);
+    if (gate) {
+      const p = gate.progress;
+      if (p.kind === "live" || p.kind === "replay") {
+        if (p.floor !== undefined && frame.value.seq <= p.floor) return;
+        if (gate.reused) {
+          // Only serialized, detached live/snapshot cuts reuse this socket.
+          // Old in-flight binaries end at or before the accepted floor; the
+          // FIFO output queue puts every older lag notice before this frame.
+          gate.reused = false;
+          const history = this.outputHistory.get(sessionId);
+          if (history) history.possibleDrops = 1;
+        }
+      } else return; // this producer cannot send output until its reply is written
+    }
+    if (this.activeSubscriptions.has(sessionId)) {
+      const prev = this.activeSubscriptionSeq.get(sessionId);
+      if (prev === undefined || frame.value.seq > prev) {
+        this.activeSubscriptionSeq.set(sessionId, frame.value.seq);
+      }
+    }
+    const suffix = this.snapshotSuffixes.get(sessionId);
+    if (suffix) this.retainSuffixFrame(sessionId, suffix, frame.value);
+    const subs = this.outputSubs.get(sessionId);
+    if (!subs) {
+      if (suffix?.leaseOwner) {
+        if (!suffix.readers.size) {
+          this.loseStream(sessionId, suffix.leaseOwner, new BrokerSubscribeError("replay_truncated", "last pending snapshot exceeded output budget"));
+        }
+      } else if (!gate && this.activeSubscriptions.has(sessionId)) {
+        // Raw first-bind buffering is never a successor to a managed lease.
+        const bytes = this.pendingOutputBytes.get(sessionId) ?? 0;
+        if (bytes + frame.value.data.byteLength <= PENDING_OUTPUT_MAX_BYTES_PER_SESSION) {
+          const buffered = this.pendingOutput.get(sessionId) ?? [];
+          buffered.push(frame.value);
+          this.pendingOutput.set(sessionId, buffered);
+          this.pendingOutputBytes.set(sessionId, bytes + frame.value.data.byteLength);
+        } else {
+          this.clearSubscriptionState(sessionId, () => this.onReplayTruncatedCb?.(sessionId));
+        }
+      }
+      return;
+    }
+    for (const cb of Array.from(subs)) {
+      if (!subs.has(cb)) continue; // respect a synchronous detach
+      try {
+        cb(frame.value);
+      } catch {
+        // subscriber errors are isolated; transport stays up
+      }
+    }
   }
 
   private dispatch(frame: Frame): void {
@@ -909,38 +1433,20 @@ export class BrokerClient {
         return;
       }
       case FRAME_KIND_OUTPUT_BINARY: {
-        const sessionId = frame.value.sessionId;
-        if (this.activeSubscriptions.has(sessionId)) {
-          const prev = this.activeSubscriptionSeq.get(sessionId);
-          if (prev === undefined || frame.value.seq > prev) {
-            this.activeSubscriptionSeq.set(sessionId, frame.value.seq);
+        const id = frame.value.sessionId;
+        const publishing = this.publishingOutput;
+        const nested = publishing.has(id);
+        // Closing the child inside a recipient callback must not remove the
+        // primary's publication guard or strand the deferred exit.
+        const parent = this.notifyParentProgress;
+        publishing.add(id);
+        try { this.offerOutput(frame); } finally {
+          if (!nested) {
+            publishing.delete(id);
+            this.releaseExitIfComplete(id);
+            if (parent && !this.notifyParentProgress) parent();
           }
         }
-        const subs = this.outputSubs.get(sessionId);
-        if (!subs) {
-          if (this.activeSubscriptions.has(sessionId)) {
-            const bytes = this.pendingOutputBytes.get(sessionId) ?? 0;
-            if (bytes + frame.value.data.byteLength <= PENDING_OUTPUT_MAX_BYTES_PER_SESSION) {
-              const buffered = this.pendingOutput.get(sessionId) ?? [];
-              buffered.push(frame.value);
-              this.pendingOutput.set(sessionId, buffered);
-              this.pendingOutputBytes.set(sessionId, bytes + frame.value.data.byteLength);
-            } else {
-              this.clearSubscriptionState(sessionId);
-              this.onReplayTruncatedCb?.(sessionId);
-            }
-          }
-          this.releaseExitIfComplete(sessionId);
-          return;
-        }
-        for (const cb of subs) {
-          try {
-            cb(frame.value);
-          } catch {
-            // subscriber errors are isolated; transport stays up
-          }
-        }
-        this.releaseExitIfComplete(sessionId);
         return;
       }
       case FRAME_KIND_EVENT: {
@@ -950,30 +1456,40 @@ export class BrokerClient {
         if (ev.event === "subscription_dropped" && typeof ev.session_id === "string") {
           const sessionId = ev.session_id as string;
           const lagged = typeof ev.lagged === "number" ? ev.lagged as number : 0;
-          if (this.activeSubscriptions.has(sessionId) && this.state === "connected") {
-            const sinceSeq = this.activeSubscriptionSeq.get(sessionId);
-            const generation = this.connectionGeneration;
-            this.issueSubscribe(sessionId, { sinceSeq }).catch((err) => {
-              if (this.connectionGeneration !== generation || this.state !== "connected") return;
-              this.clearSubscriptionState(sessionId);
-              if (this.onResubscribeErrorCb) {
-                try { this.onResubscribeErrorCb(sessionId, toError(err)); } catch { /* swallow */ }
-              }
-            });
+          const owner = this.activeSubscriptions.get(sessionId);
+          const managed = this.managedCuts.get(sessionId);
+          const history = this.outputHistory.get(sessionId);
+          const possibleDrops = history?.possibleDrops;
+          if (history && history.possibleDrops > 0) history.possibleDrops--;
+          if (managed && managed.owner === owner) {
+            // No output from the new producer can precede its written reply.
+            if (managed.progress.kind === "acquiring" || managed.progress.kind === "recovering") return;
+            if (managed.reused && possibleDrops !== 1) {
+              // The notice could be older than this cut. A same-socket
+              // replacement might coalesce bytes from a still-live producer
+              // with its replay. Neither the floor nor the notice identifies it.
+              this.loseStream(sessionId, managed.owner, new BrokerSubscribeError("replay_truncated", "output drop generation unavailable"));
+              return;
+            }
+            managed.reused = false; // this producer ended; the output FIFO is drained through its notice
           }
+          if (owner && this.state === "connected") this.recoverSubscription(sessionId, owner);
           if (this.onSubscriptionDroppedCb) {
             try { this.onSubscriptionDroppedCb(sessionId, lagged); } catch { /* swallow */ }
           }
           return;
         }
+        if (ev.event === "session_exited" && typeof ev.session_id === "string") {
+          for (const cb of Array.from(this.exitObservers.get(ev.session_id) ?? [])) {
+            try { cb(ev); } catch (error) { this.reportProtocolError(toError(error)); }
+          }
+        }
         if (ev.event === "session_exited" && typeof ev.session_id === "string" && typeof ev.final_seq === "string") {
           try {
             const finalSeq = BigInt(ev.final_seq);
-            if (this.activeSubscriptions.has(ev.session_id)) {
-              this.pendingExitEvents.set(ev.session_id, { event: ev, finalSeq });
-              this.releaseExitIfComplete(ev.session_id);
-              return;
-            }
+            this.pendingExitEvents.set(ev.session_id, { event: ev, finalSeq });
+            this.releaseExitIfComplete(ev.session_id);
+            return;
           } catch {
             // Older/malformed final_seq values fall through to compatibility delivery.
           }

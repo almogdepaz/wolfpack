@@ -95,7 +95,7 @@ test("a reservation arms no-progress and a generic send exception retains every 
   let reservedDeadline: number | undefined;
   const service = createChildEventDelivery({ hostEnvelope: async () => ({ kind: "unsupported" }),
     send: async () => { reservedDeadline = f.runtime.testHooks!.snapshot().timerAt; throw new Error("before any PTY byte"); },
-    typedNotesEnabled: () => true, lastViewerInputAt: () => undefined, now: f.now, continuation: f.runtime,
+    typedNotesEnabled: () => true, lastViewerInputAt: () => undefined, childEventConsumed: () => false, now: f.now, continuation: f.runtime,
     resolveParent: () => ({ sessionId: f.owner, name: "owner", alive: true, runtimeState: { state: "idle", authority: "program", freshness: "fresh", stale: false } }) });
   try { await service.flush(f.owner); await f.runtime.idle(); }
   finally { service.dispose(); }
@@ -109,7 +109,7 @@ for (const guardAt of [1, 2]) for (const throws of [false, true]) test(`real bac
   const backend = Object.create(BrokerBackend.prototype) as BrokerBackend;
   Object.assign(backend, {
     client: { writeInput: (_id: string, data: Uint8Array) => { bytes.push(new TextDecoder().decode(data)); } },
-    onSessionLifecycleById: () => () => {}, registerOutputSubscriber: () => ({ ready: Promise.resolve({ ok: true }), unsubscribe: () => {} }),
+    onSessionLifecycleById: () => () => {}, registerOutputSubscriber: () => ({ ready: Promise.resolve({ ok: true }), unsubscribe: () => {}, canAuthorizeInput: () => true }),
     claudeWriteTails: new Map(), idToInfo: new Map([[f.owner, { name: "owner", alive: true }]]), separateEnter: () => true,
     onProgramStatusById: () => () => {}, rootProgramStatusWithin: async () => ({ alive: true, record: { id: "", state: "idle", updatedAtMs: 1 } }),
   });
@@ -123,7 +123,7 @@ for (const guardAt of [1, 2]) for (const throws of [false, true]) test(`real bac
   };
   const service = createChildEventDelivery({ hostEnvelope: async () => ({ kind: "unsupported" }),
     send: (id, name, text, guard) => backend.sendAndObserveSubmission(id, { sessionName: name, text, noEnter: false, observeMs: 2000, ensureSubmitted: true, writeGuard: guard }),
-    typedNotesEnabled: () => true, lastViewerInputAt: () => undefined, now: f.now, continuation: f.runtime,
+    typedNotesEnabled: () => true, lastViewerInputAt: () => undefined, childEventConsumed: () => false, now: f.now, continuation: f.runtime,
     resolveParent: () => f.runtime.parent(f.owner) });
   try { await service.flush(f.owner); await f.runtime.idle(); }
   finally { service.dispose(); f.store.get = get; }

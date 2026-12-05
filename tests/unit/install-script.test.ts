@@ -1063,6 +1063,17 @@ describe("install.sh release binary staging", () => {
     expect(installerStagingDirectories(fixture.installDir)).toEqual([]);
   });
 
+  test("reports a failed PATH link without declaring the installation failed", () => {
+    const fixture = prepareFixture();
+    writeExecutable(join(fixture.bin, "ln"), "#!/bin/sh\nexit 1\n");
+    const result = runInstaller(fixture, { PATH: `${fixture.bin}:/usr/bin:/bin` });
+
+    expect(result.status).toBe(0);
+    expect(existsSync(join(fixture.systemBin, "wolfpack"))).toBe(false);
+    expect(result.stdout).not.toContain("Symlinked to");
+    expect(result.stdout).toContain(`export PATH="${fixture.installDir}:$PATH"`);
+  });
+
   test("preserves a foreign wolfpack command and never invokes it for setup", () => {
     const fixture = prepareFixture();
     const foreignWolfpack = join(fixture.bin, "wolfpack");

@@ -86,9 +86,9 @@ export interface SessionBackend {
   /** One request-triggered status seed; never called by continuation evaluation or timers. */
   seedContinuationSession?(sessionId: string): Promise<ContinuationSessionSeed>;
   listIdentities(): Promise<Record<string, PublicSessionIdentity>>;
-  inspectSession(selector: string): Promise<SessionInspectionResult>;
+  inspectSession(selector: string, options?: { exactId: true }): Promise<SessionInspectionResult>;
   /** Observe raw lifecycle facts for an exact UUID, even before any name cache is populated. */
-  onSessionLifecycleById(sessionId: string, cb: (event: SessionLifecycleEvent) => void): () => void;
+  onSessionLifecycleById(sessionId: string, cb: (event: SessionLifecycleEvent) => void, delivery?: "observed"): () => void;
   createSession(
     name: string,
     cwd: string,
@@ -128,7 +128,7 @@ export interface SessionBackend {
  *    the client can show a broker-down state instead of a frozen terminal.
  */
 export type SessionLifecycleEvent =
-  | { kind: "exited"; exitCode?: number; signal?: number }
+  | { kind: "exited"; exitCode?: number; signal?: number; finalSeq?: bigint }
   | { kind: "replay_truncated" }
   | { kind: "broker_unavailable" };
 
@@ -160,10 +160,12 @@ export type SessionDataUnsubscribe = (() => void) & {
 };
 
 export interface SessionAttachLease {
+  /** A legacy cut requests replay only when activated; an atomic cut already owns its stream. */
+  readonly kind: "atomic" | "legacy";
   readonly prefill: SessionPrefill;
   /** Consume the lease by transferring its live stream to this subscriber. */
   activate(
-    cb: (data: Uint8Array) => void,
+    cb: (data: Uint8Array, seq?: bigint) => void,
     opts: { readonly onSubscribeError: (err: unknown) => void },
   ): SessionDataUnsubscribe | null;
   /** Release an unactivated lease. Idempotent; a consumed lease is unchanged. */
@@ -196,8 +198,9 @@ export interface PtyBackendMethods {
    * Async because the broker sources prefill from a snapshot RPC.
    */
   getSessionPrefill(name: string, cols?: number, options?: SessionPrefillOptions): SessionPrefill | Promise<SessionPrefill>;
-  /** Own an atomic snapshot/live cut until the caller activates or cancels it. */
-  beginSessionAttach(name: string, cols?: number, options?: SessionPrefillOptions): Promise<SessionAttachLease>;
+  /** Own an atomic snapshot/live cut until activation or cancellation.
+   * Bind lifecycle observation to its exact ID before issuing the capture RPC. */
+  beginSessionAttach(name: string, cols?: number, options?: SessionPrefillOptions, onResolved?: (id: string) => void): Promise<SessionAttachLease>;
   isSessionAlive(name: string): boolean;
   /**
    * Register a lifecycle callback for a session (currently: exit only).

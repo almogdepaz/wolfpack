@@ -5,7 +5,7 @@ const { MockBackend } = await import("../../../src/server/mock-backend.ts");
 const { createServerContext } = await import("../../../src/server/context.ts");
 const { defaultEventBus } = await import("../../../src/event-bus.ts");
 const { BrokerBackend } = await import("../../../src/server/broker-backend.ts");
-const { listParentNotifications } = await import("../../../src/server/parent-inbox.ts");
+const { isChildEventConsumed, listParentNotifications } = await import("../../../src/server/parent-inbox.ts");
 const { PROGRAM_STATUS_STATE } = await import("../../../src/program-status-contract.ts");
 const { SESSION_SEND_DELIVERY, SESSION_SEND_OUTCOME } = await import("../../../src/session-send-contract.ts");
 
@@ -63,6 +63,7 @@ test("a queued typed note keeps the observer running and reaches the parent once
     },
     typedNotesEnabled: () => true,
     lastViewerInputAt: () => undefined,
+    childEventConsumed: isChildEventConsumed,
     now: Date.now,
   });
   try {

@@ -19,7 +19,18 @@ export interface ParentNotification {
 export const PARENT_INBOX_BOOT_ID = randomUUID();
 
 const MAX_PARENT_NOTIFICATIONS = 100;
-const inboxes = new Map<string, { nextSeq: number; notifications: ParentNotification[] }>();
+interface ParentInbox {
+  nextSeq: number;
+  notifications: ParentNotification[];
+  /**
+   * Sequences of retained child events that the parent itself already received
+   * (`agent wait`). Push delivery must not repeat them. A subset of the
+   * retained sequences, so it shares the inbox bound.
+   */
+  consumedSeqs: Set<number>;
+}
+
+const inboxes = new Map<string, ParentInbox>();
 
 /**
  * Append one entry. `describeChildEvent` builds the structured child event from
@@ -32,7 +43,7 @@ export function appendParentNotification(
 ): Pick<ParentNotification, "seq" | "at" | "childEvent"> {
   let inbox = inboxes.get(parentSessionId);
   if (!inbox) {
-    inbox = { nextSeq: 1, notifications: [] };
+    inbox = { nextSeq: 1, notifications: [], consumedSeqs: new Set() };
     inboxes.set(parentSessionId, inbox);
   }
   const seq = inbox.nextSeq++;
@@ -40,7 +51,10 @@ export function appendParentNotification(
   const childEvent = describeChildEvent?.(seq, at);
   const entry: ParentNotification = { ...notification, seq, at, ...(childEvent && { childEvent }) };
   inbox.notifications.push(entry);
-  if (inbox.notifications.length > MAX_PARENT_NOTIFICATIONS) inbox.notifications.shift();
+  if (inbox.notifications.length > MAX_PARENT_NOTIFICATIONS) {
+    const evicted = inbox.notifications.shift();
+    if (evicted) inbox.consumedSeqs.delete(evicted.seq);
+  }
   return { seq, at, ...(childEvent && { childEvent }) };
 }
 
@@ -48,6 +62,28 @@ export function listParentNotifications(parentSessionId: string, sinceSeq = 0): 
   return (inboxes.get(parentSessionId)?.notifications ?? [])
     .filter(entry => entry.seq > sinceSeq)
     .map(entry => ({ ...entry }));
+}
+
+/**
+ * The parent itself received these child events (the `agent wait` reply), so a
+ * typed note must not deliver them again. Only retained events of this boot
+ * and this parent are recorded. Other inbox readers (`session inbox` of any
+ * session) do not consume: they need not be the parent.
+ */
+export function markChildEventsConsumed(parentSessionId: string, events: readonly ChildEventPayload[]): void {
+  const inbox = inboxes.get(parentSessionId);
+  if (!inbox) return;
+  const retained = new Set(inbox.notifications.map(entry => entry.seq));
+  for (const event of events) {
+    if (event.bootId === PARENT_INBOX_BOOT_ID && event.parentSessionId === parentSessionId && retained.has(event.seq)) {
+      inbox.consumedSeqs.add(event.seq);
+    }
+  }
+}
+
+/** True when the parent already received this child event. Unknown or evicted events count as not received. */
+export function isChildEventConsumed(event: ChildEventPayload): boolean {
+  return event.bootId === PARENT_INBOX_BOOT_ID && (inboxes.get(event.parentSessionId)?.consumedSeqs.has(event.seq) ?? false);
 }
 
 export function clearParentInbox(parentSessionId: string): void {

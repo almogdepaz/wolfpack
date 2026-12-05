@@ -53,13 +53,20 @@ function event(overrides: Partial<ChildEventPayload> = {}): ChildEventPayload {
   };
 }
 
-function harness(options: { relay?: VolatileHostEnvelopeResult; sends?: SessionSendObservationResult[]; enabled?: boolean; resolveParent?: () => ParentObservation | undefined; continuation?: ContinuationProvider } = {}) {
+/**
+ * `guarded` sends evaluate the write guard like the backend does: once before the note text (refused: nothing
+ * written) and once before its Enter (refused: partial write), with an idle parent status at each write.
+ */
+function harness(options: { relay?: VolatileHostEnvelopeResult; sends?: SessionSendObservationResult[]; enabled?: boolean; guarded?: boolean; resolveParent?: () => ParentObservation | undefined; continuation?: ContinuationProvider } = {}) {
   let now = START;
   let enabled = options.enabled ?? true;
   let viewerInputAt: number | undefined;
+  const consumed = new Set<string>();
   const relayCalls: VolatileHostEnvelopeRequest[] = [];
   const sends: { sessionId: string; sessionName: string; text: string }[] = [];
   const guards: SessionSendWriteGuard[] = [];
+  /** Note texts a guarded send wrote into the parent terminal. */
+  const written: string[] = [];
   const results = [...(options.sends ?? [])];
   let release: (() => void) | undefined;
   let hold = false;
@@ -69,12 +76,19 @@ function harness(options: { relay?: VolatileHostEnvelopeResult; sends?: SessionS
       sends.push({ sessionId, sessionName, text });
       guards.push(writeGuard);
       if (hold) await new Promise<void>(resolve => { release = resolve; });
+      if (options.guarded) {
+        const idle = { id: "", state: PROGRAM_STATUS_STATE.IDLE, updatedAtMs: now };
+        if (!await writeGuard(idle)) return REFUSED_BEFORE_WRITE;
+        written.push(text);
+        if (!await writeGuard(idle)) return REFUSED_BEFORE_ENTER;
+      }
       return results.shift() ?? SUBMITTED;
     },
     typedNotesEnabled: () => enabled,
     resolveParent: options.resolveParent,
     continuation: options.continuation,
     lastViewerInputAt: sessionId => (sessionId === PARENT_ID ? viewerInputAt : undefined),
+    childEventConsumed: payload => consumed.has(payload.eventId),
     now: () => now,
   };
   const delivery = createChildEventDelivery(deps);
@@ -90,10 +104,13 @@ function harness(options: { relay?: VolatileHostEnvelopeResult; sends?: SessionS
     relayCalls,
     sends,
     guards,
+    written,
     parent,
     advance: (ms: number) => { now += ms; },
     setEnabled: (value: boolean) => { enabled = value; },
     setViewerInputAt: (value: number | undefined) => { viewerInputAt = value; },
+    /** The parent received these events itself (for example from `agent wait`). */
+    consume: (...payloads: ChildEventPayload[]) => { for (const payload of payloads) consumed.add(payload.eventId); },
     holdSends: () => { hold = true; },
     releaseSend: () => { hold = false; release?.(); },
     now: () => now,
@@ -229,10 +246,37 @@ describe("child-event delivery to the parent agent", () => {
       send: async () => { throw new Error("no note expected"); },
       typedNotesEnabled: () => true,
       lastViewerInputAt: () => undefined,
+      childEventConsumed: () => false,
       now: h.now,
     });
     await delivery.deliver({ parentSessionName: "coordinator", childEvent: event() });
     expect(delivery.hasPending()).toBe(false);
+  });
+
+  test("events the parent already received while it was working are never typed", async () => {
+    const h = harness();
+    const failed = event({ childName: "worker-1", event: CHILD_EVENT.ERROR });
+    const reported = event({ childName: "worker-2", event: CHILD_EVENT.MESSAGE, message: "report ready" });
+    await deliver(h, failed);
+    await deliver(h, reported);
+    await observe(h, { runtimeState: { state: AGENT_STATUS_STATE.WORKING, authority: AGENT_STATUS_AUTHORITY.PROGRAM, freshness: AGENT_STATUS_FRESHNESS.FRESH, stale: false } });
+    expect(h.sends).toEqual([]);
+    h.consume(failed, reported);
+    expect(h.delivery.hasPending()).toBe(false);
+    await observe(h);
+    expect(h.sends).toEqual([]);
+  });
+
+  test("a note lists only the events the parent has not received yet", async () => {
+    const h = harness();
+    const received = event({ childName: "worker-1", event: CHILD_EVENT.MESSAGE, message: "report ready" });
+    await deliver(h, received);
+    await deliver(h, event({ childName: "worker-2", event: CHILD_EVENT.ERROR }));
+    h.consume(received);
+    await observe(h);
+    expect(h.sends).toHaveLength(1);
+    expect(h.sends[0]!.text).toContain("worker-2 error");
+    expect(h.sends[0]!.text).not.toContain("worker-1");
   });
 
   test("a done parent also receives the note", async () => {
@@ -424,6 +468,58 @@ describe("child-event delivery to the parent agent", () => {
     expect(guard(root(PROGRAM_STATUS_STATE.IDLE))).toBe(true);
     h.setEnabled(false);
     expect(guard(root(PROGRAM_STATUS_STATE.IDLE))).toBe(false);
+  });
+
+  test("a note whose events were consumed while its send waited writes nothing and is not typed again", async () => {
+    const h = harness({ guarded: true });
+    const payload = event({ childName: "worker-1", event: CHILD_EVENT.MESSAGE, message: "report ready" });
+    await deliver(h, payload);
+    h.holdSends();
+    h.delivery.observeParent(h.parent());
+    await settle();
+    expect(h.sends).toHaveLength(1);
+    // An `agent wait` reply delivers the batch before the held send reaches its first write.
+    h.consume(payload);
+    h.releaseSend();
+    await settle(); await settle();
+    expect(h.written).toEqual([]);
+    expect(h.delivery.hasPending()).toBe(false);
+    h.advance(CHILD_EVENT_NOTE_LIMITS.MIN_INTERVAL_MS);
+    await observe(h);
+    expect(h.written).toEqual([]);
+  });
+
+  test("a partly consumed batch is refused before its text and retyped with only the unconsumed events", async () => {
+    const h = harness({ guarded: true });
+    const received = event({ childName: "worker-1", event: CHILD_EVENT.MESSAGE, message: "report ready" });
+    await deliver(h, received);
+    await deliver(h, event({ childName: "worker-2", event: CHILD_EVENT.ERROR }));
+    h.holdSends();
+    h.delivery.observeParent(h.parent());
+    await settle();
+    h.consume(received);
+    h.releaseSend();
+    await settle(); await settle();
+    expect(h.delivery.hasPending()).toBe(true);
+    h.advance(CHILD_EVENT_NOTE_LIMITS.MIN_INTERVAL_MS);
+    await observe(h);
+    expect(h.written).toHaveLength(1);
+    expect(h.written[0]).toContain("worker-2 error");
+    expect(h.written[0]).not.toContain("worker-1");
+    expect(h.delivery.hasPending()).toBe(false);
+  });
+
+  test("consumption after the note text was written does not refuse its Enter", async () => {
+    const h = harness();
+    const payload = event();
+    await deliver(h, payload);
+    await observe(h);
+    const guard = h.guards[0]!;
+    const idle = { id: "", state: PROGRAM_STATUS_STATE.IDLE, updatedAtMs: h.now() };
+    expect(guard(idle)).toBe(true);
+    h.consume(payload);
+    // A refused Enter would leave the written text unsent in the parent input.
+    expect(guard(idle)).toBe(true);
   });
 
   test("a pasted but unsubmitted note is never typed again", async () => {

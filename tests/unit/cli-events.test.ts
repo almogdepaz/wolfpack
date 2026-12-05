@@ -42,6 +42,18 @@ describe("consumeEventStream", () => {
     const seen: WolfpackEvent[] = [];
     await consumeEventStream(body, (event) => seen.push(event));
     expect(seen).toEqual(events);
+    expect(body.locked).toBe(false);
+  });
+
+  test("cancels the open response when an invalid event ends consumption", async () => {
+    let cancelled = false;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) { controller.enqueue(new TextEncoder().encode("data: not-json\n\n")); },
+      cancel() { cancelled = true; },
+    });
+    await expect(consumeEventStream(body, () => {})).rejects.toThrow(SyntaxError);
+    expect(cancelled).toBe(true);
+    expect(body.locked).toBe(false);
   });
 });
 

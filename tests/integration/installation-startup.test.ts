@@ -231,8 +231,16 @@ for (const entry of ["source", "package"] as const) {
       assertNoDescriptors(f);
       assertIsolation(f);
       const pid = await createPty(f);
-      await stop(child, entry === "package");
-      await until(() => !alive(pid), 2000);
+      if (entry === "source") {
+        child.kill("SIGTERM");
+        expect(await until(() => !alive(pid))).toBe(true);
+        // Once the owned PTY is gone, an unused escalation timer must not
+        // keep the foreground supervisor alive for its three-second grace period.
+        expect(await until(() => exited(child), 2000)).toBe(true);
+      } else {
+        await stop(child, true);
+        await until(() => !alive(pid), 2000);
+      }
       const brokerAlive = await brokerReady(f);
       receipt(f, { brokerAlive, ptyAlive: alive(pid), exitCode: child.exitCode, signalCode: child.signalCode });
       expect(brokerAlive).toBe(false);

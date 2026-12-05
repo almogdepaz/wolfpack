@@ -283,6 +283,9 @@ pub enum ResponsePayload {
     Hello {
         protocol_version: u32,
         broker_version: String,
+        /// OK retires every old producer for this connection/session, not queued frames.
+        #[serde(default)]
+        quiescent_unsubscribe: bool,
     },
     ListSessions {
         sessions: Vec<SessionInfo>,
@@ -732,6 +735,7 @@ mod tests {
             ResponsePayload::Hello {
                 protocol_version: PROTOCOL_VERSION,
                 broker_version: "1.2.3".into(),
+                quiescent_unsubscribe: true,
             },
         );
         let v = serde_json::to_value(&resp).unwrap();

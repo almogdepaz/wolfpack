@@ -45,6 +45,7 @@ export function createInitialHydrationController(
   options: InitialHydrationControllerOptions,
 ): InitialHydrationController {
   let pending = false;
+  let generation = 0;
   let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
   let settleTimer: ReturnType<typeof setTimeout> | null = null;
   let startedAt = 0;
@@ -61,6 +62,7 @@ export function createInitialHydrationController(
 
   function finish(force = false): void {
     if (!pending) return;
+    const finishedGeneration = generation;
     const elapsed = Date.now() - startedAt;
     if (!force && minPendingMs > 0 && elapsed < minPendingMs) {
       if (settleTimer) clearTimeout(settleTimer);
@@ -112,7 +114,7 @@ export function createInitialHydrationController(
     }
     diagnostic("hydration.finish", { elapsed });
     (options.scheduleFrame ?? requestAnimationFrame)(() => {
-      if (pending) return;
+      if (generation !== finishedGeneration) return;
       const element = options.getElement();
       if (element) {
         element.classList.remove("hydrating");
@@ -125,6 +127,7 @@ export function createInitialHydrationController(
   }
 
   function start(): void {
+    generation++;
     pending = true;
     startedAt = Date.now();
     if (fallbackTimer) clearTimeout(fallbackTimer);
@@ -155,6 +158,7 @@ export function createInitialHydrationController(
   }
 
   function cancel(): void {
+    generation++;
     pending = false;
     if (fallbackTimer) {
       clearTimeout(fallbackTimer);

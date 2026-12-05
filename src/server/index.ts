@@ -14,6 +14,7 @@ import { SHELL } from "./shell.js";
 import { resolveLoginShellPath } from "./login-shell-path.js";
 import { createServerContext, setDefaultServerContext, type ServerContext, type ServerContextOptions } from "./context.js";
 import { createRoutes } from "./routes.js";
+import { isChildEventConsumed } from "./parent-inbox.js";
 import {
   json,
   serveFile,
@@ -377,6 +378,7 @@ export async function startServer(port = PORT, host = "127.0.0.1", overrides: Se
     },
     typedNotesEnabled: childEventTypedNotesEnabled,
     lastViewerInputAt: ctx.viewerInput.lastViewerInputAt,
+    childEventConsumed: isChildEventConsumed,
     now: () => ctx.continuationRuntime.now(),
     quietUntil: ctx.continuationRuntime.quietUntil(""),
     resolveParent: id => ctx.continuationRuntime.parent(id),

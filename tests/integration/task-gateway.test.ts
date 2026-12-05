@@ -1168,6 +1168,51 @@ describe("local task gateway", () => {
     expect(await rejected.json()).toMatchObject({ ok: false, error: { code: "PAYLOAD_TOO_LARGE" } });
   });
 
+  test.each([
+    ["missing", 404, "CALLER_NOT_FOUND"],
+    ["dead replacement", 404, "CALLER_NOT_FOUND"],
+    ["dead original", 422, "TARGET_DEAD"],
+    ["inspection failure", 503, "STORE_UNAVAILABLE"],
+  ] as const)("keyed send rechecks the locked parent: %s", async (outcome, status, code) => {
+    const taskRoot = join(root, `parent-recheck-${outcome}`);
+    const store = new TaskStore({ root: taskRoot });
+    let first = true;
+    const gateway = new TaskGateway({ root: taskRoot, store, inspectSession: async selector => {
+      if (selector === "parent" && first) {
+        first = false;
+        return context.backend.inspectSession("parent");
+      }
+      // Reusing the name would retarget the assignment to the receiver.
+      if (selector !== "parent-id") return context.backend.inspectSession(selector === "parent" ? "receiver" : selector);
+      if (outcome === "missing") return context.backend.inspectSession("missing");
+      if (outcome === "inspection failure") throw new Error("backend unavailable");
+      const session = await context.backend.inspectSession(outcome === "dead original" ? "parent" : "receiver");
+      if (!session.ok) throw new Error("expected session fixture");
+      // When no ID matches, the broker can resolve the selector as a name.
+      return { ...session, session: outcome === "dead replacement" ? selector : session.session, alive: false };
+    } });
+    const result = await gateway.send({ callerSession: "parent", to: { machine: "local", sessionId: "receiver" },
+      task: "pinned send", idempotencyKey: "key", context: undefined, role: undefined, preflight: undefined,
+      metadata: undefined, onCompletePrompt: undefined, timeoutMs: undefined, rawBody: undefined });
+    expect(result).toMatchObject({ ok: false, status, error: { code, retryable: outcome === "inspection failure" } });
+    expect(await store.ledgers()).toHaveLength(0);
+  });
+
+  test("keyed send pins an original ID even when another session has that name", async () => {
+    class CollisionBackend extends PiBackend {
+      override async listIdentities() {
+        const ids = await super.listIdentities();
+        return { ...ids, "parent-id": { ...ids.receiver, wolfpackSessionName: "parent-id", wolfpackSessionId: "other-id" } };
+      }
+    }
+    const ctx = createServerContext({ backend: new CollisionBackend({ sessions: ["parent", "receiver", "parent-id"] }),
+      taskRoot: join(root, "collision"), jwtAuthConfig: getJwtAuthConfig() });
+    const result = await ctx.taskGateway.send({ callerSession: "parent", to: { machine: "local", sessionId: "receiver" },
+      task: "pinned send", idempotencyKey: "key", context: undefined, role: undefined, preflight: undefined,
+      metadata: undefined, onCompletePrompt: undefined, timeoutMs: undefined, rawBody: undefined });
+    expect(result.ok).toBe(true);
+  });
+
   test("serializes identical idempotent sends to one durable receiver assignment", async () => {
     const body = { callerSession: "parent", to: { machine: "local", sessionId: "receiver" }, task: "one task", idempotencyKey: "concurrent-send" };
     const responses = await Promise.all([request("/api/tasks/v1/send", "POST", body), request("/api/tasks/v1/send", "POST", body)]);
@@ -1328,6 +1373,52 @@ describe("local task gateway", () => {
       await exercise(event, "replica");
       await exercise(event, "inbox");
     }
+  });
+
+  test("queued keyed replay repairs confirmation before returning the original receipt", async () => {
+    const taskRoot = join(root, "queued-recovery");
+    const creating = Promise.withResolvers<void>();
+    const waiterResolvedParent = Promise.withResolvers<void>();
+    let inspectCount = 0;
+    class InterruptedStore extends TaskStore {
+      override async createLedger(...args: Parameters<TaskStoreInstance["createLedger"]>) {
+        if (args[0].role === TASK_LEDGER_ROLE.SENDER) {
+          creating.resolve();
+          await waiterResolvedParent.promise;
+        }
+        return super.createLedger(...args);
+      }
+      interrupted = false;
+      override async acceptCanonicalEvent(...args: Parameters<TaskStoreInstance["acceptCanonicalEvent"]>) {
+        if (!this.interrupted && args[1].type === TASK_EVENT_TYPE.RECEIPT_CONFIRMED) {
+          this.interrupted = true;
+          throw new Error("interrupted confirmation");
+        }
+        return super.acceptCanonicalEvent(...args);
+      }
+    }
+    type TaskStoreInstance = InstanceType<typeof TaskStore>;
+    const store = new InterruptedStore({ root: taskRoot });
+    const gateway = new TaskGateway({ root: taskRoot, store, inspectSession: selector => {
+      if (selector === "parent" && ++inspectCount === 2) waiterResolvedParent.resolve();
+      return context.backend.inspectSession(selector);
+    } });
+    const body = { callerSession: "parent", to: { machine: "local", sessionId: "receiver" }, task: "queued",
+      idempotencyKey: "retry", context: undefined, role: undefined, preflight: undefined, metadata: undefined,
+      onCompletePrompt: undefined, timeoutMs: undefined, rawBody: undefined };
+    const first = gateway.send(body).catch((error: unknown) => error);
+    await creating.promise;
+    const receipt = await gateway.send(body);
+    expect(await first).toEqual(new Error("interrupted confirmation"));
+    if (!receipt.ok) throw new Error("expected recovered receipt");
+    // Read durable state directly: a gateway inbox/status call would run another sweep.
+    const ledgers = await store.ledgers();
+    expect(ledgers).toHaveLength(2);
+    for (const ledger of ledgers) {
+      expect(ledger.state.events.filter(event => event.type === TASK_EVENT_TYPE.RECEIPT_CONFIRMED)).toHaveLength(1);
+    }
+    expect(ledgers.find(l => l.key.role === TASK_LEDGER_ROLE.RECEIVER)?.records.filter(
+      record => record.kind === "inbox" && record.eventId === receipt.eventId)).toHaveLength(1);
   });
 
   test("recovers a received assignment before confirmation without exposing a false receipt", async () => {

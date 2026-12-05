@@ -1,6 +1,5 @@
 import { createAttachDimensionRetryState } from "../src/attach-dimension-retry";
 import { nextAttachDimensionAction } from "../src/attach-dimensions";
-import { shouldUseAttachAckFallback } from "../src/attach-ack";
 import {
   OrderedResizeTracker,
   shouldSendResizeRequest,
@@ -251,7 +250,6 @@ export function createPtySocketClient(
   let consumeReset = !!opts.resetPty;
   let _initialPrefillMode = opts.prefillMode || TERMINAL_PREFILL_MODE.FULL;
   let _attachAckTimer: ReturnType<typeof setTimeout> | null = null;
-  let _attachAckReceived = false;
   let _awaitingAttachAck = false;
   let _prefillChunks: Uint8Array<ArrayBuffer>[] = [];
   let _awaitingPrefillDone = false;
@@ -332,7 +330,6 @@ export function createPtySocketClient(
     _currentAttachPrefillMode = prefillMode;
     _lastSentResize = attachDims.cols + "x" + attachDims.rows;
     _awaitingAttachAck = true;
-    _attachAckReceived = false;
     _prefillChunks = [];
     _awaitingPrefillDone = prefillMode !== TERMINAL_PREFILL_MODE.NONE;
     _sawViewportPrefill = false;
@@ -380,10 +377,7 @@ export function createPtySocketClient(
     // Compatibility fallback: older servers don't implement attach_ack.
     _attachAckTimer = setTimeout(() => {
       _attachAckTimer = null;
-      if (!shouldUseAttachAckFallback({
-        ackReceived: _attachAckReceived,
-        awaitingAck: _awaitingAttachAck,
-      })) return;
+      if (!_awaitingAttachAck) return;
       _awaitingAttachAck = false;
       _lastSentResize = "";
       sendFitResize();
@@ -626,7 +620,6 @@ export function createPtySocketClient(
     _supportsOrderedResize = Array.isArray(message.capabilities)
       && message.capabilities.includes(PTY_ATTACH_CAPABILITY.ORDERED_RESIZE_ACK);
     _orderedResizeBarrier = _supportsOrderedResize;
-    _attachAckReceived = true;
     _awaitingAttachAck = false;
     if (_attachAckTimer) { clearTimeout(_attachAckTimer); _attachAckTimer = null; }
     // Re-check dimensions after layout settles — catches stale initial dims on
