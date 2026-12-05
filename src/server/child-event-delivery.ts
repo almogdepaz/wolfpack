@@ -174,7 +174,7 @@ export function childEventNoteText(payloads: readonly ChildEventPayload[], dropp
 export function continuationNoteText(pointers: readonly ContinuationPointer[]): string {
   const displayed = pointers.slice(0, 2).map(pointer => `${pointer.recordId}@${pointer.revision} ${pointer.nodeId} ${pointer.reason}`).join("; ");
   const more = pointers.length > 2 ? `; +${pointers.length - 2} more` : "";
-  return `[wolfpack] continuation ${displayed}${more}. Run wolfpack continuation show --owner --json. Verify digests; advance only approved ready steps. Withdraw obsolete steps, then complete or abandon. Do not escalate to block a step.`;
+  return `[wolfpack] continuation ${displayed}${more}. Run wolfpack continuation show --owner --json. Verify digests. Keep going while approved work is ready; run only those steps. Withdraw obsolete pending steps. Complete finished records; abandon superseded ones. Do not escalate to block a step.`;
 }
 
 export function createChildEventDelivery(deps: ChildEventDeliveryDeps): ChildEventDeliveryService {
