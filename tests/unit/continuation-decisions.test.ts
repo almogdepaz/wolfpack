@@ -23,6 +23,27 @@ test("escalation rejects missing, blank, multiline and oversized questions witho
   }
 });
 
+test("questions reject blank display text and explicit bidi controls on input and reload", () => {
+  const r = fixture(), scope = { kind: "record" } as const;
+  const d = openDecision(r, "owner_request", scope, now, op());
+  for (const question of ["\u200b", " \u200d ", ...Array.from("\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069", c => `Resume${c}?`)]) {
+    d.question = question;
+    expect(validateContinuation(r)).toBe(false);
+    expect(() => mutateContinuation(fixture(), { verb: "escalate", opId: op(), reason: "owner_request", scope, question }, owner, now)).toThrow("question");
+  }
+});
+
+test("questions allow ordinary RTL and joined text and count astral characters as one code point", () => {
+  for (const question of ["هل نتابع؟", "👩‍💻?", "🙂".repeat(280)]) {
+    const r = fixture();
+    mutateContinuation(r, { verb: "escalate", opId: op(), reason: "owner_request", scope: { kind: "record" }, question }, owner, now);
+    expect(r.decisions[0]!.question).toBe(question);
+    expect(validateContinuation(r)).toBe(true);
+  }
+  const command = { verb: "escalate", opId: op(), reason: "owner_request", scope: { kind: "record" }, question: "🙂".repeat(281) };
+  expect(() => mutateContinuation(fixture(), command, owner, now)).toThrow("question");
+});
+
 test("an open escalation retains its question; legacy decisions still load", () => {
   const r = fixture();
   const ask = (question: string) => mutateContinuation(r, { verb: "escalate", opId: op(), reason: "owner_request", scope: { kind: "record" }, question }, owner, now);

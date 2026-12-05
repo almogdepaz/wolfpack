@@ -1,3 +1,4 @@
+import { unicodeCodePointLength } from "../session-prompt-contract.js";
 import { isAbsolute } from "node:path";
 import { continuationBranch } from "./branch.js";
 import { continuationApprovalTarget, DECISION_ACTIONS } from "../continuation-actions.js";
@@ -55,7 +56,8 @@ function text(value: unknown, limit: number): string {
 }
 export const MAX_ESCALATION_QUESTION = 280;
 function escalationQuestion(value: unknown): string {
-  if (typeof value !== "string" || !value.trim() || value.length > MAX_ESCALATION_QUESTION || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(value)) {
+  if (typeof value !== "string" || unicodeCodePointLength(value) > MAX_ESCALATION_QUESTION
+    || !/[^\s\p{Default_Ignorable_Code_Point}]/u.test(value) || /[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}]/u.test(value)) {
     invalid(`question must be non-empty single-line text (at most ${MAX_ESCALATION_QUESTION} characters)`);
   }
   return value;

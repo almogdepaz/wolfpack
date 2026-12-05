@@ -829,7 +829,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 280,
-            "description": "Non-blank, single-line plain text from the owner; control characters are not allowed."
+            "description": "Single-line plain text with visible content; control characters and explicit bidi controls are not allowed."
           }
         },
         "required": [
@@ -5807,7 +5807,7 @@
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 280,
-                "description": "Non-blank, single-line plain text from the owner; control characters are not allowed."
+                "description": "Single-line plain text with visible content; control characters and explicit bidi controls are not allowed."
               }
             }
           }

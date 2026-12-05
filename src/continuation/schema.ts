@@ -11,7 +11,7 @@ const ref = (name: string): Schema => ({ $ref: `#/$defs/${name}` });
 const itemInput = object({ id: nodeId, childSessionId: uuid, resultRef: string(4096), deadline: { type: "string", format: "date-time" } }, ["id"]);
 const stepInput = object({ id: nodeId, title: string(200), gate: { enum: ["approved", "human"] }, rerun: { enum: ["safe", "never"] }, approvalRef: string(500),
   after: { type: "array", items: nodeId, uniqueItems: true, maxItems: 48 }, background: nodeId }, ["id", "title", "gate", "rerun"]);
-const question = { ...string(MAX_ESCALATION_QUESTION), description: "Non-blank, single-line plain text from the owner; control characters are not allowed." };
+const question = { ...string(MAX_ESCALATION_QUESTION), description: "Single-line plain text with visible content; control characters and explicit bidi controls are not allowed." };
 const fields: Record<string, Schema> = {
   id: uuid, callerSession: { anyOf: [uuid, { type: "null" }] }, opId: uuid, expectRevision: integer,
   ownerSessionId: uuid, goal: string(200), items: { type: "array", items: itemInput, maxItems: 16 }, steps: { type: "array", items: stepInput, maxItems: 32 },
