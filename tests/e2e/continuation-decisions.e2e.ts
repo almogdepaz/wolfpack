@@ -313,14 +313,24 @@ test("late Copy feedback does not replace a decision error", async ({ page }) =>
     { id: "gate", reason: "human_gate", scope: { kind: "step", id: "publish" } },
     { id: "owner", reason: "owner_gone", scope: { kind: "record" } },
   ] } } }));
-  await page.route("**/api/continuations/v1/decide", route => route.fulfill({ status: 409, json: { error: { message: "refused: revision changed" } } }));
+  const retry = Promise.withResolvers<void>();
+  let posts = 0;
+  await page.route("**/api/continuations/v1/decide", async route => {
+    if (++posts === 2) await retry.promise;
+    await route.fulfill({ status: 409, json: { error: { message: "refused: revision changed" } } });
+  });
   await page.goto(server.baseUrl);
   await page.locator("#session-list .continuation-badge").first().click();
   const dialog = page.getByRole("dialog", { name: "Continuation decisions", exact: true });
   const status = dialog.getByRole("status");
+  await dialog.getByRole("button", { name: "Approve", exact: true }).click();
+  await page.locator("#app-dialog-confirm").click();
+  await expect(status).toHaveText("refused: revision changed");
   await dialog.getByRole("button", { name: "Copy replace owner command" }).click();
   await dialog.getByRole("button", { name: "Approve", exact: true }).click();
   await page.locator("#app-dialog-confirm").click();
+  await expect(status).toHaveText("Saving decision…");
+  retry.resolve();
   await expect(status).toHaveText("refused: revision changed");
   await page.evaluate(() => (window as unknown as { settleCopy: () => void }).settleCopy());
   await page.evaluate(() => new Promise(requestAnimationFrame));

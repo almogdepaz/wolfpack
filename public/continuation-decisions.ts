@@ -66,21 +66,21 @@ function cliArgument(id: string): string {
   return /^[a-z0-9-]+$/.test(id) ? id : "'" + id.replaceAll("'", "'\\''") + "'";
 }
 
-function cliAction(command: string, label: string, primary: boolean, status: HTMLElement): HTMLElement {
+type BeginStatus = () => (message: string) => void;
+function cliAction(command: string, label: string, primary: boolean, beginStatus: BeginStatus): HTMLElement {
   const block = element("div", "continuation-cli");
   const header = element("div", "continuation-cli-header");
   const copy = button(`organization-secondary${primary ? " continuation-primary" : ""}`, "Copy");
   copy.setAttribute("aria-label", `Copy ${label.toLowerCase()} command`);
   copy.onclick = async () => {
-    // The clipboard can settle after a decision wrote a newer status; keep that newer text.
-    const shown = status.textContent;
+    const publish = beginStatus();
     let message = "Command copied. Replace the placeholder before running it.";
     try {
       await navigator.clipboard.writeText(command);
     } catch {
       message = "Could not copy. Select and copy the command below.";
     }
-    if (status.textContent === shown) status.textContent = message;
+    publish(message);
   };
   header.append(element("strong", "", `${label} on the owning machine`), copy);
   block.append(header, element("code", "", command));
@@ -88,7 +88,7 @@ function cliAction(command: string, label: string, primary: boolean, status: HTM
 }
 
 type Decide = (action: string, context: string, control: HTMLButtonElement) => Promise<void>;
-function decisionCard(record: Continuation, decision: Decision, decide: Decide, status: HTMLElement): HTMLElement {
+function decisionCard(record: Continuation, decision: Decision, decide: Decide, beginStatus: BeginStatus): HTMLElement {
   const card = element("article", "continuation-card");
   const title = reasonLabels[decision.reason] ?? "Decision needed";
   const step = record.steps.find(s => s.id === decision.scope.id);
@@ -107,7 +107,7 @@ function decisionCard(record: Continuation, decision: Decision, decide: Decide, 
     const primary = controls.length === 0;
     if (extra) {
       const command = `env -u WOLFPACK_SESSION_ID wolfpack continuation decide ${cliArgument(record.id)} --decision ${cliArgument(decision.id)} --action ${action} ${extra}`;
-      controls.push(cliAction(command, label, primary, status));
+      controls.push(cliAction(command, label, primary, beginStatus));
     } else {
       const tone = destructiveActions.has(action) ? " continuation-destructive" : primary ? " continuation-primary" : "";
       const control = button(`organization-secondary${tone}`, label);
@@ -165,14 +165,21 @@ export function bindContinuationDecisions(request: Request): void {
     progressSize.observe(records);
     dialog.addEventListener("close", () => { active = false; progressSize.disconnect(); dialog.remove(); returnFocus?.(); }, { once: true });
     dialog.showModal();
-    const reportError = (error: unknown) => { status.textContent = errorMessage(error); };
+    // Status ownership is per operation, not per string: consecutive requests can return identical errors.
+    let statusGeneration = 0;
+    const beginStatus: BeginStatus = () => {
+      const token = ++statusGeneration;
+      return message => { if (token === statusGeneration) status.textContent = message; };
+    };
+    const setStatus = (message: string) => beginStatus()(message);
+    const reportError = (error: unknown) => setStatus(errorMessage(error));
     let actionPending = false;
     let generation = 0;
     const load = async () => {
       const current = ++generation;
       const isCurrent = () => dialog.open && current === generation;
       try {
-        status.textContent = "Loading decisions…";
+        setStatus("Loading decisions…");
         if (records.contains(document.activeElement)) close.focus();
         records.replaceChildren();
         const snapshot: HTMLElement[] = [];
@@ -198,19 +205,19 @@ export function bindContinuationDecisions(request: Request): void {
                 }
                 records.disabled = true;
                 close.focus();
-                status.textContent = "Saving decision…";
+                setStatus("Saving decision…");
                 await request("/continuations/v1/decide", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: record.id, decisionId: decision.id, action, opId: crypto.randomUUID(), expectRevision: record.revision }) }, machine);
                 if (dialog.open) await load();
               } catch (error) { reportError(error); }
               finally { records.disabled = false; actionPending = false; }
-            }, status));
+            }, beginStatus));
           }
           snapshot.push(group);
         }
         records.replaceChildren(...snapshot);
         updateScrollFocus();
-        if (count) status.textContent = `${count} open decision${count === 1 ? "" : "s"}`;
-        else status.textContent = !ids.length && invoker.dataset.state === "unavailable" ? "Continuation details unavailable." : "No open decisions.";
+        setStatus(count ? `${count} open decision${count === 1 ? "" : "s"}` :
+          !ids.length && invoker.dataset.state === "unavailable" ? "Continuation details unavailable." : "No open decisions.");
       } catch (error) { if (isCurrent()) reportError(error); }
     };
     void load();
