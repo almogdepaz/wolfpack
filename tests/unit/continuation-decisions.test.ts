@@ -46,8 +46,14 @@ test("questions allow ordinary RTL and joined text and count astral characters a
 
 test("an open escalation retains its question; legacy decisions still load", () => {
   const r = fixture();
-  const ask = (question: string) => mutateContinuation(r, { verb: "escalate", opId: op(), reason: "owner_request", scope: { kind: "record" }, question }, owner, now);
-  ask("Which target?"); ask("Another target?");
+  const ask = (question: string | undefined, opId = op()) => mutateContinuation(r, { verb: "escalate", opId, reason: "owner_request", scope: { kind: "record" }, question }, owner, now);
+  const first = op(), receipt = ask("Which target?", first);
+  expect(ask(undefined, first)).toEqual(receipt);
+  expect(ask("Changed?", first)).toEqual(receipt);
+  ask("Which target?");
+  const before = structuredClone(r);
+  expect(() => ask("Another target?")).toThrow(expect.objectContaining({ status: 409, message: expect.stringContaining(r.decisions[0]!.id) }));
+  expect(r).toEqual(before);
   expect(r.decisions).toHaveLength(1);
   expect(r.decisions[0]!.question).toBe("Which target?");
   delete r.decisions[0]!.question;

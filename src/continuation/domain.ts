@@ -302,14 +302,17 @@ export function canOpenDecision(record: Continuation, reason: string, scope: Dec
   const retained = open.filter(d => reason !== "owner_gone" || d.reason !== "wake_undelivered");
   return retained.length < (reason === "owner_gone" || reason === "wake_undelivered" ? 16 : 14);
 }
-export function openDecision(record: Continuation, reason: string, scope: Decision["scope"], now: string, decisionId: string): Decision {
+export function openDecision(record: Continuation, reason: string, scope: Decision["scope"], now: string, decisionId: string, question?: string): Decision {
   if (!DECISION_ACTIONS[reason]) invalid("unknown decision reason");
   if (scope.kind !== "record" && !(scope.kind === "step" ? record.steps : record.items).some(n => n.id === scope.id)) invalid("unknown decision scope");
   if (!canOpenDecision(record, reason, scope)) conflict("open decision limit reached");
   if (reason === "owner_gone") supersedeOwnerDelivery(record, "superseded_by_owner_gone", now);
   const existing = record.decisions.find(d => !d.resolution && d.reason === reason && d.scope.kind === scope.kind && d.scope.id === scope.id);
-  if (existing) return existing;
-  const decision: Decision = { id: id(decisionId), reason, scope: structuredClone(scope), openedAt: now,
+  if (existing) {
+    if (question !== undefined && question !== existing.question) conflict(`decision ${existing.id} is already open with a different question`);
+    return existing;
+  }
+  const decision: Decision = { id: id(decisionId), reason, ...(question !== undefined && { question }), scope: structuredClone(scope), openedAt: now,
     openedRevision: ++record.revision, notify: { state: "pending", attempts: 0 } };
   record.decisions.push(decision);
   return decision;
@@ -437,8 +440,7 @@ export function mutateContinuation(record: Continuation, command: Record<string,
       const reason = text(command.reason, 64);
       if (!["owner_request", "ambiguous_side_effect"].includes(reason)) invalid("owner cannot open this decision reason");
       const question = escalationQuestion(command.question);
-      const decision = openDecision(next, reason, { kind: scope.kind, ...(scope.id !== undefined && { id: id(scope.id) }) }, now, opId);
-      decision.question ??= question;
+      openDecision(next, reason, { kind: scope.kind, ...(scope.id !== undefined && { id: id(scope.id) }) }, now, opId, question);
       break;
     }
     case "set-state": {
