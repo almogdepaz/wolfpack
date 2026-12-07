@@ -30,14 +30,13 @@ function candidates(record: Continuation, facts: Pick<EvaluationFacts, "now" | "
       if (item.deadline) add("item_overdue", `overdue:${item.id}:${item.gen}`, item.id, Date.parse(item.deadline));
     }
   }
-  const waitingForDelegate = keys.some(k => k.reason === "item_overdue" && k.at > facts.now
-    && record.items.some(i => i.id === k.nodeId && (i.childSessionId || i.taskId)));
-  // Do not let an inferred attempt beat the bound report's existing grace period.
-  const waitingForReport = keys.some(k => k.reason === "outcome_ready" && k.at > facts.now
-    && record.items.some(i => i.id === k.nodeId && i.deadline));
+  // Only an eligible item wake can stand in for the unlinked step. A report
+  // keeps driving the owner through its grace period and until consumption.
+  const waitingForDelegate = keys.some(k => (k.reason === "outcome_ready" || (k.reason === "item_overdue" && k.at > facts.now))
+    && record.items.some(i => i.id === k.nodeId && i.deadline && (i.childSessionId || i.taskId)));
   for (const step of record.steps) {
     if (step.status === "started" && step.attempt && (step.background
-      ? record.items.some(i => i.id === step.background && i.outcome) : !waitingForDelegate && !waitingForReport)) {
+      ? record.items.some(i => i.id === step.background && i.outcome) : !waitingForDelegate)) {
       add("open_attempt", `attempt:${step.id}:${step.attempt.id}`, step.id);
     }
   }

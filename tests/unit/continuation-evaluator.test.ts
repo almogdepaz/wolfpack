@@ -76,6 +76,30 @@ for (const binding of ["childSessionId", "taskId"]) test(`only deadline-bound de
   expect(reasons(local, start)).toEqual(["open_attempt"]);
 });
 
+test("a delegate outcome drives the owner before a spent attempt can escalate", () => {
+  const r = started(), now = iso(start);
+  evaluateContinuation(r, facts(start));
+  const attempt = r.steps[0]!.attempt!;
+  r.wake.keys[`attempt:check:${attempt.id}`] = { phase: "written", attempts: CONTINUATION_LIMITS.MAX_WAKES,
+    episode: r.wake.owner.episode, lastAttemptAt: now, settledMsSinceAttempt: 0, sendOutcome: "submitted" };
+  mutateContinuation(r, { verb: "add", items: [{ id: "job", deadline: iso(start + 900_000) }], opId: Bun.randomUUIDv7() }, owner, now);
+  mutateContinuation(r, { verb: "bind", itemId: "job", taskId: Bun.randomUUIDv7(), opId: Bun.randomUUIDv7() }, owner, now);
+  mutateContinuation(r, { verb: "report", itemId: "job", status: "completed", opId: Bun.randomUUIDv7() }, owner, now);
+  const nextEpisode = start + 1, at = start + CONTINUATION_LIMITS.BOUND_REPORT_MS;
+  expect(evaluateContinuation(r, facts(nextEpisode, nextEpisode)).ready).toEqual([]);
+  expect(r.decisions).toEqual([]);
+  expect(evaluateContinuation(r, facts(at, nextEpisode)).ready.map(p => p.reason)).toEqual(["outcome_ready"]);
+  expect(r.decisions).toEqual([]);
+
+  const blocked = structuredClone(r);
+  openDecision(blocked, "owner_request", { kind: "item", id: "job" }, iso(at), Bun.randomUUIDv7());
+  mutateContinuation(r, { verb: "consume", itemId: "job", status: "completed", opId: Bun.randomUUIDv7() }, owner, iso(at));
+  for (const released of [blocked, r]) {
+    evaluateContinuation(released, facts(at, nextEpisode));
+    expect(released.decisions.at(-1)).toMatchObject({ reason: "no_progress_after_wake", scope: { kind: "step", id: "check" } });
+  }
+});
+
 test("add can attach a background before or after start without replaying the previous attempt budget", () => {
   for (const r of [fixture(), started()]) {
     const attempt = r.steps[0]!.attempt;
