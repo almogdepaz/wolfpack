@@ -241,6 +241,24 @@ test("completion is record-scoped even with a blocked item named complete", asyn
   expect(await f.runtime.allows(f.owner, pointers)).toBe(false);
 });
 
+test("when the last delegate report wake escalates, the runtime schedules the unlinked attempt", async () => {
+  const f = await fixture();
+  await f.command("start", { stepId: "check" });
+  await f.command("add", { items: [{ id: "job", deadline: new Date(f.now() + 900_000).toISOString() }] });
+  await f.command("bind", { itemId: "job", taskId: Bun.randomUUIDv7() });
+  await f.command("report", { itemId: "job", status: "completed" });
+  await f.runtime.testHooks!.advance(120_000);
+  const outcome = await f.runtime.take(f.owner, f.runtime.now());
+  expect(outcome.map(p => p.reason)).toEqual(["outcome_ready"]);
+  await f.runtime.commit(f.owner, outcome, { delivery: "delivered", outcome: "submitted", observedMs: 0 });
+  await f.runtime.idle();
+  f.calls.length = 0;
+  await f.runtime.testHooks!.advance(600_000);
+  expect((await f.store.get(f.id)).decisions).toMatchObject([{ reason: "no_progress_after_wake", scope: { kind: "item", id: "job" } }]);
+  expect(f.calls).toEqual([f.owner]);
+  expect((await f.runtime.take(f.owner, f.runtime.now())).map(p => p.reason)).toEqual(["open_attempt"]);
+});
+
 test("a blocked delegate cannot disarm the only timer for an independent started step", async () => {
   const f = await fixture(), child = Bun.randomUUIDv7();
   f.sessions.set(child, { sessionId: child, alive: true, projectPath: f.root });

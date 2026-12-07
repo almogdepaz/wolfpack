@@ -117,18 +117,23 @@ export function evaluateContinuation(record: Continuation, facts: EvaluationFact
     if (step.status === "pending" && step.gate === "human" && step.approval?.by !== "human"
       && step.after.every(id => dependencySatisfied(record, id)) && !isBlocked(record, step.id)) open("human_gate", step.id);
   }
-  const available = candidates(record, facts);
-  const due = available.filter(key => key.at <= now);
-  for (const key of due) {
-    const ledger = wake.keys[key.key];
-    if (ledger?.attempts) {
-      if (ledger.settledMsSinceAttempt >= CONTINUATION_LIMITS.NO_PROGRESS_MS
-        || (ledger.attempts >= CONTINUATION_LIMITS.MAX_WAKES && facts.owner.status === "settled" && ledger.episode < wake.owner.episode)) {
+  let available = candidates(record, facts);
+  // Blocking an item can release an unlinked attempt in this same pass.
+  // Repeat only when a new decision opens; the open-decision cap bounds the loop.
+  for (;;) {
+    const before = record.decisions.length;
+    for (const key of available) {
+      if (key.at > now) continue;
+      const ledger = wake.keys[key.key];
+      if (ledger?.attempts && (ledger.settledMsSinceAttempt >= CONTINUATION_LIMITS.NO_PROGRESS_MS
+        || (ledger.attempts >= CONTINUATION_LIMITS.MAX_WAKES && facts.owner.status === "settled" && ledger.episode < wake.owner.episode))) {
         open("no_progress_after_wake", wakeNodeId(key.key));
       }
     }
+    if (record.decisions.length === before) break;
+    available = candidates(record, facts);
   }
-  const unblocked = due.filter(key => !isBlocked(record, wakeNodeId(key.key)));
+  const unblocked = available.filter(key => key.at <= now);
   if (unblocked.length && !facts.owner.rootPresent) open("wake_undelivered", undefined, "no_program_status");
   const writable = facts.typedNotes && now >= facts.quietUntil;
   if (unblocked.length && !writable) {
