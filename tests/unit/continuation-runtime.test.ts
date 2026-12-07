@@ -298,6 +298,38 @@ test("mutation seed, grace and provider write-ahead run without observation subs
   await f.advance(600_000);
   expect((await f.store.get(f.id)).decisions[0]!.reason).toBe("no_progress_after_wake");
 });
+test("a skipped dependency keeps one dead-end decision and push across observed restarts", async () => {
+  const f = await fixture();
+  await f.command("withdraw", { stepId: "check" });
+  await f.command("add", { steps: [{ id: "verify", title: "verify", gate: "approved", approvalRef: "plan", rerun: "safe", after: ["check"] }] });
+  for (let episode = 0; episode < 2; episode++) {
+    await f.runtime.testHooks!.advance(61_000);
+    const pointers = await f.runtime.take(f.owner, f.runtime.now());
+    expect(pointers.map(p => p.reason)).toEqual(["dead_end"]);
+    await f.runtime.commit(f.owner, pointers, { delivery: "delivered", outcome: "submitted", observedMs: 0 });
+    notifyProgramStatusChanged(f.owner, { id: "", state: "idle", updatedAtMs: f.runtime.now() }, f.death);
+    await f.runtime.idle();
+  }
+  const before = await f.store.get(f.id);
+  expect(before.decisions).toMatchObject([{ reason: "no_progress_after_wake", scope: { kind: "step", id: "check" } }]);
+  f.runtime.dispose();
+  let pushes = 0;
+  for (let restart = 1; restart <= 3; restart++) {
+    const store = new ContinuationStore(f.root);
+    const runtime = new ContinuationRuntime({ ...f.runtime.options, store, now: () => f.now() + restart * 180_000,
+      push: { getSubscriptionCount: () => 1, sendPush: async () => { pushes++; return { sent: 1, failed: 0, pruned: 0 }; } } });
+    try {
+      await runtime.initialize();
+      notifyProgramStatusChanged(f.owner, { id: "", state: "idle", updatedAtMs: runtime.now() }, f.death);
+      await runtime.idle();
+      const after = await store.get(f.id);
+      expect(after.revision).toBe(before.revision);
+      expect(after.decisions.filter(d => !d.resolution).map(d => d.id)).toEqual([before.decisions[0]!.id]);
+      expect(pushes).toBe(1);
+    } finally { runtime.dispose(); }
+  }
+});
+
 for (const state of ["active", "complete", "abandoned"] as const) test(`startup reconciles persisted no-progress once on an ${state} record`, async () => {
   const f = await fixture(), now = new Date(f.now()).toISOString();
   await f.command("add", { steps: [{ id: "verify", title: "verify", gate: "approved", approvalRef: "plan", rerun: "safe", after: ["check"] },

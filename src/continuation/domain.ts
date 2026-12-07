@@ -319,7 +319,9 @@ export function fitResolvedHistory(record: Continuation): void {
 /** Without a prior version, reconcile already-finished scopes on upgrade. */
 export function supersedeNoProgress(next: Continuation, now: string, previous?: Continuation): boolean {
   const terminal = next.state === "complete" || next.state === "abandoned";
-  const finished = next.steps.filter(step => (step.status === "succeeded" || step.status === "skipped")
+  // A skipped step can acquire a new dead-end question after the skip.
+  // Only the transition itself proves its earlier question is obsolete.
+  const finished = next.steps.filter(step => (step.status === "succeeded" || (previous && step.status === "skipped"))
     && previous?.steps.find(s => s.id === step.id)?.status !== step.status);
   if (!terminal && !finished.length) return false;
   let changed = false;
