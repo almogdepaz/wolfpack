@@ -15,17 +15,41 @@ function fixture() {
   return r;
 }
 
-for (const state of ["complete", "abandoned"] as const) test(`progress resolutions cannot strand a near-limit ${state} transition`, () => {
+function completedItems() {
   const r = createContinuation({ id: op(), owner, goal: "goal", now });
   for (let i = 0; i < 16; i++) {
     const itemId = `item-${i}`;
     for (const cmd of [{ verb: "add", items: [{ id: itemId, resultRef: "/" }] }, { verb: "report", itemId, status: "completed" },
       { verb: "consume", itemId, status: "completed" }]) mutateContinuation(r, { ...cmd, opId: op() }, owner, now);
   }
+  return r;
+}
+function padResultRefs(r: ReturnType<typeof completedItems>, extraBytes: number) {
+  for (let i = 0; i < r.items.length; i++) r.items[i]!.resultRef += "x".repeat(Math.floor(extraBytes / r.items.length) + Number(i < extraBytes % r.items.length));
+}
+for (const state of ["complete", "abandoned"] as const) test(`terminal receipt can retire existing resolved history on ${state}`, () => {
+  const r = completedItems(), scope = { kind: "record" } as const;
+  const old = openDecision(r, "owner_request", scope, now, op());
+  mutateContinuation(r, { verb: "decide", decisionId: old.id, action: "resume", opId: op() }, null, now);
+  const open = openDecision(r, "owner_request", scope, now, op());
+  const command = { verb: state === "complete" ? "complete" : "set-state", opId: op(), state };
+  const small = structuredClone(r);
+  mutateContinuation(small, command, owner, now);
+  // For complete, only the store's trailing newline exceeds the limit.
+  padResultRefs(r, state === "complete" ? 65_536 - Buffer.byteLength(JSON.stringify(small)) : 65_490 - Buffer.byteLength(JSON.stringify(r)));
+  expect(validateContinuation(r)).toBe(true);
+  const receipt = mutateContinuation(r, command, owner, now);
+  expect(r.state).toBe(state);
+  expect(r.decisions).toEqual([open]);
+  expect(r.ops.at(-1)?.result).toEqual(receipt);
+  expect(Buffer.byteLength(JSON.stringify(r)) + 1).toBeLessThanOrEqual(65_536);
+});
+
+for (const state of ["complete", "abandoned"] as const) test(`progress resolutions cannot strand a near-limit ${state} transition`, () => {
+  const r = completedItems();
   const questions = openDecision(r, "owner_request", { kind: "record" }, now, op());
   const stalled = r.items.slice(0, 10).map(item => openDecision(r, "no_progress_after_wake", { kind: "item", id: item.id }, now, op()).id);
-  const padding = 65_000 - Buffer.byteLength(JSON.stringify(r));
-  for (let i = 0; i < r.items.length; i++) r.items[i]!.resultRef += "x".repeat(Math.floor(padding / 16) + Number(i < padding % 16));
+  padResultRefs(r, 65_000 - Buffer.byteLength(JSON.stringify(r)));
   expect(validateContinuation(r)).toBe(true);
   expect(Buffer.byteLength(JSON.stringify(r))).toBe(65_000);
   mutateContinuation(r, { verb: state === "complete" ? "complete" : "set-state", state, opId: op() }, owner, now);

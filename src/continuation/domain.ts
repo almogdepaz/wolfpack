@@ -573,11 +573,12 @@ export function mutateContinuation(record: Continuation, command: Record<string,
     && supersedeNoProgress(next, now, record);
   const semanticChange = JSON.stringify(next) !== JSON.stringify(record);
   if (semanticChange) next.revision = Math.max(next.revision, record.revision + 1);
-  if (["complete", "abandoned"].includes(next.state) && !next.terminalAt) next.terminalAt = now;
+  const terminal = next.state === "complete" || next.state === "abandoned";
+  if (terminal && !next.terminalAt) next.terminalAt = now;
   const result: MutationResult = { revision: next.revision, ...(duplicate && { duplicate: true }), ...(attempt && { attempt }) };
   next.ops.push({ opId, verb, result: structuredClone(result) });
   next.ops = next.ops.slice(-64);
-  if (reconciled) fitResolvedHistory(next);
+  if (terminal || reconciled) fitResolvedHistory(next);
   else if (Buffer.byteLength(JSON.stringify(next)) > 64 * 1024) conflict("record exceeds 64 KiB");
   Object.assign(record, next);
   return structuredClone(result);
