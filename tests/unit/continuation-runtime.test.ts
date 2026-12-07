@@ -241,6 +241,33 @@ test("completion is record-scoped even with a blocked item named complete", asyn
   expect(await f.runtime.allows(f.owner, pointers)).toBe(false);
 });
 
+test("a spent delegate outcome at decision capacity releases the independent attempt", async () => {
+  const f = await fixture(), job = "job", fillers = Array.from({ length: 14 }, (_, i) => ({ id: `q${i}` }));
+  await f.command("start", { stepId: "check" });
+  await f.command("add", { items: [...fillers, { id: job, deadline: new Date(f.now() + 1_000_000).toISOString() }] });
+  await f.command("bind", { itemId: job, taskId: Bun.randomUUIDv7() });
+  for (const { id } of fillers) await f.command("escalate", { reason: "owner_request", scope: { kind: "item", id }, question: "Choose?" });
+  await f.command("report", { itemId: job, status: "completed" });
+  let outcomeKey = "";
+  for (const advance of [120_000, 45_001]) {
+    await f.runtime.testHooks!.advance(advance);
+    const pointers = await f.runtime.take(f.owner, f.runtime.now());
+    expect(pointers.map(p => p.reason)).toEqual(["outcome_ready"]);
+    outcomeKey = pointers[0]!.key;
+    await f.runtime.commit(f.owner, pointers, { delivery: "delivered", outcome: "submitted", observedMs: 0 });
+    notifyProgramStatusChanged(f.owner, { id: "", state: "idle", updatedAtMs: f.runtime.now() }, f.death);
+    await f.runtime.idle();
+  }
+  f.calls.length = 0;
+  await f.runtime.testHooks!.advance(600_001);
+  expect(f.calls).toEqual([f.owner]);
+  expect((await f.runtime.take(f.owner, f.runtime.now())).map(p => p.reason)).toEqual(["open_attempt"]);
+  const record = await f.store.get(f.id);
+  expect(record.wake.decisionCapacityLimited).toBe(true);
+  expect(record.decisions.filter(d => !d.resolution).map(d => d.scope.id)).toEqual(fillers.map(i => i.id));
+  expect(record.wake.keys[outcomeKey]).toMatchObject({ attempts: 2, phase: "written", sendOutcome: "submitted" });
+});
+
 test("when the last delegate report wake escalates, the runtime schedules the unlinked attempt", async () => {
   const f = await fixture();
   await f.command("start", { stepId: "check" });

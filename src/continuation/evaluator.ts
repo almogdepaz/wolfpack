@@ -30,10 +30,16 @@ function candidates(record: Continuation, facts: Pick<EvaluationFacts, "now" | "
       if (item.deadline) add("item_overdue", `overdue:${item.id}:${item.gen}`, item.id, Date.parse(item.deadline));
     }
   }
-  // Only an eligible item wake can stand in for the unlinked step. A report
-  // keeps driving the owner through its grace period and until consumption.
-  const waitingForDelegate = keys.some(k => (k.reason === "outcome_ready" || (k.reason === "item_overdue" && k.at > facts.now))
-    && record.items.some(i => i.id === k.nodeId && i.deadline && (i.childSessionId || i.taskId)));
+  const waitingForDelegate = keys.some(k => {
+    if (!record.items.some(i => i.id === k.nodeId && i.deadline && (i.childSessionId || i.taskId))) return false;
+    if (k.reason !== "outcome_ready") return k.reason === "item_overdue" && k.at > facts.now;
+    const ledger = record.wake.keys[k.key];
+    // Keep the report's grace, delivery and escalation opportunities. When all
+    // three are spent, the outcome remains due but cannot drive the owner.
+    return k.at > facts.now || !ledger || ledger.attempts < CONTINUATION_LIMITS.MAX_WAKES
+      || ledger.settledMsSinceAttempt < CONTINUATION_LIMITS.NO_PROGRESS_MS
+      || canOpenDecision(record, "no_progress_after_wake", { kind: "item", id: k.nodeId });
+  });
   for (const step of record.steps) {
     if (step.status === "started" && step.attempt && (step.background
       ? record.items.some(i => i.id === step.background && i.outcome) : !waitingForDelegate)) {
