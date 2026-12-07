@@ -30,8 +30,14 @@ function candidates(record: Continuation, facts: Pick<EvaluationFacts, "now" | "
       if (item.deadline) add("item_overdue", `overdue:${item.id}:${item.gen}`, item.id, Date.parse(item.deadline));
     }
   }
+  const waitingForDelegate = record.items.some(i => !i.consumed && !i.outcome && (i.childSessionId || i.taskId)
+    && i.deadline && Date.parse(i.deadline) > facts.now);
+  // Do not let an inferred attempt beat the bound report's existing grace period.
+  const waitingForReport = keys.some(k => k.reason === "outcome_ready" && k.at > facts.now
+    && record.items.some(i => i.id === k.nodeId && i.deadline));
   for (const step of record.steps) {
-    if (step.status === "started" && step.attempt && (!step.background || record.items.some(i => i.id === step.background && i.outcome))) {
+    if (step.status === "started" && step.attempt && (step.background
+      ? record.items.some(i => i.id === step.background && i.outcome) : !waitingForDelegate && !waitingForReport)) {
       add("open_attempt", `attempt:${step.id}:${step.attempt.id}`, step.id);
     }
   }

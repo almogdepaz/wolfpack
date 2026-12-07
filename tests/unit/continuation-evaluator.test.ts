@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { createContinuation, mutateContinuation, openDecision } from "../../src/continuation/domain.js";
-import { evaluateContinuation, CONTINUATION_LIMITS } from "../../src/continuation/evaluator.js";
+import { continuationDue, evaluateContinuation, CONTINUATION_LIMITS } from "../../src/continuation/evaluator.js";
 const start = 1_800_000_000_000, owner = Bun.randomUUIDv7();
 function fixture() {
   const record = createContinuation({ id: Bun.randomUUIDv7(), owner, goal: "goal", now: new Date(start).toISOString() });
@@ -38,6 +38,60 @@ test("full decision capacity does not block independent automatic work and reser
   expect(reserved.decisions.some(d => d.reason === "wake_undelivered")).toBe(true);
   evaluateContinuation(r, { ...facts(start), owner: { ...facts(start).owner, alive: false } });
   expect(r.wake.decisionCapacityLimited).toBe(true);
+});
+
+function started() {
+  const r = fixture(), now = new Date(start).toISOString();
+  mutateContinuation(r, { verb: "start", opId: Bun.randomUUIDv7(), stepId: "check" }, owner, now);
+  return r;
+}
+const iso = (ms: number) => new Date(ms).toISOString();
+for (const binding of ["childSessionId", "taskId"]) test(`only deadline-bound delegated work defers open attempts (${binding})`, () => {
+  const r = started(), deadline = start + CONTINUATION_LIMITS.NO_PROGRESS_MS;
+  const attach = (record: typeof r, withDeadline: boolean) => {
+    mutateContinuation(record, { verb: "add", opId: Bun.randomUUIDv7(), items: [{ id: "job",
+      ...(withDeadline && { deadline: iso(deadline) }), ...(binding === "childSessionId" && { childSessionId: Bun.randomUUIDv7() }) }] }, owner, iso(start));
+    if (binding === "taskId") mutateContinuation(record, { verb: "bind", itemId: "job", taskId: Bun.randomUUIDv7(), opId: Bun.randomUUIDv7() }, owner, iso(start));
+  };
+  attach(r, true);
+  for (let i = 0; i <= CONTINUATION_LIMITS.MAX_WAKES; i++) {
+    const stamp = start + i * (CONTINUATION_LIMITS.SETTLE_MS + 1);
+    evaluateContinuation(r, facts(stamp, stamp));
+    expect(evaluateContinuation(r, facts(stamp + CONTINUATION_LIMITS.SETTLE_MS, stamp))).toEqual({ ready: [], nextAt: deadline });
+    expect(r.decisions).toEqual([]);
+  }
+  const reasons = (record: typeof r, time: number) => continuationDue(record, facts(time)).map(p => p.reason);
+  expect(reasons(r, deadline)).toEqual(["item_overdue", "open_attempt"]);
+  const reportedAt = deadline - CONTINUATION_LIMITS.BOUND_REPORT_MS - 1;
+  mutateContinuation(r, { verb: "report", itemId: "job", status: "completed", opId: Bun.randomUUIDv7() }, owner, iso(reportedAt));
+  if (binding === "taskId") expect(reasons(r, reportedAt)).toEqual([]);
+  expect(reasons(r, reportedAt + CONTINUATION_LIMITS.BOUND_REPORT_MS)[0]).toBe("outcome_ready");
+  mutateContinuation(r, { verb: "consume", itemId: "job", status: "completed", opId: Bun.randomUUIDv7() }, owner, iso(deadline));
+  expect(reasons(r, deadline)).toEqual(["open_attempt"]);
+
+  const noDeadline = started(); attach(noDeadline, false);
+  expect(reasons(noDeadline, start)).toEqual(["open_attempt"]);
+  const local = started();
+  mutateContinuation(local, { verb: "add", items: [{ id: "job", deadline: iso(deadline) }], opId: Bun.randomUUIDv7() }, owner, iso(start));
+  expect(reasons(local, start)).toEqual(["open_attempt"]);
+});
+
+test("add can attach a background before or after start without replaying the previous attempt budget", () => {
+  for (const r of [fixture(), started()]) {
+    const attempt = r.steps[0]!.attempt;
+    const patch = { verb: "add", backgrounds: [{ stepId: "check", itemId: "job" }] };
+    expect(() => mutateContinuation(r, { ...patch, opId: Bun.randomUUIDv7() }, owner, iso(start))).toThrow("unknown background item");
+    const key = `attempt:check:${attempt?.id}`;
+    if (attempt) r.wake.keys[key] = { phase: "written", attempts: 2, episode: 0, settledMsSinceAttempt: 0, lastAttemptAt: iso(start) };
+    mutateContinuation(r, { ...patch, items: [{ id: "job" }], opId: Bun.randomUUIDv7() }, owner, iso(start));
+    if (!attempt) mutateContinuation(r, { verb: "start", stepId: "check", opId: Bun.randomUUIDv7() }, owner, iso(start));
+    else expect(r.steps[0]!.attempt).toEqual(attempt);
+    expect(evaluateContinuation(r, facts(start)).ready).toEqual([]);
+    expect(continuationDue(r, facts(start))).toEqual([]);
+    expect(r.wake.keys[key]).toBeUndefined();
+    mutateContinuation(r, { verb: "finish", stepId: "check", attemptId: r.steps[0]!.attempt!.id, status: "succeeded", opId: Bun.randomUUIDv7() }, owner, iso(start));
+    expect(() => mutateContinuation(r, { ...patch, opId: Bun.randomUUIDv7() }, owner, iso(start))).toThrow("pending or started step");
+  }
 });
 
 test("a started background step waits for its item without waking the owner", () => {

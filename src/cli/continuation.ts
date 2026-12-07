@@ -48,7 +48,8 @@ export function continuationHelp(verb?: string): string {
       "steps require id, title, gate (approved|human), rerun (safe|never). approved requires approvalRef; after and background are optional. background names an item.",
       "owners must use a human gate for never-rerun steps; a human caller may pre-approve never-rerun steps with gate approved and approvalRef. human gates open only when dependencies are satisfied; owners cannot approve them.",
       "Limits: 16 items, 32 steps, 16 open decisions, 32 resolved decisions; 8 non-terminal records per owner; 64 KiB per record. Unknown item/step properties are rejected.");
-    if (verb === "add") lines.push('Optional edges: {"edges":[{"stepId":"pending-step","after":["dependency-id"]}]}');
+    if (verb === "add") lines.push('Optional edges: {"edges":[{"stepId":"pending-step","after":["dependency-id"]}]}',
+      'Background for a pending or started step: {"backgrounds":[{"stepId":"check","itemId":"ci"}]}');
   }
   if (verb === "start" || verb === "add") lines.push("For long work, set the step's background to an item with a deadline when adding the step.");
   if (verb === "escalate") lines.push("Escalate only when a human must choose. Put the choice in --question; do not escalate to block work or report a wait.");

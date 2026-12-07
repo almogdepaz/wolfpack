@@ -15,6 +15,7 @@ const question = { ...string(MAX_ESCALATION_QUESTION), description: "Single-line
 const fields: Record<string, Schema> = {
   id: uuid, callerSession: { anyOf: [uuid, { type: "null" }] }, opId: uuid, expectRevision: integer,
   ownerSessionId: uuid, goal: string(200), items: { type: "array", items: itemInput, maxItems: 16 }, steps: { type: "array", items: stepInput, maxItems: 32 },
+  backgrounds: { type: "array", maxItems: 32, items: object({ stepId: nodeId, itemId: nodeId }, ["stepId", "itemId"]) },
   edges: { type: "array", maxItems: 32, items: object({ stepId: nodeId, after: { type: "array", items: nodeId, maxItems: 48 } }, ["stepId", "after"]) },
   itemId: nodeId, taskId: uuid, stepId: nodeId, attemptId: uuid, status: { enum: ["completed", "failed", "succeeded"] }, ref: string(4096),
   resultRef: string(4096), digest, question, reason: { enum: ["owner_request", "ambiguous_side_effect"] },

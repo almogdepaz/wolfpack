@@ -328,6 +328,28 @@
               ],
               "additionalProperties": false
             }
+          },
+          "backgrounds": {
+            "type": "array",
+            "maxItems": 32,
+            "items": {
+              "type": "object",
+              "properties": {
+                "stepId": {
+                  "type": "string",
+                  "pattern": "^(?:[a-z0-9-]{1,32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$"
+                },
+                "itemId": {
+                  "type": "string",
+                  "pattern": "^(?:[a-z0-9-]{1,32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$"
+                }
+              },
+              "required": [
+                "stepId",
+                "itemId"
+              ],
+              "additionalProperties": false
+            }
           }
         },
         "required": [

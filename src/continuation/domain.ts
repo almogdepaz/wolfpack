@@ -266,6 +266,20 @@ function add(record: Continuation, command: Record<string, unknown>, caller: str
       after: array(step.after ?? []).map(id), background: step.background === undefined ? null : id(step.background),
       status: "pending", attempt: null, outcome: null, gen: 1 });
   }
+  const backgrounds = array(command.backgrounds ?? []);
+  if (backgrounds.length > 32) invalid("too many background updates");
+  for (const value of backgrounds) {
+    const patch = object(value);
+    const step = record.steps.find(s => s.id === patch.stepId);
+    if (!step || (step.status !== "pending" && step.status !== "started")) conflict("background requires a pending or started step");
+    const itemId = id(patch.itemId);
+    if (!record.items.some(i => i.id === itemId)) invalid("unknown background item");
+    if (step.background !== itemId) {
+      step.background = itemId;
+      step.gen++;
+      if (step.attempt) delete record.wake.keys[`attempt:${step.id}:${step.attempt.id}`];
+    }
+  }
   for (const value of array(command.edges ?? [])) {
     const edge = object(value);
     const step = record.steps.find(s => s.id === edge.stepId);
