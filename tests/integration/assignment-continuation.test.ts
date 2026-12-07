@@ -439,7 +439,23 @@ integration("A11: a successful table repairs a lost idle event then honors settl
   const f = await fixture(), owner = await f.parent();
   const created = await f.post("create", { callerSession: owner, goal: "review", items: [{ id: "review" }] });
   await f.post("report", { id: created.record.id, callerSession: owner, itemId: "review", status: "completed" });
-  await f.rpc("drop", { kind: "program_status_changed", name: owner }); f.control("owner", { state: "idle" }); await Bun.sleep(350);
+  // The owner's "working" event schedules a program-status table pass 50 ms
+  // later (PROGRAM_STATUS_REFRESH_DELAY_MS in session-observation.ts). If that
+  // pass lists sessions after the idle change, it correctly observes idle and
+  // wakes the owner, so no event would be lost. Wait for its list request; the
+  // table RPC then waits for its response and drains pending seed reads.
+  const audit = () => readFileSync(join(f.state, "events.jsonl"), "utf8").trim().split("\n").map(line => JSON.parse(line));
+  await until(() => {
+    const entries = audit();
+    const working = entries.find(entry => entry.event?.event === "program_status_changed" && entry.event.session_id === owner);
+    const refreshAt = working ? working.event.program_status.updated_at_ms + 50 : Infinity;
+    return entries.some(entry => entry.request === "list_sessions" && entry.at >= refreshAt);
+  }, "program-status pass after the working event");
+  await f.rpc("table");
+  await f.rpc("drop", { kind: "program_status_changed", name: owner }); f.control("owner", { state: "idle" });
+  // Advance as soon as the idle event is lost, to keep the real 5 s observer
+  // pass out of the window between the lost event and the clock advance.
+  await until(() => audit().some(entry => entry.drop && entry.event.session_id === owner), "lost idle event");
   await f.rpc("advance", { ms: 61_000 }); expect(f.notes()).toHaveLength(0);
   await f.rpc("table"); await f.rpc("advance", { ms: 46_000 });
   await until(() => f.notes().length === 1, "repaired settled wake");
