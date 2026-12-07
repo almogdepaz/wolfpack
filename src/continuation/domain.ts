@@ -301,18 +301,25 @@ function retainResolvedDecisions(record: Continuation): void {
   const retire = new Set(resolved.slice(0, Math.max(0, resolved.length - 32)).map(d => d.id));
   record.decisions = record.decisions.filter(d => !retire.has(d.id));
 }
-function supersedeNoProgress(previous: Continuation, next: Continuation, now: string): void {
+/** Without a prior version, reconcile already-finished scopes on upgrade. */
+export function supersedeNoProgress(next: Continuation, now: string, previous?: Continuation): boolean {
   const terminal = next.state === "complete" || next.state === "abandoned";
   const finished = next.steps.filter(step => (step.status === "succeeded" || step.status === "skipped")
-    && previous.steps.find(s => s.id === step.id)?.status !== step.status);
-  if (!terminal && !finished.length) return;
+    && previous?.steps.find(s => s.id === step.id)?.status !== step.status);
+  if (!terminal && !finished.length) return false;
+  let changed = false;
   for (const decision of next.decisions) {
     if (decision.resolution || decision.reason !== "no_progress_after_wake") continue;
     if (terminal || (decision.scope.kind === "step" && finished.some(step => step.id === decision.scope.id))) {
       decision.resolution = { action: "superseded_by_progress", by: "server", at: now };
+      changed = true;
     }
   }
-  retainResolvedDecisions(next);
+  if (changed) {
+    next.revision++;
+    retainResolvedDecisions(next);
+  }
+  return changed;
 }
 function supersedeOwnerDelivery(record: Continuation, action: OwnerDeliverySupersession, now: string): void {
   for (const decision of record.decisions) {
@@ -545,7 +552,7 @@ export function mutateContinuation(record: Continuation, command: Record<string,
     }
     default: invalid("unsupported continuation verb");
   }
-  if (verb === "finish" || verb === "decide" || verb === "set-state" || verb === "complete") supersedeNoProgress(record, next, now);
+  if (verb === "finish" || verb === "decide" || verb === "set-state" || verb === "complete") supersedeNoProgress(next, now, record);
   const semanticChange = JSON.stringify(next) !== JSON.stringify(record);
   if (semanticChange) next.revision = Math.max(next.revision, record.revision + 1);
   if (["complete", "abandoned"].includes(next.state) && !next.terminalAt) next.terminalAt = now;

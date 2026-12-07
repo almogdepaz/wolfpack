@@ -5,7 +5,7 @@ import type { SessionListFact } from "../server/backend-contract.js";
 import type { ChildEventFlushResult, ContinuationPointer, ContinuationProvider, ParentObservation } from "../server/child-event-delivery.js";
 import { nextSessionFactMark, onProgramStatusChanged, onSessionTable, type ContinuationSessionSeed } from "../server/program-status-signal.js";
 import type { createSessionDeath } from "../server/session-death.js";
-import { ContinuationError, type Continuation, type WakeKey } from "./domain.js";
+import { ContinuationError, supersedeNoProgress, type Continuation, type WakeKey } from "./domain.js";
 import { CONTINUATION_LIMITS, evaluateContinuation, wakeStillCurrent, nextFutureWakeAt, type Evaluation, type EvaluationFacts, type OwnerFact } from "./evaluator.js";
 import type { ContinuationSession } from "./gateway.js";
 import { ContinuationStore } from "./store.js";
@@ -72,23 +72,25 @@ export class ContinuationRuntime implements ContinuationProvider {
     if (this.initialized) return;
     this.initialized = true;
     const listed = await this.options.store.list();
-    for (const record of listed.records) {
-      this.index(record, 0);
-      const notification = this.options.push ? nextNotificationAt(record) : undefined;
-      if (notification !== undefined) this.deadlines.set(record.id, notification);
-      if (record.state === "complete" || record.state === "abandoned") continue;
+    for (const { id } of listed.records) {
       try {
-        await this.options.store.transact(record.id, r => {
+        const record = await this.options.store.transact(id, r => {
+          supersedeNoProgress(r, new Date(this.now()).toISOString());
+          if (r.state === "complete" || r.state === "abandoned") return r;
           r.wake.owner.status = "unknown"; delete r.wake.owner.settledSince; r.wake.accountedAtMs = this.now();
           // A crash consumed an attempt, not a live delivery verdict. The next
           // settle episode may spend the remaining budget without retyping a
           // recorded pasted_not_submitted or unverified outcome.
           for (const key of Object.values(r.wake.keys)) if (key.phase === "attempting") key.phase = "interrupted";
+          return r;
         });
+        this.index(record, 0);
+        const notification = this.options.push ? nextNotificationAt(record) : undefined;
+        if (notification !== undefined) this.deadlines.set(id, notification);
         const next = nextFutureWakeAt(record, this.facts(record));
         if (next !== undefined) this.deadlines.set(record.id, Math.min(next, this.deadlines.get(record.id) ?? Infinity));
       } catch (error) {
-        if (error instanceof ContinuationError && error.code === "CONTINUATION_UNCERTAIN") this.recoverLater(record.id);
+        if (error instanceof ContinuationError && error.code === "CONTINUATION_UNCERTAIN") this.recoverLater(id);
         else throw error;
       }
     }

@@ -7,7 +7,7 @@ import { createChildEventDelivery } from "../../src/server/child-event-delivery.
 import { ContinuationRuntime } from "../../src/continuation/runtime.js";
 import { ContinuationGateway, type ContinuationSession } from "../../src/continuation/gateway.js";
 import { ContinuationStore } from "../../src/continuation/store.js";
-import { createContinuation, ContinuationError } from "../../src/continuation/domain.js";
+import { createContinuation, ContinuationError, openDecision, runnableSteps } from "../../src/continuation/domain.js";
 import { writePrivateFile } from "../../src/persistence.js";
 import { createSessionDeath } from "../../src/server/session-death.js";
 import { notifyProgramStatusChanged, notifySessionTable, nextSessionFactMark } from "../../src/server/program-status-signal.js";
@@ -265,6 +265,36 @@ test("mutation seed, grace and provider write-ahead run without observation subs
   await f.advance(600_000);
   expect((await f.store.get(f.id)).decisions[0]!.reason).toBe("no_progress_after_wake");
 });
+for (const state of ["active", "complete", "abandoned"] as const) test(`startup reconciles persisted no-progress once on an ${state} record`, async () => {
+  const f = await fixture(), now = new Date(f.now()).toISOString();
+  await f.command("add", { steps: [{ id: "verify", title: "verify", gate: "approved", approvalRef: "plan", rerun: "safe", after: ["check"] },
+    { id: "other", title: "other", gate: "approved", approvalRef: "plan", rerun: "safe" }] });
+  f.runtime.dispose();
+  const revision = await f.store.transact(f.id, r => {
+    r.state = state;
+    r.steps[0]!.status = "succeeded";
+    if (state !== "active") { r.terminalAt = now; r.steps[1]!.status = "skipped"; }
+    r.steps[2]!.status = state === "complete" ? "skipped" : "failed";
+    for (const stepId of ["check", "other"]) openDecision(r, "no_progress_after_wake", { kind: "step", id: stepId }, now, Bun.randomUUIDv7());
+    openDecision(r, "owner_request", { kind: "step", id: "other" }, now, Bun.randomUUIDv7());
+    if (state !== "active") openDecision(r, "no_progress_after_wake", { kind: "record" }, now, Bun.randomUUIDv7());
+    expect(runnableSteps(r)).toEqual([]);
+    return r.revision;
+  });
+  for (let restart = 0; restart < 2; restart++) {
+    const runtime = new ContinuationRuntime({ ...f.runtime.options, store: new ContinuationStore(f.root) });
+    try { await runtime.initialize(); } finally { runtime.dispose(); }
+    const r = await new ContinuationStore(f.root).get(f.id);
+    expect(r.revision).toBe(revision + 1);
+    expect(r.decisions[0]!.resolution).toMatchObject({ action: "superseded_by_progress", by: "server" });
+    expect(r.decisions[2]!.resolution).toBeUndefined();
+    if (state === "active") {
+      expect(runnableSteps(r).map(s => s.id)).toEqual(["verify"]);
+      expect(r.decisions[1]!.resolution).toBeUndefined();
+    } else expect(r.decisions.filter(d => !d.resolution)).toEqual([r.decisions[2]!]);
+  }
+});
+
 test("restart rebuilds a future item deadline without inventing owner absence", async () => {
   const f = await fixture();
   const deadline = f.now() + 120_000;
