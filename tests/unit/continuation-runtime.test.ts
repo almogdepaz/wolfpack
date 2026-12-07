@@ -32,7 +32,12 @@ async function fixture() {
   const table = (mark: number, state: "idle" | "working" | null = "idle", stamp = now) => notifySessionTable([{ name: "owner", alive: true,
     identity: { wolfpackSessionId: owner, wolfpackSessionName: "owner", projectPath: root, agentKind: "shell", createdAt: new Date(now).toISOString(), updatedAt: new Date(now).toISOString() },
     ...(state && { programStatus: { id: "", state, updatedAtMs: stamp } }) }], mark, death);
-  return { root, runtime, gateway, store, sessions, table, owner, death, calls, id: created.record.id, setEnabled: (v: boolean) => { enabled = v; }, advance: async (ms: number, evaluate = true) => { now += ms; if (evaluate) runtime.evaluate(created.record.id); await runtime.idle(); }, now: () => now };
+  const command = async (verb: string, fields: Record<string, unknown>) => {
+    const view = await gateway.execute(verb, { id: created.record.id, callerSession: owner, opId: Bun.randomUUIDv7(), ...fields });
+    await runtime.idle();
+    return view;
+  };
+  return { root, runtime, gateway, command, store, sessions, table, owner, death, calls, id: created.record.id, setEnabled: (v: boolean) => { enabled = v; }, advance: async (ms: number, evaluate = true) => { now += ms; if (evaluate) runtime.evaluate(created.record.id); await runtime.idle(); }, now: () => now };
 }
 for (const count of [17, 32]) test(`${count} durable gates drain through resolution mutations and expose capacity health`, async () => {
   const f = await fixture();
@@ -180,6 +185,17 @@ test("an uncertain create schedules recovery even before the record enters the r
   expect(runtime.testHooks!.snapshot().timerAt).toBe(runtime.now() + 1000);
   await runtime.testHooks!.advance(1000);
   expect((await store.list()).uncertain).toEqual([]);
+});
+
+test("a blocked delegate cannot disarm the only timer for an independent started step", async () => {
+  const f = await fixture(), child = Bun.randomUUIDv7();
+  f.sessions.set(child, { sessionId: child, alive: true, projectPath: f.root });
+  await f.command("start", { stepId: "check" });
+  await f.command("add", { items: [{ id: "job", childSessionId: child, deadline: new Date(f.now() + 120_000).toISOString() }] });
+  await f.command("escalate", { reason: "owner_request", scope: { kind: "item", id: "job" }, question: "Which target?" });
+  await f.runtime.testHooks!.advance(60_000);
+  expect(f.calls).toEqual([f.owner]);
+  expect((await f.runtime.take(f.owner, f.runtime.now())).map(p => p.reason)).toEqual(["open_attempt"]);
 });
 
 test("module timer rebuilds grace and fires only actionable deadlines", async () => {
