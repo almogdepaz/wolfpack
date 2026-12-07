@@ -500,6 +500,20 @@ body.session-order-pointer-active * {
 .delegation-sidebar-toggle.descendant-fail { --delegation-status-color: var(--danger); }
 .delegation-sidebar-toggle.descendant-need { --delegation-status-color: var(--attn); }
 .delegation-sidebar-toggle.descendant-work { --delegation-status-color: var(--accent); }
+.continuation-badge {
+  position: relative; z-index: 1; pointer-events: auto; margin-left: 4px; vertical-align: middle;
+  padding: 2px 8px; border: 0; border-radius: 999px; white-space: nowrap; cursor: pointer;
+  font: 600 11px/1.5 var(--font-ui); color: var(--text-3); background: var(--surface-3);
+}
+.continuation-badge[data-state="needs_decision"] { color: var(--attn); background: var(--attn-tint); }
+.continuation-badge[data-state="paused"] { color: var(--info); background: color-mix(in srgb, var(--info) 12%, transparent); }
+.continuation-badge[data-state="unavailable"] { color: var(--text-3); background: transparent; box-shadow: inset 0 0 0 1px var(--border-strong); }
+.continuation-badge:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (pointer: coarse) {
+  .continuation-badge::after { content: ""; position: absolute; inset: 50% 0 auto; height: 44px; transform: translateY(-50%); }
+}
+#desktop-sidebar .card-status:has(.continuation-badge) { display: block; }
+
 .triage-badge {
   font-family: var(--font-ui);
   font-size: 10px;
@@ -2432,6 +2446,41 @@ body:not(:has(#terminal-view.visible)) #workspace-restore,#workspace-restore[hid
 .session-inspector-dialog::backdrop { background: rgba(0,0,0,0.75); }
 .app-dialog { width: min(440px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); margin: auto; overflow: auto; border: 1px solid var(--border-strong); border-radius: var(--radius-lg); padding: 0; background: var(--bg-surface); color: var(--text-primary); font-family: inherit; box-shadow: 0 24px 80px rgba(0,0,0,0.55); }
 .app-dialog::backdrop { background: rgba(0,0,0,0.65); backdrop-filter: blur(4px); }
+.app-dialog.continuation-dialog { width: min(520px, calc(100vw - 24px)); overflow-wrap: anywhere; }
+.continuation-header { position: sticky; z-index: 1; top: 0; display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 0 12px; padding: 12px 20px; background: var(--bg-surface); border-bottom: 1px solid var(--border); }
+.continuation-close { width: 44px; height: 44px; border: 0; border-radius: var(--radius-md); color: var(--text-secondary); background: transparent; font: 24px/1 var(--font-ui); cursor: pointer; }
+.continuation-close:hover { background: var(--bg-hover); }
+.continuation-status { grid-column: 1 / -1; font-size: 12px; }
+.continuation-records { border: 0; margin: 0; min-width: 0; display: grid; gap: 24px; padding: 16px 20px 20px; }
+.continuation-records:empty { display: none; }
+.continuation-records button:disabled { opacity: .65; cursor: not-allowed; }
+.continuation-record { min-width: 0; }
+.continuation-record h3 { font: 600 15px/1.4 var(--font-ui); }
+.continuation-count { font-size: 12px; }
+.continuation-steps { list-style: none; margin: 8px 0 16px; padding: 0; max-height: min(24dvh, 180px); overflow: auto; }
+.continuation-steps li { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; align-items: baseline; gap: 8px; padding: 5px 8px; font-size: 13px; color: var(--text-secondary); }
+.continuation-step-icon { text-align: center; font: 600 13px var(--font-mono); }
+.continuation-steps small { font-size: 11px; }
+.continuation-steps [data-state="waiting"] { color: var(--attn); background: var(--attn-fill); border-inline-start: 2px solid var(--attn); }
+.continuation-steps [data-state="succeeded"] .continuation-step-icon { color: var(--accent); }
+.continuation-steps [data-state="failed"] .continuation-step-icon { color: var(--danger); }
+.continuation-card { margin-top: 10px; padding: 14px; border: 1px solid var(--border); border-radius: var(--r-card); background: var(--surface-1); }
+.continuation-card h4 { font: 600 13px/1.4 var(--font-ui); color: var(--attn); }
+.app-dialog .continuation-subject { margin: 4px 0; font: 600 16px/1.35 var(--font-ui); color: var(--text-primary); }
+.continuation-meta { font: 11px/1.4 var(--font-mono); color: var(--text-muted); }
+.continuation-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-start; margin-top: 12px; }
+.continuation-actions .organization-secondary { min-width: 0; }
+.continuation-actions .organization-secondary.continuation-primary { border-color: var(--accent); background: var(--accent); color: var(--accent-on); }
+.continuation-actions .organization-secondary.continuation-destructive { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 40%, transparent); background: var(--danger-tint); }
+.continuation-more summary { cursor: pointer; padding: 14px 8px; min-height: 44px; color: var(--text-secondary); font: 600 12px/16px var(--font-ui); }
+.continuation-more[open] { flex-basis: 100%; }
+.continuation-more .continuation-actions { margin: 0; }
+.continuation-cli { width: 100%; padding: 8px 12px; border-radius: var(--radius-md); background: var(--bg-inset); }
+.continuation-cli-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--text-secondary); font-size: 12px; }
+.continuation-cli-header button { flex: none; white-space: nowrap; }
+.continuation-cli code { display: block; padding: 8px 0 4px; user-select: all; font: 12px/1.5 var(--font-mono); }
+#app-dialog-form { grid-template-columns: minmax(0, 1fr); }
+#app-dialog-message { overflow-wrap: anywhere; }
 .app-dialog form { display: grid; gap: 20px; padding: 24px; }
 .app-dialog h2 { margin: 0; color: var(--text-primary); font-size: 20px; font-weight: 600; letter-spacing: -0.4px; }
 .app-dialog p { margin: 0; color: var(--text-secondary); line-height: 1.5; }
@@ -2469,7 +2518,7 @@ body:not(:has(#terminal-view.visible)) #workspace-restore,#workspace-restore[hid
 .app-dialog-actions button, .organization-secondary { min-width: 88px; min-height: 44px; border: 1px solid var(--border-strong); border-radius: var(--radius-md); padding: 8px 14px; background: var(--bg-elevated); color: var(--text-secondary); font: 600 12px/1 var(--font-ui); letter-spacing: 0; cursor: pointer; box-shadow: var(--shadow-btn); transition: color 0.15s, border-color 0.15s, background 0.15s; }
 .app-dialog-actions button:hover, .organization-secondary:hover { border-color: var(--accent-border); color: var(--accent); background: var(--bg-hover); }
 #app-dialog-confirm:not(.destructive) { border-color: var(--accent); background: var(--accent); color: var(--bg-base); }
-#app-dialog-confirm:not(.destructive):hover { background: #8af5ae; border-color: #8af5ae; }
+#app-dialog-confirm:not(.destructive):hover, .organization-dialog .organization-save:hover { background: #8af5ae; border-color: #8af5ae; color: var(--bg-base); }
 
 .app-dialog-actions .destructive { border-color: rgba(255,68,68,0.55); background: rgba(204,51,51,0.12); color: var(--danger-hot); }
 .app-dialog-actions .destructive:hover { border-color: var(--danger-hot); background: rgba(204,51,51,0.22); color: #fff; }
@@ -2731,6 +2780,8 @@ body > header { height: 52px; min-height: 52px; }
 .needs-you .card-name-text { flex: 0 1 auto; }
 .machine-chip { display: inline-block; max-width: 140px; padding: 2px 7px; border-radius: 6px; background: var(--surface-3); color: var(--text-3); font: 500 11px var(--font-ui); overflow: hidden; text-overflow: ellipsis; vertical-align: middle; }
 .machine-group .card.pinned-duplicate { opacity: .6; }
+/* Mute the duplicate's frame without dimming an enabled continuation badge. */
+.machine-group .card.pinned-duplicate:has(.continuation-badge) { opacity: 1; border-color: var(--border); background: var(--bg-inset); }
 .machine-header { background: transparent; border: 0; color: var(--text-4); font: 600 11px var(--font-ui); text-transform: uppercase; letter-spacing: .06em; padding: 12px 4px 8px; }
 .machine-header .dot { width: 7px; height: 7px; }
 /* Reserve separator space on the first row too, so identical row content has equal height. */

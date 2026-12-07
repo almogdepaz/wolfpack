@@ -7,7 +7,7 @@ let server: TestServer;
 test.beforeAll(async () => { server = await startTestServer(); });
 test.afterAll(async () => { await server?.close(); });
 
-async function sessionsFixture(page: Page, sessionCount = 2, machineCount = 1) {
+async function sessionsFixture(page: Page, sessionCount = 2, machineCount = 1, peerSessions: readonly { name: string }[] = []) {
   const peerOrigin = "https://summary-peer.example.ts.net";
   await page.route("**/api/tailnet/v1/candidates", route => route.fulfill({ json: { candidates: machineCount === 2 ? [{
     hostname: "summary-peer.example.ts.net", tailnetNodeId: "summary-peer", origin: peerOrigin, online: true,
@@ -24,13 +24,26 @@ async function sessionsFixture(page: Page, sessionCount = 2, machineCount = 1) {
   await page.route("**/api/sessions", route => route.fulfill({
     status: machineCount === 0 ? 503 : 200,
     headers: { "Access-Control-Allow-Origin": "*" },
-    json: { sessions: route.request().url().startsWith(peerOrigin) ? [] : Array.from({ length: sessionCount }, (_, index) => ({
+    json: { sessions: route.request().url().startsWith(peerOrigin) ? peerSessions : Array.from({ length: sessionCount }, (_, index) => ({
       name: index === 0 ? "test-project" : "another-project",
       identity: { wolfpackSessionId: `summary-${index}` },
       runtimeState: { state: index === 0 ? "needs-input" : "working", authority: "manifest", source: "local-manifest", freshness: "fresh", stale: false },
     })) },
   }));
 }
+
+test("Needs you includes an open continuation decision on a peer machine", async ({ page }) => {
+  const peer = { name: "remote-owner", continuation: { state: "needs_decision", active: 1, paused: 0,
+    openDecisions: 1, unavailable: false, records: [{ id: "review", summary: "needs_decision", openDecisions: 1 }] } };
+  await sessionsFixture(page, 1, 2, [peer]);
+  await page.goto(server.baseUrl);
+  await expect(page.locator("#session-summary")).toHaveText("2 sessions across 2 machines · 2 need you");
+  const filter = page.locator('#dashboard-session-filter [data-session-card-view="need"]');
+  await expect(filter.locator(".n")).toHaveAttribute("data-count", "2");
+  await filter.click();
+  const peerGroup = page.locator("#session-list .machine-group").filter({ has: page.getByRole("button", { name: "Collapse Summary peer" }) });
+  await expect(peerGroup.getByRole("button", { name: "Open continuation details: 1 decision" })).toBeVisible();
+});
 
 for (const [sessions, machines, expected] of [
   [0, 0, "0 sessions across 0 machines · 0 need you"],
@@ -111,6 +124,7 @@ for (const width of [320, 390]) for (const sessionCount of [0, 2]) {
       await need.tap();
       await expect(need).toHaveAttribute("aria-pressed", "true");
       await expect(page.locator("#session-list .card:visible")).toHaveCount(0);
+      await expect(page.locator("#session-list .idle-session-empty")).toContainText("awaiting input or an open continuation decision");
       return;
     }
     await search.fill("another");

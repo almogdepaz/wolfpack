@@ -1,0 +1,416 @@
+import { expect, test, type Page } from "@playwright/test";
+import AxeBuilder from "@axe-core/playwright";
+import { startTestServer, type TestServer } from "./helpers";
+let server: TestServer;
+test.beforeAll(async () => { server = await startTestServer(); });
+test.afterAll(async () => { await server?.close(); });
+
+test("open decisions count once per session and include an otherwise idle session in Needs you", async ({ page }) => {
+  const continuation = { state: "needs_decision", active: 1, paused: 0, openDecisions: 2, unavailable: false, records: [{ id: "record", summary: "needs_decision", openDecisions: 2 }] };
+  const runtimeState = { state: "needs-input", authority: "manifest", source: "local-manifest", freshness: "fresh", stale: false };
+  await page.route("**/api/sessions", route => route.fulfill({ json: { sessions: [
+    { name: "decision-only", continuation }, { name: "both", runtimeState, continuation }, { name: "quiet" },
+  ] } }));
+  await page.goto(server.baseUrl);
+  await expect(page.locator("#session-summary strong")).toHaveText("2 need you");
+  const filter = page.locator('#dashboard-session-filter [data-session-card-view="need"]');
+  await expect(filter.locator(".n")).toHaveAttribute("data-count", "2");
+  await filter.click();
+  for (const group of [".needs-you", ".machine-group:not(.needs-you)"]) {
+    const cards = page.locator(`#session-list ${group} .card-name-text:visible`);
+    await expect(cards).toHaveCount(2);
+    expect((await cards.allTextContents()).sort()).toEqual(["both", "decision-only"]);
+  }
+});
+
+test("runtime-pinned continuation badges retain 4.5:1 painted contrast", async ({ page, isMobile }, info) => {
+  if (isMobile) await page.setViewportSize({ width: 375, height: 844 });
+  const states = ["active", "paused", "unavailable", "needs_decision"];
+  const runtimeState = { state: "needs-input", authority: "manifest", source: "local-manifest", freshness: "fresh", stale: false };
+  await page.route("**/api/sessions", route => route.fulfill({ json: { sessions: states.map(state => ({ name: state, runtimeState,
+    continuation: { state, openDecisions: Number(state === "needs_decision"), records: [] },
+  })) } }));
+  await page.goto(server.baseUrl);
+  for (const state of states) {
+    const badge = page.locator(`#session-list .pinned-duplicate .continuation-badge[data-state="${state}"]`);
+    await expect(badge).toBeEnabled();
+    // Preserve layout and ancestors; sample solid ink rather than antialiased glyph edges.
+    await badge.evaluate(el => {
+      const label = document.createElement("span");
+      label.textContent = el.textContent;
+      label.style.visibility = "hidden";
+      const ink = document.createElement("span");
+      ink.style.cssText = "position:absolute;inset:25% 60% 25% 15%;background:currentColor";
+      el.replaceChildren(label, ink);
+    });
+    const png = await badge.screenshot({ scale: "css", animations: "disabled" });
+    const ratio = await page.evaluate(async data => {
+      const bytes = Uint8Array.from(atob(data), char => char.charCodeAt(0));
+      const bitmap = await createImageBitmap(new Blob([bytes], { type: "image/png" }));
+      const canvas = document.createElement("canvas");
+      canvas.width = bitmap.width; canvas.height = bitmap.height;
+      const ctx = canvas.getContext("2d")!;
+      ctx.drawImage(bitmap, 0, 0);
+      const luminance = (x: number) => Array.from(ctx.getImageData(canvas.width * x, canvas.height / 2, 1, 1).data).slice(0, 3)
+        .map(channel => channel / 255).map(c => c <= .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4)
+        .reduce((sum, c, i) => sum + c * [.2126, .7152, .0722][i]!, 0);
+      return (luminance(.25) + .05) / (luminance(.75) + .05);
+    }, png.toString("base64"));
+    info.annotations.push({ type: "painted contrast", description: `${state}: ${ratio.toFixed(2)}:1` });
+    expect.soft(ratio, state).toBeGreaterThanOrEqual(4.5);
+  }
+});
+
+async function openTwoDecisions(page: Page, { progressSteps = 0, holdReload = false } = {}) {
+  const releaseA = Promise.withResolvers<void>();
+  const releaseB = Promise.withResolvers<void>();
+  const posts: { id: string; expectRevision: number }[] = [];
+  const releaseRead = Promise.withResolvers<void>();
+  let reloaded = false;
+  await page.route("**/api/sessions", route => route.fulfill({ json: { sessions: [{ name: "owner", continuation: {
+    state: "needs_decision", openDecisions: 2, records: [{ id: "a" }, { id: "b" }],
+  } }] } }));
+  await page.route("**/api/continuations/v1/get?*", async route => {
+    const id = new URL(route.request().url()).searchParams.get("id");
+    const revision = reloaded ? 2 : 1;
+    if (reloaded && id === "b" && holdReload) await releaseRead.promise;
+    const steps = id === "b" ? Array.from({ length: progressSteps }, (_, i) => ({ id: String(i), title: `Step ${i}`, status: "pending" })) : [];
+    return route.fulfill({ json: { record: { id, revision, goal: `${id} revision ${revision}`, steps,
+      decisions: reloaded && id === "a" ? [] : [{ id: `d-${id}`, reason: "owner_request", scope: { kind: "record" } }],
+    } } });
+  });
+  await page.route("**/api/continuations/v1/decide", async route => {
+    const body = route.request().postDataJSON();
+    posts.push({ id: body.id, expectRevision: body.expectRevision });
+    if (body.id === "a") {
+      await releaseA.promise;
+      reloaded = true;
+      await route.fulfill({ json: { ok: true } });
+    } else {
+      await releaseB.promise;
+      await route.fulfill({ status: 409, json: { error: { message: "B refused: revision changed" } } });
+    }
+  });
+  await page.goto(server.baseUrl);
+  await page.locator("#session-list .continuation-badge").first().click();
+  const dialog = page.locator(".continuation-dialog");
+  const resume = (id: string) => dialog.locator("section").filter({ has: page.getByRole("heading", { name: new RegExp(`^${id} revision`) }) })
+    .getByRole("button", { name: "Resume", exact: true });
+  const confirm = page.locator("#app-dialog-confirm");
+  return { dialog, confirm, resume, posts, releaseA, releaseB, releaseRead };
+}
+
+test("decision ownership: native close cannot queue a second confirmation", async ({ page }) => {
+  // Keep B on screen under the pointer when Enter closes A's native modal.
+  await page.setViewportSize({ width: page.viewportSize()!.width, height: 1400 });
+  const { dialog, confirm, resume, posts, releaseA, releaseB } = await openTwoDecisions(page);
+  await resume("a").click();
+  await expect(confirm).toBeFocused();
+  const box = await resume("b").boundingBox();
+  if (!box) throw new Error("missing B action");
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  // No locator auto-wait between native close and the real pointer click.
+  await page.keyboard.down("Enter");
+  await page.mouse.down();
+  await page.mouse.up();
+  await page.keyboard.up("Enter");
+
+  await expect.poll(() => posts.length).toBe(1);
+  releaseA.resolve();
+  await expect(dialog.locator("h3").last()).toHaveText("b revision 2");
+  await expect(confirm).toBeHidden();
+  expect(posts).toEqual([{ id: "a", expectRevision: 1 }]);
+
+  await resume("b").click();
+  await expect(page.locator("#app-dialog-message")).toContainText("b revision 2");
+  await page.keyboard.press("Escape");
+  await expect(resume("b")).toBeFocused();
+  await resume("b").click();
+  await confirm.click();
+  releaseB.resolve();
+  await expect(dialog.getByRole("status")).toHaveText("B refused: revision changed");
+  expect(posts).toEqual([{ id: "a", expectRevision: 1 }, { id: "b", expectRevision: 2 }]);
+});
+
+test("decision ownership: reload retains keyboard focus after Tab into progress during a write", async ({ page }) => {
+  const { dialog, confirm, resume, posts, releaseA, releaseRead } = await openTwoDecisions(page, { progressSteps: 28, holdReload: true });
+  await resume("a").click();
+  await confirm.click();
+  await expect.poll(() => posts.length).toBe(1);
+  const close = dialog.getByRole("button", { name: "Close continuation decisions" });
+  await expect(close).toBeFocused();
+  await page.keyboard.press("Tab");
+  const list = dialog.getByRole("list", { name: "Step progress" });
+  await expect(list).toBeFocused();
+  await page.keyboard.press("End");
+  await expect.poll(() => list.evaluate(el => el.scrollTop)).toBeGreaterThan(0);
+
+  releaseA.resolve();
+  await expect(dialog.getByRole("status")).toHaveText("Loading decisions…");
+  await expect.soft(close).toBeFocused();
+  releaseRead.resolve();
+  await expect(dialog.getByRole("status")).toHaveText("1 open decision");
+  await expect(close).toBeFocused();
+});
+
+for (const ordering of ["B refused after A reloads", "B confirmed after A reloads"] as const) {
+  test(`decision ownership: ${ordering}`, async ({ page }) => {
+    const { releaseA, releaseB, posts, dialog, resume, confirm } = await openTwoDecisions(page);
+    await resume("a").click();
+    await confirm.click();
+    await expect.poll(() => posts.length).toBe(1);
+    // Try to open B during A's write. A real pointer must not activate the disabled control.
+    await resume("b").click({ force: true });
+    const openedEarly = await confirm.isVisible();
+    expect.soft(openedEarly, "another confirmation opened during A's write").toBe(false);
+    await expect.soft(resume("b")).toBeDisabled();
+    // Exercise both original loss orderings if a regression allows the early confirmation.
+    if (openedEarly && ordering === "B refused after A reloads") {
+      await confirm.click();
+      await expect.poll(() => posts.length).toBe(2);
+    }
+    releaseA.resolve();
+    await expect(dialog.locator("h3").last()).toHaveText("b revision 2");
+    if (!openedEarly) await resume("b").click();
+    if (!openedEarly || ordering === "B confirmed after A reloads") {
+      await expect(page.locator("#app-dialog-message")).toContainText(`b revision ${openedEarly ? 1 : 2}`);
+      await confirm.click();
+    }
+    releaseB.resolve();
+    await expect.poll(() => posts.length).toBe(2);
+    await expect(dialog.getByRole("status")).toHaveText("B refused: revision changed");
+    expect(posts).toEqual([{ id: "a", expectRevision: 1 }, { id: "b", expectRevision: 2 }]);
+    await expect(resume("b")).toBeEnabled();
+  });
+}
+
+test("closing during a multi-record reload discards its partial snapshot", async ({ page }) => {
+  const ids = ["a", "b"];
+  const continuation = { state: "needs_decision", openDecisions: 2, records: ids.map(id => ({ id })) };
+  await page.route("**/api/sessions", route => route.fulfill({ json: { sessions: [{ name: "owner", continuation }] } }));
+  let resolvedA = false;
+  let holdNextB = false;
+  await page.route("**/api/continuations/v1/decide", route => {
+    resolvedA = holdNextB = true;
+    return route.fulfill({ json: { ok: true } });
+  });
+  const slowRead = Promise.withResolvers<void>();
+  const startedSlowRead = Promise.withResolvers<void>();
+  await page.route("**/api/continuations/v1/get?*", async route => {
+    const id = new URL(route.request().url()).searchParams.get("id")!;
+    const decisions = resolvedA && id === "a" ? [] : [{ id, reason: "human_gate", scope: { kind: "step", id: "gate" } }];
+    if (id === "b" && holdNextB) { holdNextB = false; startedSlowRead.resolve(); await slowRead.promise; }
+    await route.fulfill({ json: { record: { id, revision: 1, goal: id, steps: [{ id: "gate", title: "Gate", gate: "human", status: "pending" }], decisions } } });
+  });
+  await page.goto(server.baseUrl);
+  await page.locator("#session-list .continuation-badge").first().click();
+  const dialog = page.locator(".continuation-dialog");
+  await dialog.getByRole("button", { name: "Approve", exact: true }).first().click();
+  await page.locator("#app-dialog-confirm").click();
+  await startedSlowRead.promise;
+  expect(await dialog.locator("section").count()).toBe(0); // A cannot appear before B is ready.
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await page.locator("#session-list .continuation-badge").first().click();
+  await expect(dialog.getByRole("status")).toHaveText("1 open decision");
+  const late = page.waitForResponse(response => response.url().endsWith("get?id=b"));
+  slowRead.resolve();
+  await (await late).finished();
+  await page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+  await expect(dialog.locator("section h3")).toHaveText(ids);
+  await expect(dialog.getByRole("article")).toHaveCount(1);
+  await expect(dialog.getByRole("status")).toHaveText("1 open decision");
+});
+
+test("destructive confirmation names the affected branch or whole continuation", async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 844 });
+  const goal = "x".repeat(190);
+  const steps = [
+    { id: "build", title: "Build", gate: "human", after: [] },
+    { id: "stage", title: "Stage artifact", after: ["build"] },
+    { id: "publish", title: "Publish", after: ["stage"] },
+    ...Array.from({ length: 30 }, (_, i) => ({ id: `dep-${i}`, title: `Later step ${i}`, after: ["build"] })),
+    { id: "independent", title: "Keep running", after: [] },
+  ];
+  await page.route("**/api/sessions", route => route.fulfill({ json: { sessions: [{ name: "owner", continuation: { state: "needs_decision", openDecisions: 2, records: [{ id: "r" }] } }] } }));
+  await page.route("**/api/continuations/v1/get?id=r", route => route.fulfill({ json: { record: {
+    id: "r", goal, revision: 2, steps: steps.map(step => ({ ...step, status: "pending" })), decisions: ["human_gate", "no_progress_after_wake"].map(reason => ({ id: reason, reason, scope: { kind: "step", id: "build" } })),
+  } } }));
+  await page.goto(server.baseUrl);
+  await page.locator("#session-list .continuation-badge").first().click();
+  const dialog = page.locator(".continuation-dialog");
+  const list = dialog.getByRole("list", { name: "Step progress" });
+  await expect(list).toHaveAttribute("tabindex", "0");
+  await dialog.getByRole("button", { name: "Close continuation decisions" }).focus();
+  await page.keyboard.press("Tab");
+  await expect(list).toBeFocused();
+  await page.keyboard.press("End");
+  await expect.poll(() => list.evaluate(el => el.scrollTop + el.clientHeight >= el.scrollHeight - 1)).toBe(true);
+  await dialog.getByText("More", { exact: true }).click();
+  for (const action of ["Reject", "Skip step", "Abandon"]) {
+    await dialog.getByRole("button", { name: action, exact: true }).click();
+    const confirmation = page.locator("#app-dialog");
+    if (action === "Abandon") {
+      expect.soft(await confirmation.innerText()).toContain("ends the whole continuation");
+      expect.soft(await confirmation.innerText()).toContain(goal);
+    } else {
+      const message = await confirmation.innerText();
+      expect.soft(message).toContain("Stage artifact");
+      expect.soft(message).toContain("Publish");
+      expect.soft(message).not.toContain("Keep running");
+      expect.soft(message).toContain("28 more");
+      expect.soft(message).not.toContain("Later step 29");
+    }
+    expect.soft(await confirmation.evaluate(el => {
+      const heading = el.querySelector("h2")!.getBoundingClientRect();
+      const box = el.getBoundingClientRect();
+      return el.scrollWidth <= el.clientWidth && el.scrollLeft === 0 && heading.left >= box.left && heading.right <= box.right;
+    })).toBe(true);
+    await confirmation.getByRole("button", { name: "Cancel" }).click();
+  }
+});
+
+test("owner-request approval availability follows the scoped step gate and record input requirement", async ({ page }) => {
+  await page.route("**/api/sessions", route => route.fulfill({ json: { sessions: [{ name: "owner", triage: "idle", identity: { wolfpackSessionId: "owner" }, continuation: { state: "needs_decision", active: 1, paused: 0, openDecisions: 4, unavailable: false, records: [{ id: "record", summary: "needs_decision", openDecisions: 4 }] } }] } }));
+  await page.route("**/api/continuations/v1/get?id=record", route => route.fulfill({ json: { record: { id: "record", revision: 3,
+    steps: [{ id: "safe", title: "Safe step", gate: "approved" }, { id: "gated", title: "Human step", gate: "human" }],
+    decisions: [
+      { id: "safe-request", reason: "owner_request", question: "Use <b>staging</b>?", scope: { kind: "step", id: "safe" } },
+      { id: "human-request", reason: "owner_request", scope: { kind: "step", id: "gated" } },
+      { id: "item-request", reason: "owner_request", scope: { kind: "item", id: "result" } },
+      { id: "record-request", reason: "owner_request", scope: { kind: "record" } },
+    ],
+  } } }));
+  await page.goto(server.baseUrl);
+  await page.locator("#session-list .continuation-badge").first().click();
+  const dialog = page.getByRole("dialog", { name: "Continuation decisions", exact: true });
+  await expect(dialog.getByRole("heading", { name: "Agent asks for a decision" })).toHaveCount(4);
+  const section = (scope: string) => dialog.getByRole("article").filter({ has: page.getByText(`${scope} · owner_request`, { exact: true }) });
+  await expect(section("step: safe").locator(".continuation-subject")).toHaveText("Use <b>staging</b>?");
+  await expect(section("step: safe").locator("b")).toHaveCount(0);
+  for (const scope of ["step: safe", "item: result"]) {
+    await expect.soft(section(scope).getByRole("button", { name: "Approve", exact: true })).toHaveCount(0);
+    await expect.soft(section(scope).getByText(/--action approve/)).toHaveCount(0);
+    await expect(section(scope).getByRole("button", { name: "Resume", exact: true })).toBeVisible();
+  }
+  await expect(section("step: gated").getByRole("button", { name: "Approve", exact: true })).toBeVisible();
+  await expect(section("record").getByRole("button", { name: "Approve", exact: true })).toHaveCount(0);
+  await expect(section("record").getByText(/--decision record-request --action approve --step <id>/)).toBeVisible();
+});
+
+test("late Copy feedback does not replace a decision error", async ({ page }) => {
+  await page.addInitScript(() => {
+    const pending: (() => void)[] = [];
+    Object.assign(window, { settleCopy: () => pending.shift()?.() });
+    Object.defineProperty(navigator, "clipboard", { value: { writeText: () => new Promise<void>(resolve => pending.push(resolve)) } });
+  });
+  await page.route("**/api/sessions", route => route.fulfill({ json: { sessions: [{ name: "owner", continuation: {
+    state: "needs_decision", openDecisions: 2, records: [{ id: "record" }],
+  } }] } }));
+  await page.route("**/api/continuations/v1/get?*", route => route.fulfill({ json: { record: { id: "record", revision: 1, goal: "Release", steps: [
+    { id: "publish", title: "Publish", gate: "human", status: "pending" },
+  ], decisions: [
+    { id: "gate", reason: "human_gate", scope: { kind: "step", id: "publish" } },
+    { id: "owner", reason: "owner_gone", scope: { kind: "record" } },
+  ] } } }));
+  const retry = Promise.withResolvers<void>();
+  let posts = 0;
+  await page.route("**/api/continuations/v1/decide", async route => {
+    if (++posts === 2) await retry.promise;
+    await route.fulfill({ status: 409, json: { error: { message: "refused: revision changed" } } });
+  });
+  await page.goto(server.baseUrl);
+  await page.locator("#session-list .continuation-badge").first().click();
+  const dialog = page.getByRole("dialog", { name: "Continuation decisions", exact: true });
+  const status = dialog.getByRole("status");
+  await dialog.getByRole("button", { name: "Approve", exact: true }).click();
+  await page.locator("#app-dialog-confirm").click();
+  await expect(status).toHaveText("refused: revision changed");
+  await dialog.getByRole("button", { name: "Copy replace owner command" }).click();
+  await dialog.getByRole("button", { name: "Approve", exact: true }).click();
+  await page.locator("#app-dialog-confirm").click();
+  await expect(status).toHaveText("Saving decision…");
+  retry.resolve();
+  await expect(status).toHaveText("refused: revision changed");
+  await page.evaluate(() => (window as unknown as { settleCopy: () => void }).settleCopy());
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  await expect(status).toHaveText("refused: revision changed");
+});
+
+test("session badge supports keyboard decisions, confirmation, human identity and visible errors", async ({ page, context, isMobile }) => {
+  if (isMobile) await page.setViewportSize({ width: 375, height: 844 });
+  let preview = "ready";
+  await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: server.baseUrl });
+  await page.route("**/api/sessions", route => route.fulfill({ json: { sessions: [{ name: "continuation-owner", triage: "idle", lastLine: preview, identity: { wolfpackSessionId: "owner" }, continuation: { state: "needs_decision", active: 1, paused: 0, openDecisions: 3, unavailable: false, records: [{ id: "record", summary: "needs_decision", openDecisions: 3 }] } }] } }));
+  let resolved = false;
+  await page.route("**/api/continuations/v1/get?id=record", route => route.fulfill({ json: { record: { id: "record", revision: 3, goal: "Release update", steps: [
+    { id: "build", title: "Build update", status: "succeeded" },
+    { id: "optional", title: "Optional check", status: "skipped" },
+    { id: "publish", title: "Publish release", gate: "human", status: "pending" },
+    { id: "review", title: "Review changes", gate: "approved", status: "pending" },
+  ], decisions: resolved ? [] : [
+    { id: "gate", reason: "human_gate", scope: { kind: "step", id: "publish" } },
+    { id: "slow", reason: "no_progress_after_wake", scope: { kind: "step", id: "review" } },
+    { id: "owner", reason: "owner_gone", scope: { kind: "record" } },
+  ] } } }));
+  const requests: Record<string, unknown>[] = [];
+  await page.route("**/api/continuations/v1/decide", route => {
+    requests.push(route.request().postDataJSON());
+    if (requests.length === 1) return route.fulfill({ status: 409, json: { error: { message: "stale decision: reload required" } } });
+    resolved = true;
+    return route.fulfill({ json: { ok: true } });
+  });
+  await page.goto(server.baseUrl);
+  const badge = page.locator('#session-list .continuation-badge').first();
+  await expect(badge).toHaveRole("button");
+  if (isMobile) {
+    await badge.scrollIntoViewIfNeeded();
+    expect(await badge.evaluate(el => {
+      const { x, y, width, height } = el.getBoundingClientRect();
+      return [-21.5, 21.5].every(dy => document.elementFromPoint(x + width / 2, y + height / 2 + dy) === el);
+    })).toBe(true);
+  }
+  await badge.focus(); await page.keyboard.press("Enter");
+  const dialog = page.getByRole("dialog", { name: "Continuation decisions", exact: true });
+  await expect(dialog.getByRole("heading", { name: "Approval needed" })).toBeVisible();
+  const steps = dialog.getByRole("list", { name: "Step progress" });
+  await expect.soft(dialog.locator(".continuation-count")).toHaveText("2 of 4 finished · 1 skipped");
+  await expect(steps.getByRole("listitem").filter({ hasText: "Publish release" })).toContainText("Needs decision");
+  const gate = dialog.getByRole("article").filter({ has: page.getByRole("heading", { name: "Approval needed" }) });
+  await expect(gate.getByText("Publish release")).toBeVisible();
+  await expect(gate.getByText("step: publish · human_gate")).toBeVisible();
+  const wake = dialog.getByRole("article").filter({ has: page.getByRole("heading", { name: "Agent did not respond after wake" }) });
+  await expect(wake.getByRole("button", { name: "Wake again" })).toBeVisible();
+  await expect(wake.getByRole("button", { name: "Skip step" })).toBeHidden();
+  await wake.getByText("More", { exact: true }).click();
+  await expect(wake.getByRole("button", { name: "Skip step" })).toBeVisible();
+  const command = dialog.getByText(/env -u WOLFPACK_SESSION_ID.*--new-owner/);
+  await expect(command).toBeVisible();
+  const copy = dialog.getByRole("button", { name: "Copy replace owner command" });
+  expect(await copy.evaluate(el => {
+    const label = document.createRange();
+    label.selectNodeContents(el);
+    return label.getClientRects().length;
+  })).toBe(1);
+  await copy.click();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(await command.textContent());
+  expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  const axe = await new AxeBuilder({ page }).exclude("canvas").analyze();
+  expect(axe.violations.filter(v => ["serious", "critical"].includes(v.impact ?? ""))).toEqual([]);
+  await dialog.getByRole("button", { name: "Approve", exact: true }).click();
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  expect(requests).toHaveLength(0);
+  await dialog.getByRole("button", { name: "Reject", exact: true }).click();
+  await page.getByRole("dialog", { name: "Reject decision?" }).getByRole("button", { name: "Reject", exact: true }).click();
+  await expect(dialog.getByRole("status")).toHaveText("stale decision: reload required");
+  expect(requests[0]).toMatchObject({ id: "record", decisionId: "gate", action: "reject", expectRevision: 3 });
+  expect(requests[0]).not.toHaveProperty("callerSession");
+  await dialog.getByRole("button", { name: "Approve", exact: true }).click();
+  await page.getByRole("dialog", { name: "Approve decision?" }).getByRole("button", { name: "Approve", exact: true }).click();
+  await expect(dialog.getByRole("status")).toHaveText("No open decisions.");
+  preview = "owner refreshed";
+  await expect(page.locator("#session-list .needs-you .card-preview")).toHaveText(preview, { timeout: 12_000 });
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(badge).toBeFocused();
+});

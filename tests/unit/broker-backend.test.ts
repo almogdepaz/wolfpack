@@ -35,7 +35,7 @@ import { claudeChannelDropInContent } from "../../src/claude-integration";
 import { renderSnapshotToAnsi } from "../../src/broker/snapshot-render";
 import { EventBus } from "../../src/event-bus";
 import type { WolfpackEvent } from "../../src/events-contract";
-import { onProgramStatusChanged } from "../../src/server/program-status-signal";
+import { onProgramStatusChanged, onSessionTable } from "../../src/server/program-status-signal";
 import { appendParentNotification, clearParentInbox, listParentNotifications } from "../../src/server/parent-inbox";
 
 const SESSION_UUID_1 = "550e8400-e29b-41d4-a716-446655440000";
@@ -389,6 +389,25 @@ test("replacement backends retain their context's memory identity store without 
 });
 
 describe("BrokerBackend.list", () => {
+  test("continuation table hook reports only successful reads without extra requests", async () => {
+    const tables: unknown[] = [];
+    const stop = onSessionTable(facts => { tables.push(facts); });
+    try {
+      client.setHandler("list_sessions", () => okResp({ sessions: [sessionInfo({ id: SESSION_UUID_1 })] }));
+      const facts = await backend.listSessionFacts();
+      expect(tables).toEqual([facts]);
+      expect(client.requests.map(request => request.method)).toEqual(["list_sessions"]);
+      client.requestError = new Error("offline");
+      await expect(backend.listSessionFacts()).rejects.toThrow("offline");
+      expect(tables).toHaveLength(1);
+    } finally { stop(); }
+  });
+
+  test("explicit continuation seed uses exactly one exact-ID session_info", async () => {
+    client.setHandler("session_info", () => okResp({ session: { ...sessionInfo({ id: SESSION_UUID_1 }), program_status: { id: "", state: "idle", updated_at_ms: 123 } } }));
+    expect(await backend.seedContinuationSession(SESSION_UUID_1)).toMatchObject({ sessionId: SESSION_UUID_1, alive: true, programStatus: { state: "idle", updatedAtMs: 123 } });
+    expect(client.requests).toEqual([{ method: "session_info", params: { session_id: SESSION_UUID_1 } }]);
+  });
   test("returns names from list_sessions and populates name→id index", async () => {
     client.setHandler("list_sessions", () => okResp({
       sessions: [sessionInfo({ name: "alpha", id: SESSION_UUID_1 }),

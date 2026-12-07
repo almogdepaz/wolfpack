@@ -1,4 +1,5 @@
 import { AGENT_KIND, CREATABLE_HARNESSES } from "../agent-kind.ts";
+import { continuationDefinitions, continuationHttp } from "../continuation/schema.js";
 import { EXTENSION_BLOB_LIMITS } from "../extensions/blob-store.ts";
 import { EXTENSION_PEER_ERROR } from "../extensions/selected-host-contract.ts";
 import { GIT_CHANGE_KINDS, MAX_GIT_STATUS_FILES } from "../extensions/git-status-contract.ts";
@@ -477,6 +478,7 @@ export const controlApiSource: ControlApiSource = {
     "relay profile metadata identifies the store epoch, not broker/worker readiness or endpoint durability; SQLite relay recovery requires the same live plugin processes with their RAM task state/outbox; plugin restart loses active tasks and never replays session history",
   ],
   defs: {
+    ...continuationDefinitions,
     ParentNotification: object({
       ...parentNotificationProperties,
       childEvent: ref("ChildEvent"),
@@ -856,6 +858,7 @@ export const controlApiSource: ControlApiSource = {
       outputSequence: ref("BrokerOutputSequence"),
       identity: ref("PublicSessionIdentity"),
       organization: ref("SessionOrganizationProjection"),
+      continuation: ref("ContinuationOwnerSummary"),
       runtimeState: ref("AgentRuntimeState"),
       activity: ref("ActivityObservation"),
       quietAlert: ref("QuietAlertFact"),
@@ -930,6 +933,7 @@ export const controlApiSource: ControlApiSource = {
       taskEndpoint: ref("RelayEndpoint"),
       taskTransport: ref("TaskRelayRegistration"),
       taskRelay: ref("SessionTaskRelayUnavailable"),
+      continuation: ref("ContinuationOwnerSummary"),
       organization: ref("SessionOrganizationProjection"),
     }, [
       "ok",
@@ -1170,6 +1174,7 @@ export const controlApiSource: ControlApiSource = {
     }, ["endpoint", "keys"]),
   },
   http: {
+    ...continuationHttp,
     "GET /api/info": {
       operationId: "getInfo",
       stable: true,
