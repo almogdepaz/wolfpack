@@ -90,7 +90,7 @@ wolfpack continuation finish <record-id> --step check --attempt <attempt-uuid> -
 
 Before ending a turn, run `show --owner --json`. Inspect the record and its server-derived `runnable` field; do only approved work. Record `start` before an external side effect and `finish` afterward. An ambiguous interrupted side effect needs a human decision, not an automatic retry. Use a stable `--op-id` for each mutation and reuse it when retrying an uncertain response. `--expect-revision` protects read/modify/write decisions.
 
-For long runs, CI, or child reviews, give the item a deadline and set the step's `background` to that item. A started step then waits for the item's outcome.
+Started steps without a background wait for delegated items with a future deadline; set an explicit background later with `add <id> --data '{"backgrounds":[{"stepId":"check","itemId":"ci"}]}'`.
 
 Add delegated items with their exact child session ID and an ISO deadline through `add --data`. Pass `agent_task_send.continuation: {id, item}` rather than manually calling `bind`; the plugin binds, reports terminal results, and consumes on parent acknowledgment. Children write the artifact, call `wolfpack continuation report <record-id> --item <item> --status completed --result-ref <absolute-project-path> --json`, then finish their task. Background wrappers end with the same report call, using `failed` when the command fails. The server hashes artifact bytes; callers do not supply report digests. Parents verify the artifact and consume the exact returned outcome status/digest before progressing dependencies. Reporting does not consume an outcome or finish the endpoint task.
 

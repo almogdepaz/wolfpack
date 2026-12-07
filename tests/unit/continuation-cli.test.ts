@@ -33,7 +33,11 @@ test("per-verb help includes authority, examples and all validated node fields",
   const patch = '{"backgrounds":[{"stepId":"check","itemId":"ci"}]}';
   expect(continuationHelp("add")).toContain(patch);
   expect(parseContinuationCommand(["add", "record", "--data", patch], owner).body).toMatchObject(JSON.parse(patch));
-  for (const verb of ["add", "start"]) expect(continuationHelp(verb)).toMatch(/long work.*background.*deadline/i);
+  for (const verb of ["add", "start"]) {
+    const help = continuationHelp(verb);
+    expect(help).toMatch(/delegated items.*future deadline/i);
+    expect(help).toContain('add <id> --data \'{"backgrounds":[{"stepId":"check","itemId":"ci"}]}\'');
+  }
   for (const verb of ["withdraw", "complete", "set-state"]) expect(continuationHelp(verb)).toMatch(/obsolete.*withdraw.*complete/i);
   expect(continuationHelp("escalate")).toContain("only when a human must choose");
   expect(continuationHelp("set-state")).toContain("owner may only abandon");
