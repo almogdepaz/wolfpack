@@ -15,7 +15,7 @@ function fixture() {
   return r;
 }
 
-for (const state of ["complete", "abandoned"]) test(`progress resolutions cannot strand a near-limit ${state} transition`, () => {
+for (const state of ["complete", "abandoned"] as const) test(`progress resolutions cannot strand a near-limit ${state} transition`, () => {
   const r = createContinuation({ id: op(), owner, goal: "goal", now });
   for (let i = 0; i < 16; i++) {
     const itemId = `item-${i}`;
