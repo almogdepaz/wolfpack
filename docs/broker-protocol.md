@@ -143,7 +143,7 @@ client can detect a broker left running from a different release.
 - params: `{}`
 - ok payload:
   ```json
-  { "kind": "hello", "protocol_version": 2, "broker_version": "1.6.28", "quiescent_unsubscribe": true }
+  { "kind": "hello", "protocol_version": 2, "broker_version": "1.6.29", "quiescent_unsubscribe": true }
   ```
 - Only the literal boolean `quiescent_unsubscribe: true` certifies the
   producer boundary below. Older clients may ignore this additive field.

@@ -1,6 +1,6 @@
 [package]
 name = "wolfpack-broker"
-version = "1.6.28"
+version = "1.6.29"
 edition = "2021"
 publish = false
 description = "Wolfpack PTY broker daemon and protocol contract."

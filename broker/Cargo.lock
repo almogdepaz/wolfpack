@@ -1032,7 +1032,7 @@ dependencies = [
 
 [[package]]
 name = "wolfpack-broker"
-version = "1.6.28"
+version = "1.6.29"
 dependencies = [
  "cc",
  "libc",
