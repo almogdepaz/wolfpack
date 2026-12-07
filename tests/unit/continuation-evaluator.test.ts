@@ -88,7 +88,7 @@ test("add can attach a background before or after start without replaying the pr
     else expect(r.steps[0]!.attempt).toEqual(attempt);
     expect(evaluateContinuation(r, facts(start)).ready).toEqual([]);
     expect(continuationDue(r, facts(start))).toEqual([]);
-    expect(r.wake.keys[key]).toBeUndefined();
+    if (attempt) expect(r.wake.keys[key]?.attempts).toBe(2);
     mutateContinuation(r, { verb: "finish", stepId: "check", attemptId: r.steps[0]!.attempt!.id, status: "succeeded", opId: Bun.randomUUIDv7() }, owner, iso(start));
     expect(() => mutateContinuation(r, { ...patch, opId: Bun.randomUUIDv7() }, owner, iso(start))).toThrow("pending or started step");
   }

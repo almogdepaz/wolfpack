@@ -277,11 +277,8 @@ function add(record: Continuation, command: Record<string, unknown>, caller: str
     if (!step || (step.status !== "pending" && step.status !== "started")) conflict("background requires a pending or started step");
     const itemId = id(patch.itemId);
     if (!record.items.some(i => i.id === itemId)) invalid("unknown background item");
-    if (step.background !== itemId) {
-      step.background = itemId;
-      step.gen++;
-      if (step.attempt) delete record.wake.keys[`attempt:${step.id}:${step.attempt.id}`];
-    }
+    // A wait link changes eligibility, not the step or its delivery history.
+    step.background = itemId;
   }
   for (const value of array(command.edges ?? [])) {
     const edge = object(value);

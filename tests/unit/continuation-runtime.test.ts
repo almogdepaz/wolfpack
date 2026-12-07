@@ -187,6 +187,45 @@ test("an uncertain create schedules recovery even before the record enters the r
   expect((await store.list()).uncertain).toEqual([]);
 });
 
+async function completedBackgrounds(f: Awaited<ReturnType<typeof fixture>>) {
+  await f.command("add", { items: [{ id: "first" }, { id: "second" }] });
+  for (const itemId of ["first", "second"]) for (const verb of ["report", "consume"]) await f.command(verb, { itemId, status: "completed" });
+}
+for (const started of [false, true]) test(`relinking preserves the spent wake budget on a ${started ? "started" : "pending"} step`, async () => {
+  const f = await fixture();
+  await completedBackgrounds(f);
+  if (started) await f.command("start", { stepId: "check" });
+  for (let i = 0; i < 2; i++) {
+    await f.advance(61_000);
+    const pointers = await f.runtime.take(f.owner, f.now());
+    expect(pointers.map(p => p.reason)).toEqual([started ? "open_attempt" : "approved_step"]);
+    await f.runtime.commit(f.owner, pointers, { delivery: "delivered", outcome: "submitted", observedMs: 0 });
+    if (i === 0) notifyProgramStatusChanged(f.owner, { id: "", state: "idle", updatedAtMs: f.now() }, f.death);
+    await f.runtime.idle();
+  }
+  for (const itemId of ["first", "second"]) {
+    await f.command("add", { backgrounds: [{ stepId: "check", itemId }] });
+    expect(await f.runtime.take(f.owner, f.now())).toEqual([]);
+  }
+  notifyProgramStatusChanged(f.owner, { id: "", state: "idle", updatedAtMs: f.now() }, f.death);
+  await f.runtime.idle();
+  expect((await f.store.get(f.id)).decisions.map(d => d.reason)).toEqual(["no_progress_after_wake"]);
+});
+
+test("a relink between take and commit retains the uncertain paste", async () => {
+  const f = await fixture();
+  await completedBackgrounds(f);
+  await f.command("start", { stepId: "check" });
+  await f.advance(61_000);
+  const pointers = await f.runtime.take(f.owner, f.now());
+  expect(pointers.map(p => p.reason)).toEqual(["open_attempt"]);
+  await f.command("add", { backgrounds: [{ stepId: "check", itemId: "second" }] });
+  expect(await f.runtime.allows(f.owner, pointers)).toBe(true);
+  await f.runtime.commit(f.owner, pointers, { delivery: "delivered", outcome: "pasted_not_submitted", observedMs: 0 });
+  expect((await f.store.get(f.id)).wake.keys[pointers[0]!.key]).toMatchObject({ attempts: 1, phase: "written", sendOutcome: "pasted_not_submitted" });
+  expect(await f.runtime.take(f.owner, f.now())).toEqual([]);
+});
+
 test("a blocked delegate cannot disarm the only timer for an independent started step", async () => {
   const f = await fixture(), child = Bun.randomUUIDv7();
   f.sessions.set(child, { sessionId: child, alive: true, projectPath: f.root });
