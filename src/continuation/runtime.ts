@@ -5,7 +5,7 @@ import type { SessionListFact } from "../server/backend-contract.js";
 import type { ChildEventFlushResult, ContinuationPointer, ContinuationProvider, ParentObservation } from "../server/child-event-delivery.js";
 import { nextSessionFactMark, onProgramStatusChanged, onSessionTable, type ContinuationSessionSeed } from "../server/program-status-signal.js";
 import type { createSessionDeath } from "../server/session-death.js";
-import { ContinuationError, fitResolvedHistory, supersedeNoProgress, type Continuation, type WakeKey } from "./domain.js";
+import { ContinuationError, fitResolvedHistory, supersedeNoProgress, wakeNodeId, type Continuation, type WakeKey } from "./domain.js";
 import { CONTINUATION_LIMITS, evaluateContinuation, wakeStillCurrent, nextFutureWakeAt, type Evaluation, type EvaluationFacts, type OwnerFact } from "./evaluator.js";
 import type { ContinuationSession } from "./gateway.js";
 import { ContinuationStore } from "./store.js";
@@ -263,7 +263,8 @@ export class ContinuationRuntime implements ContinuationProvider {
           for (const pointer of ready) {
             const previous = record.wake.keys[pointer.key];
             preparations.set(`${record.id}/${pointer.key}`, previous ? structuredClone(previous) : undefined);
-            const generation = [...record.items, ...record.steps].find(node => node.id === pointer.nodeId)?.gen;
+            const nodeId = wakeNodeId(pointer.key);
+            const generation = [...record.items, ...record.steps].find(node => node.id === nodeId)?.gen;
             record.wake.keys[pointer.key] = { attempts: (previous?.attempts ?? 0) + 1, phase: "attempting", episode: record.wake.owner.episode,
               settledMsSinceAttempt: previous?.settledMsSinceAttempt ?? 0, lastAttemptAt: new Date(this.now()).toISOString(), ...(generation && { generation }) };
           }

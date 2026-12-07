@@ -1,5 +1,5 @@
 import { createLogger } from "../log.js";
-import { canOpenDecision, dependencySatisfied, isBlocked, openDecision, runnableSteps, type Continuation, type Decision, type WakeLedger } from "./domain.js";
+import { canOpenDecision, dependencySatisfied, isBlocked, openDecision, runnableSteps, wakeNodeId, type Continuation, type Decision, type WakeLedger } from "./domain.js";
 import type { ContinuationPointer } from "../server/child-event-delivery.js";
 
 const log = createLogger("continuation");
@@ -19,7 +19,7 @@ function scope(record: Continuation, nodeId: string | undefined): Decision["scop
 function candidates(record: Continuation, facts: Pick<EvaluationFacts, "now" | "dead">): Candidate[] {
   const keys: Candidate[] = [];
   const add = (reason: Candidate["reason"], key: string, nodeId: string, at = facts.now) => {
-    if (!isBlocked(record, nodeId)) keys.push({ recordId: record.id, revision: record.revision, key, nodeId, reason, at });
+    if (!isBlocked(record, wakeNodeId(key))) keys.push({ recordId: record.id, revision: record.revision, key, nodeId, reason, at });
   };
   for (const item of record.items) {
     if (item.consumed) continue;
@@ -124,11 +124,11 @@ export function evaluateContinuation(record: Continuation, facts: EvaluationFact
     if (ledger?.attempts) {
       if (ledger.settledMsSinceAttempt >= CONTINUATION_LIMITS.NO_PROGRESS_MS
         || (ledger.attempts >= CONTINUATION_LIMITS.MAX_WAKES && facts.owner.status === "settled" && ledger.episode < wake.owner.episode)) {
-        open("no_progress_after_wake", key.key === "dead:complete" ? undefined : key.nodeId);
+        open("no_progress_after_wake", wakeNodeId(key.key));
       }
     }
   }
-  const unblocked = due.filter(key => !isBlocked(record, key.nodeId));
+  const unblocked = due.filter(key => !isBlocked(record, wakeNodeId(key.key)));
   if (unblocked.length && !facts.owner.rootPresent) open("wake_undelivered", undefined, "no_program_status");
   const writable = facts.typedNotes && now >= facts.quietUntil;
   if (unblocked.length && !writable) {
@@ -141,7 +141,7 @@ export function evaluateContinuation(record: Continuation, facts: EvaluationFact
   const schedule = (at: number) => { if (at > now && Number.isFinite(at)) nextAt = Math.min(nextAt ?? Infinity, at); };
   const ready: ContinuationPointer[] = [];
   for (const key of available) {
-    if (isBlocked(record, key.nodeId)) continue;
+    if (isBlocked(record, wakeNodeId(key.key))) continue;
     if (key.at > now) { schedule(key.at); continue; }
     if (facts.owner.status !== "settled") continue;
     const ledger = wake.keys[key.key];

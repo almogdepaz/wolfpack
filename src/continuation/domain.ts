@@ -209,7 +209,12 @@ function dependencies(record: Continuation, nodeId: string, visited = new Set<st
   }
   return visited;
 }
-export function isBlocked(record: Continuation, nodeId: string): boolean {
+/** The legacy completion pointer has a display nodeId but its wake belongs to the record. */
+export function wakeNodeId(key: string): string | undefined {
+  return key === "dead:complete" ? undefined : key.split(":")[1];
+}
+export function isBlocked(record: Continuation, nodeId: string | undefined): boolean {
+  if (nodeId === undefined) return record.decisions.some(d => !d.resolution && d.scope.kind === "record");
   const closure = dependencies(record, nodeId);
   closure.add(nodeId);
   return record.decisions.some(d => !d.resolution && (d.scope.kind === "record" || closure.has(d.scope.id!)));
@@ -427,7 +432,7 @@ function decide(record: Continuation, command: Record<string, unknown>, opId: st
     case "retry_wake": {
       if (decision.reason === "wake_undelivered") record.wake.undelivered.settledMs = 0;
       else for (const key of Object.keys(record.wake.keys)) {
-        if (decision.scope.kind === "record" ? key === "dead:complete" : key.split(":")[1] === decision.scope.id) delete record.wake.keys[key];
+        if (wakeNodeId(key) === (decision.scope.kind === "record" ? undefined : decision.scope.id)) delete record.wake.keys[key];
       }
       break;
     }

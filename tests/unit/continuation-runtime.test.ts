@@ -226,6 +226,21 @@ test("a relink between take and commit retains the uncertain paste", async () =>
   expect(await f.runtime.take(f.owner, f.now())).toEqual([]);
 });
 
+test("completion is record-scoped even with a blocked item named complete", async () => {
+  const f = await fixture(), itemId = "complete";
+  await f.command("add", { items: [{ id: itemId }], edges: [{ stepId: "check", after: [itemId] }] });
+  for (const verb of ["report", "consume"]) await f.command(verb, { itemId, status: "failed" });
+  await f.command("escalate", { reason: "owner_request", scope: { kind: "item", id: itemId }, question: "Investigate the failure?" });
+  await f.command("withdraw", { stepId: "check" });
+  await f.runtime.testHooks!.advance(60_000);
+  const pointers = await f.runtime.take(f.owner, f.runtime.now());
+  expect(pointers).toMatchObject([{ key: "dead:complete", nodeId: "complete" }]);
+  expect(await f.runtime.allows(f.owner, pointers)).toBe(true);
+  expect((await f.store.get(f.id)).wake.keys["dead:complete"]?.generation).toBeUndefined();
+  await f.command("escalate", { reason: "owner_request", scope: { kind: "record" }, question: "Close this assignment?" });
+  expect(await f.runtime.allows(f.owner, pointers)).toBe(false);
+});
+
 test("a blocked delegate cannot disarm the only timer for an independent started step", async () => {
   const f = await fixture(), child = Bun.randomUUIDv7();
   f.sessions.set(child, { sessionId: child, alive: true, projectPath: f.root });
