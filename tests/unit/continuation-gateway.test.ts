@@ -51,6 +51,16 @@ test("repeated undurable creates return 503 without allocating another identity"
   expect((await new ContinuationStore(root).list()).records).toHaveLength(0);
 });
 
+for (const backgrounds of [null, [{ stepId: "check", itemId: "job", unexpected: true }]]) {
+  test(`gateway rejects ${backgrounds === null ? "null backgrounds" : "unknown background fields"} atomically`, async () => {
+    const f = fixture();
+    const { record } = await f.invoke("create", { goal: "goal", items: [{ id: "job" }], steps: [
+      { id: "check", title: "check", gate: "approved", approvalRef: "plan", rerun: "safe" }] });
+    await expect(f.invoke("add", { id: record.id, items: [{ id: "new" }], backgrounds })).rejects.toMatchObject({ status: 400 });
+    expect(await f.gateway.options.store.get(record.id)).toEqual(record);
+  });
+}
+
 test("due work is server-derived, read-only and excludes conflicted items", async () => {
   const f = fixture();
   const created = await f.invoke("create", { goal: "independent work", items: [{ id: "review" }], steps: [{ id: "check", title: "check", gate: "approved", rerun: "safe", approvalRef: "test" }] });

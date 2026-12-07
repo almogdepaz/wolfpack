@@ -274,10 +274,11 @@ function add(record: Continuation, command: Record<string, unknown>, caller: str
       after: array(step.after ?? []).map(id), background: step.background === undefined ? null : id(step.background),
       status: "pending", attempt: null, outcome: null, gen: 1 });
   }
-  const backgrounds = array(command.backgrounds ?? []);
+  const backgrounds = array(command.backgrounds === undefined ? [] : command.backgrounds);
   if (backgrounds.length > 32) invalid("too many background updates");
   for (const value of backgrounds) {
     const patch = object(value);
+    if (Object.keys(patch).some(key => key !== "stepId" && key !== "itemId")) invalid("background update accepts only stepId and itemId");
     const step = record.steps.find(s => s.id === patch.stepId);
     if (!step || (step.status !== "pending" && step.status !== "started")) conflict("background requires a pending or started step");
     const itemId = id(patch.itemId);
