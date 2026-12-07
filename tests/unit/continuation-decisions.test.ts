@@ -15,6 +15,30 @@ function fixture() {
   return r;
 }
 
+for (const state of ["complete", "abandoned"]) test(`progress resolutions cannot strand a near-limit ${state} transition`, () => {
+  const r = createContinuation({ id: op(), owner, goal: "goal", now });
+  for (let i = 0; i < 16; i++) {
+    const itemId = `item-${i}`;
+    for (const cmd of [{ verb: "add", items: [{ id: itemId, resultRef: "/" }] }, { verb: "report", itemId, status: "completed" },
+      { verb: "consume", itemId, status: "completed" }]) mutateContinuation(r, { ...cmd, opId: op() }, owner, now);
+  }
+  const questions = openDecision(r, "owner_request", { kind: "record" }, now, op());
+  const stalled = r.items.slice(0, 10).map(item => openDecision(r, "no_progress_after_wake", { kind: "item", id: item.id }, now, op()).id);
+  const padding = 65_000 - Buffer.byteLength(JSON.stringify(r));
+  for (let i = 0; i < r.items.length; i++) r.items[i]!.resultRef += "x".repeat(Math.floor(padding / 16) + Number(i < padding % 16));
+  expect(validateContinuation(r)).toBe(true);
+  expect(Buffer.byteLength(JSON.stringify(r))).toBe(65_000);
+  mutateContinuation(r, { verb: state === "complete" ? "complete" : "set-state", state, opId: op() }, owner, now);
+  expect(r.state).toBe(state);
+  expect(Buffer.byteLength(JSON.stringify(r) + "\n")).toBeLessThanOrEqual(64 * 1024);
+  expect(validateContinuation(r)).toBe(true);
+  expect(r.decisions.filter(d => !d.resolution)).toEqual([questions]);
+  const history = r.decisions.filter(d => d.resolution);
+  expect(history.length).toBeGreaterThan(0);
+  expect(history.length).toBeLessThan(stalled.length);
+  expect(history.map(d => d.id)).toEqual(stalled.slice(-history.length));
+});
+
 test("escalation rejects missing, blank, multiline and oversized questions without opening a decision", () => {
   const r = fixture();
   for (const question of [undefined, "   ", "line\nbreak", "x".repeat(281)]) {

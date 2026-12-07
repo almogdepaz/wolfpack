@@ -301,6 +301,15 @@ function retainResolvedDecisions(record: Continuation): void {
   const retire = new Set(resolved.slice(0, Math.max(0, resolved.length - 32)).map(d => d.id));
   record.decisions = record.decisions.filter(d => !retire.has(d.id));
 }
+/** Fit the final persisted representation, including the store's trailing newline.
+ * The array is in opening order; only resolved decisions can be retired. */
+export function fitResolvedHistory(record: Continuation): void {
+  while (Buffer.byteLength(JSON.stringify(record)) + 1 > 64 * 1024) {
+    const oldest = record.decisions.findIndex(d => d.resolution);
+    if (oldest < 0) conflict("record exceeds 64 KiB");
+    record.decisions.splice(oldest, 1);
+  }
+}
 /** Without a prior version, reconcile already-finished scopes on upgrade. */
 export function supersedeNoProgress(next: Continuation, now: string, previous?: Continuation): boolean {
   const terminal = next.state === "complete" || next.state === "abandoned";
@@ -552,14 +561,16 @@ export function mutateContinuation(record: Continuation, command: Record<string,
     }
     default: invalid("unsupported continuation verb");
   }
-  if (verb === "finish" || verb === "decide" || verb === "set-state" || verb === "complete") supersedeNoProgress(next, now, record);
+  const reconciled = (verb === "finish" || verb === "decide" || verb === "set-state" || verb === "complete")
+    && supersedeNoProgress(next, now, record);
   const semanticChange = JSON.stringify(next) !== JSON.stringify(record);
   if (semanticChange) next.revision = Math.max(next.revision, record.revision + 1);
   if (["complete", "abandoned"].includes(next.state) && !next.terminalAt) next.terminalAt = now;
   const result: MutationResult = { revision: next.revision, ...(duplicate && { duplicate: true }), ...(attempt && { attempt }) };
   next.ops.push({ opId, verb, result: structuredClone(result) });
   next.ops = next.ops.slice(-64);
-  if (Buffer.byteLength(JSON.stringify(next)) > 64 * 1024) conflict("record exceeds 64 KiB");
+  if (reconciled) fitResolvedHistory(next);
+  else if (Buffer.byteLength(JSON.stringify(next)) > 64 * 1024) conflict("record exceeds 64 KiB");
   Object.assign(record, next);
   return structuredClone(result);
 }
