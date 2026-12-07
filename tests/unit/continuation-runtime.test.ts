@@ -298,6 +298,50 @@ test("mutation seed, grace and provider write-ahead run without observation subs
   await f.advance(600_000);
   expect((await f.store.get(f.id)).decisions[0]!.reason).toBe("no_progress_after_wake");
 });
+for (const state of ["active", "complete"] as const) for (const fault of ["before", "after"]) {
+  test(`startup write recovery ${fault} rename restores an ${state} record before evaluation or push`, async () => {
+    const f = await fixture(), now = new Date(f.now()).toISOString(), deadline = f.now() + 90_000;
+    await f.command("add", { steps: [{ id: "verify", title: "verify", gate: "approved", approvalRef: "plan", rerun: "safe", after: ["check"] }],
+      ...(state === "active" && { items: [{ id: "future", deadline: new Date(deadline).toISOString() }] }) });
+    f.runtime.dispose();
+    const revision = await f.store.transact(f.id, r => {
+      r.steps[0]!.status = "succeeded";
+      if (state === "complete") { r.steps[1]!.status = "succeeded"; r.state = state; r.terminalAt = now; }
+      openDecision(r, "no_progress_after_wake", { kind: "step", id: "check" }, now, Bun.randomUUIDv7());
+      return r.revision;
+    });
+    let inject = true, pushes = 0;
+    const store = new ContinuationStore(f.root, { write: (path, bytes) => {
+      const fail = inject; inject = false;
+      if (fail && fault === "before") throw new Error("before rename");
+      writePrivateFile(path, bytes, true);
+      if (fail) throw new Error("after rename");
+    } });
+    const previous = process.env.WOLFPACK_TEST; process.env.WOLFPACK_TEST = "1";
+    const runtime = new ContinuationRuntime({ ...f.runtime.options, store,
+      push: { getSubscriptionCount: () => 1, sendPush: async () => { pushes++; return { sent: 1, failed: 0, pruned: 0 }; } } });
+    if (previous === undefined) delete process.env.WOLFPACK_TEST; else process.env.WOLFPACK_TEST = previous;
+    try {
+      await runtime.initialize();
+      expect(runtime.testHooks!.snapshot().timerAt).toBe(runtime.now() + 1000);
+      await runtime.testHooks!.advance(1001);
+      const restored = await new ContinuationStore(f.root).get(f.id);
+      expect(pushes).toBe(0);
+      expect(restored.decisions).toMatchObject([{ reason: "no_progress_after_wake", resolution: { action: "superseded_by_progress" } }]);
+      expect(restored.revision).toBe(revision + 1);
+      expect(runtime.testHooks!.snapshot().timerAt).toBe(state === "active" ? deadline : undefined);
+      if (state === "active") {
+        expect(restored.wake.owner.status).toBe("unknown");
+        expect(runnableSteps(restored).map(s => s.id)).toEqual(["verify"]);
+        notifyProgramStatusChanged(f.owner, { id: "", state: "idle", updatedAtMs: runtime.now() }, f.death);
+        await runtime.idle();
+        await runtime.testHooks!.advance(61_000);
+        expect((await runtime.take(f.owner, runtime.now())).map(p => p.reason)).toEqual(["approved_step"]);
+      }
+    } finally { runtime.dispose(); }
+  });
+}
+
 test("a skipped dependency keeps one dead-end decision and push across observed restarts", async () => {
   const f = await fixture();
   await f.command("withdraw", { stepId: "check" });

@@ -29,6 +29,7 @@ export class ContinuationRuntime implements ContinuationProvider {
   private readonly running = new Map<string, Promise<void>>();
   private readonly dirty = new Set<string>();
   private readonly deadlines = new Map<string, number>();
+  private readonly startupPending = new Set<string>();
   private readonly recoveryAttempts = new Map<string, number>();
   private readonly prepared = new Map<string, WakeKey | undefined>();
   private readonly seeds = new Set<Promise<void>>();
@@ -72,31 +73,41 @@ export class ContinuationRuntime implements ContinuationProvider {
     if (this.initialized) return;
     this.initialized = true;
     const listed = await this.options.store.list();
-    for (const { id } of listed.records) {
-      try {
-        const record = await this.options.store.transact(id, r => {
-          if (r.state !== "complete" && r.state !== "abandoned") {
-            r.wake.owner.status = "unknown"; delete r.wake.owner.settledSince; r.wake.accountedAtMs = this.now();
-            // A crash consumed an attempt, not a live delivery verdict. The next
-            // settle episode may spend the remaining budget without retyping a
-            // recorded pasted_not_submitted or unverified outcome.
-            for (const key of Object.values(r.wake.keys)) if (key.phase === "attempting") key.phase = "interrupted";
-          }
-          if (supersedeNoProgress(r, new Date(this.now()).toISOString())) fitResolvedHistory(r);
-          return r;
-        });
-        this.index(record, 0);
-        const notification = this.options.push ? nextNotificationAt(record) : undefined;
-        if (notification !== undefined) this.deadlines.set(id, notification);
-        const next = nextFutureWakeAt(record, this.facts(record));
-        if (next !== undefined) this.deadlines.set(record.id, Math.min(next, this.deadlines.get(record.id) ?? Infinity));
-      } catch (error) {
-        if (error instanceof ContinuationError && error.code === "CONTINUATION_UNCERTAIN") this.recoverLater(id);
-        else throw error;
-      }
-    }
-    for (const id of listed.uncertain) this.recoverLater(id);
+    for (const id of listed.uncertain) { this.startupPending.add(id); this.recoverLater(id); }
+    for (const { id } of listed.records) this.startupPending.add(id);
+    for (const { id } of listed.records) await this.restoreRecord(id);
     this.arm();
+  }
+  private async restoreRecord(id: string): Promise<void> {
+    try {
+      const record = await this.options.store.transact(id, r => {
+        if (r.state !== "complete" && r.state !== "abandoned") {
+          r.wake.owner.status = "unknown"; delete r.wake.owner.settledSince; r.wake.accountedAtMs = this.now();
+          // A crash consumed an attempt, not a live delivery verdict. The next
+          // settle episode may spend the remaining budget without retyping a
+          // recorded pasted_not_submitted or unverified outcome.
+          for (const key of Object.values(r.wake.keys)) if (key.phase === "attempting") key.phase = "interrupted";
+        }
+        if (supersedeNoProgress(r, new Date(this.now()).toISOString())) fitResolvedHistory(r);
+        return r;
+      });
+      this.index(record, 0);
+      this.deadlines.delete(id);
+      this.recoveryAttempts.delete(id);
+      const notification = this.options.push ? nextNotificationAt(record) : undefined;
+      // Restore the deadline even if it fell between boot and successful recovery.
+      const next = nextFutureWakeAt(record, { now: this.bootAt, dead: this.dead });
+      const deadline = Math.min(notification ?? Infinity, next ?? Infinity);
+      if (Number.isFinite(deadline)) this.deadlines.set(id, deadline);
+      this.startupPending.delete(id);
+      // Recovery is not an owner observation. Only evaluate now for a signal
+      // that arrived while this record was unavailable.
+      if (this.dirty.has(id) || this.statuses.has(record.owner.sessionId) || this.dead.has(record.owner.sessionId)
+        || record.items.some(i => i.childSessionId && this.dead.has(i.childSessionId))) this.evaluate(id);
+    } catch (error) {
+      if (error instanceof ContinuationError && error.code === "CONTINUATION_UNCERTAIN") this.recoverLater(id);
+      else throw error;
+    }
   }
   private enqueue(operation: () => void | Promise<void>): void {
     this.events = this.events.then(async () => { if (!this.disposed) await operation(); }).catch(error => log.warn("continuation signal failed", { error: errMsg(error) }));
@@ -192,7 +203,7 @@ export class ContinuationRuntime implements ContinuationProvider {
   evaluate(id: string): void {
     if (this.disposed) return;
     this.dirty.add(id);
-    if (this.running.has(id)) return;
+    if (this.startupPending.has(id) || this.running.has(id)) return;
     const work = (async () => {
       while (this.dirty.delete(id) && !this.disposed) {
         try {
@@ -249,13 +260,17 @@ export class ContinuationRuntime implements ContinuationProvider {
     const earliest = Math.min(...this.deadlines.values());
     const clamped = this.armedAt !== undefined && this.armedAt < earliest;
     this.timer = undefined; this.armedAt = undefined;
-    for (const [id, deadline] of this.deadlines) if (deadline <= this.now() || (clamped && deadline === earliest)) { this.deadlines.delete(id); this.evaluate(id); }
+    for (const [id, deadline] of this.deadlines) if (deadline <= this.now() || (clamped && deadline === earliest)) {
+      this.deadlines.delete(id);
+      if (this.startupPending.has(id)) this.enqueue(async () => { await this.restoreRecord(id); this.arm(); });
+      else this.evaluate(id);
+    }
     this.arm();
   }
   async take(parent: string, _now: number): Promise<readonly ContinuationPointer[]> {
     const pointers: ContinuationPointer[] = [];
     for (const indexed of this.records.values()) {
-      if (indexed.record.owner.sessionId !== parent || this.disposed) continue;
+      if (indexed.record.owner.sessionId !== parent || this.disposed || this.startupPending.has(indexed.record.id)) continue;
       try {
         const taken = await this.options.store.transact(indexed.record.id, record => {
           const ready = record.owner.sessionId === parent ? evaluateContinuation(record, this.facts(record)).ready : [];

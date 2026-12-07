@@ -57,7 +57,7 @@ export function continuationDue(record: Continuation, facts: Pick<EvaluationFact
   return candidates(record, facts).filter(key => key.at <= facts.now).map(({ at: _at, ...pointer }) => pointer);
 }
 /** Rebuild future deadlines before startup has any authoritative owner status. */
-export function nextFutureWakeAt(record: Continuation, facts: EvaluationFacts): number | undefined {
+export function nextFutureWakeAt(record: Continuation, facts: Pick<EvaluationFacts, "now" | "dead">): number | undefined {
   if (record.state !== "active") return undefined;
   const next = Math.min(...candidates(record, facts).filter(key => key.at > facts.now).map(key => key.at));
   return Number.isFinite(next) ? next : undefined;
