@@ -72,7 +72,8 @@ function retire(record: Continuation): void {
     const node = item ?? step;
     if (!node || (ledger.generation !== undefined && ledger.generation !== node.gen)
       || (["outcome", "overdue", "step", "dead"].includes(kind!) && String(node.gen) !== generation)
-      || (item && item.consumed) || (step && kind === "attempt" && (step.status !== "started" || step.attempt?.id !== generation))
+      || (item?.consumed && !(kind === "dead" && item.consumed.status === "failed"))
+      || (step && kind === "attempt" && (step.status !== "started" || step.attempt?.id !== generation))
       || (step && kind === "step" && ["started", "succeeded", "skipped", "unknown"].includes(step.status))) delete record.wake.keys[key];
   }
 }

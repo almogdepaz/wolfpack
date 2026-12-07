@@ -55,6 +55,25 @@ test("a started background step waits for its item without waking the owner", ()
   expect(evaluateContinuation(r, facts(deadline)).ready.map(p => p.reason)).toEqual(["outcome_ready", "open_attempt"]);
 });
 
+test("a failed consumed item gets a bounded dead-end wake budget across settled episodes", () => {
+  const r = fixture(), now = new Date(start).toISOString();
+  mutateContinuation(r, { verb: "add", opId: Bun.randomUUIDv7(), items: [{ id: "ci" }],
+    edges: [{ stepId: "check", after: ["ci"] }] }, owner, now);
+  for (const verb of ["report", "consume"]) mutateContinuation(r, { verb, opId: Bun.randomUUIDv7(), itemId: "ci", status: "failed" }, owner, now);
+  const wakes: string[] = [];
+  for (let i = 0; i < CONTINUATION_LIMITS.MAX_WAKES + 3; i++) {
+    const stamp = start + i * (CONTINUATION_LIMITS.SETTLE_MS + 1);
+    evaluateContinuation(r, facts(stamp, stamp));
+    for (const pointer of evaluateContinuation(r, facts(stamp + CONTINUATION_LIMITS.SETTLE_MS, stamp)).ready) {
+      wakes.push(pointer.reason);
+      r.wake.keys[pointer.key] = { phase: "written", sendOutcome: "submitted", attempts: (r.wake.keys[pointer.key]?.attempts ?? 0) + 1,
+        episode: r.wake.owner.episode, settledMsSinceAttempt: 0, lastAttemptAt: new Date(stamp + CONTINUATION_LIMITS.SETTLE_MS).toISOString() };
+    }
+  }
+  expect(wakes).toEqual(Array(CONTINUATION_LIMITS.MAX_WAKES).fill("dead_end"));
+  expect(r.decisions.map(d => [d.reason, d.scope])).toEqual([["no_progress_after_wake", { kind: "item", id: "ci" }]]);
+});
+
 test("settle grace arms a deadline and delivers no key before it", () => {
   const r = fixture();
   const first = evaluateContinuation(r, facts(start));
