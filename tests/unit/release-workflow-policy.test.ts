@@ -447,7 +447,7 @@ describe("release workflow security policy", () => {
       "Upload final bundle",
     ].map(index);
 
-    expect(preparation?.["runs-on"]).toBe("macos-14");
+    expect(preparation?.["runs-on"]).toBe("macos-15");
     expect(jobNeeds("prepare-final-bundle", "build")).toBe(true);
     expect(preparationSteps[orderedSteps[0] ?? -1]?.run).toBe("scripts/prepare-final-macos-payloads.sh");
     expect(preparationSteps[orderedSteps[2] ?? -1]?.run).toBe("scripts/create-final-release-bundle.sh");
