@@ -255,6 +255,69 @@ test("retry_wake resets only the decision-scoped key", () => {
   expect(r.wake.keys["step:independent:1"]).toBeUndefined();
 });
 
+function openRecoveryAndHumanDecisions(r: ReturnType<typeof fixture>, stepId: string) {
+  const scope = { kind: "step", id: stepId } as const;
+  return ["human_gate", "owner_request", "ambiguous_side_effect", "owner_gone", "wake_undelivered"].map(reason =>
+    openDecision(r, reason, reason === "owner_gone" || reason === "wake_undelivered" ? { kind: "record" } : scope, now, op()).id);
+}
+
+for (const action of ["finish", "mark_succeeded", "reject", "skip"]) test(`${action} supersedes only no-progress on finished steps`, () => {
+  const r = fixture(), skipping = action === "reject" || action === "skip";
+  const affected = skipping ? "after" : "independent";
+  const attemptId = op();
+  if (action === "finish") mutateContinuation(r, { verb: "start", opId: attemptId, stepId: affected }, owner, now);
+  const other = openRecoveryAndHumanDecisions(r, affected);
+  const stale = openDecision(r, "no_progress_after_wake", { kind: "step", id: affected }, now, op());
+  const unrelated = openDecision(r, "no_progress_after_wake", { kind: "step", id: skipping ? "independent" : "publish" }, now, op());
+  const recordScope = openDecision(r, "no_progress_after_wake", { kind: "record" }, now, op());
+  if (action === "finish") mutateContinuation(r, { verb: "finish", opId: op(), attemptId, stepId: affected, status: "succeeded" }, owner, now);
+  else {
+    const reason = action === "reject" ? "human_gate" : action === "skip" ? "no_progress_after_wake" : "ambiguous_side_effect";
+    const trigger = openDecision(r, reason, { kind: "step", id: skipping ? "publish" : affected }, now, op());
+    mutateContinuation(r, { verb: "decide", opId: op(), decisionId: trigger.id, action }, null, now);
+    expect(r.decisions.find(d => d.id === trigger.id)?.resolution).toMatchObject({ action, by: "human" });
+  }
+  expect(r.decisions.find(d => d.id === stale.id)?.resolution).toEqual({ action: "superseded_by_progress", by: "server", at: now });
+  for (const id of [...other, unrelated.id, recordScope.id]) {
+    const decision = r.decisions.find(d => d.id === id)!;
+    if (action === "mark_succeeded" && decision.reason === "ambiguous_side_effect") continue; // human answer above
+    expect(decision.resolution).toBeUndefined();
+  }
+  expect(validateContinuation(r)).toBe(true);
+});
+
+for (const terminal of ["complete", "abandoned", "human-abandon"]) test(`${terminal} supersedes record and node no-progress without evicting open decisions`, () => {
+  const r = fixture();
+  for (const step of r.steps) step.status = "succeeded";
+  const other = openRecoveryAndHumanDecisions(r, "after");
+  const stale = [{ kind: "record" }, { kind: "step", id: "after" }] as const;
+  const ids = stale.map(scope => openDecision(r, "no_progress_after_wake", scope, now, op()).id);
+  // Existing history at the persisted limit.
+  for (let i = 0; i < 32; i++) r.decisions.unshift({ ...r.decisions[0]!, id: op(), reason: "owner_request",
+    resolution: { action: "resume", by: "human", at: now, opId: op() } });
+  if (terminal === "human-abandon") {
+    const decision = openDecision(r, "owner_request", { kind: "record" }, now, op());
+    mutateContinuation(r, { verb: "decide", action: "abandon", decisionId: decision.id, opId: op() }, null, now);
+  } else mutateContinuation(r, terminal === "complete" ? { verb: "complete", opId: op() }
+    : { verb: "set-state", state: "abandoned", opId: op() }, owner, now);
+  for (const id of ids) expect(r.decisions.find(d => d.id === id)?.resolution).toEqual({ action: "superseded_by_progress", by: "server", at: now });
+  expect(r.decisions.filter(d => !d.resolution).map(d => d.id)).toEqual(other);
+  expect(r.decisions.filter(d => d.resolution)).toHaveLength(32);
+  expect(validateContinuation(r)).toBe(true);
+});
+
+test("persisted progress supersession is reason-specific, not dependent on current step status", () => {
+  const r = fixture();
+  const d = openDecision(r, "no_progress_after_wake", { kind: "step", id: "independent" }, now, op());
+  const stored = JSON.parse(JSON.stringify(r));
+  expect(validateContinuation(stored)).toBe(true);
+  stored.decisions[0].resolution = { action: "superseded_by_progress", by: "server", at: now };
+  expect(validateContinuation(stored)).toBe(true); // a later retry may have returned the step to pending
+  stored.decisions[0].reason = "owner_request";
+  expect(validateContinuation(stored)).toBe(false);
+  expect(d.resolution).toBeUndefined();
+});
+
 test("edges may be added to pending steps, never removed or made cyclic", () => {
   const r = fixture();
   mutateContinuation(r, { verb: "add", edges: [{ stepId: "independent", after: ["publish"] }], opId: op() }, owner, now);

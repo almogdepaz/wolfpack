@@ -24,7 +24,7 @@ export interface Decision {
   question?: string;
   detail?: "not_writable" | "no_program_status";
   resolution?: { action: string; by: "human"; at: string; opId: string; reportIndex?: number; newSessionId?: string; stepId?: string }
-    | { action: OwnerDeliverySupersession | "superseded_by_withdrawal"; by: "server"; at: string };
+    | { action: OwnerDeliverySupersession | "superseded_by_withdrawal" | "superseded_by_progress"; by: "server"; at: string };
   notify: { state: "pending" | "sent" | "no_endpoints" | "failed"; attempts: number; lastAt?: string };
 }
 export interface WakeKey {
@@ -170,9 +170,12 @@ export function validateContinuation(value: unknown): value is Continuation {
         if (resolution.by === "human") {
           if (!DECISION_ACTIONS[String(d.reason)]?.includes(String(resolution.action))) return false;
           id(resolution.opId);
-        } else if (resolution.by !== "server" || !(resolution.action === "superseded_by_withdrawal"
-          ? scope.kind === "step" && steps.some(s => object(s).id === scope.id && object(s).status === "skipped")
-          : d.reason === "wake_undelivered" && ["superseded_by_owner_gone", "superseded_by_owner_replaced"].includes(String(resolution.action)))) return false;
+        } else if (resolution.by !== "server") return false;
+        else if (resolution.action === "superseded_by_progress") {
+          if (d.reason !== "no_progress_after_wake") return false;
+        } else if (resolution.action === "superseded_by_withdrawal") {
+          if (scope.kind !== "step" || !steps.some(s => object(s).id === scope.id && object(s).status === "skipped")) return false;
+        } else if (d.reason !== "wake_undelivered" || !["superseded_by_owner_gone", "superseded_by_owner_replaced"].includes(String(resolution.action))) return false;
         date(resolution.at); resolved++;
       } else open++;
     }
@@ -300,6 +303,19 @@ function retainResolvedDecisions(record: Continuation): void {
   const resolved = record.decisions.filter(d => d.resolution);
   const retire = new Set(resolved.slice(0, Math.max(0, resolved.length - 32)).map(d => d.id));
   record.decisions = record.decisions.filter(d => !retire.has(d.id));
+}
+function supersedeNoProgress(previous: Continuation, next: Continuation, now: string): void {
+  const terminal = next.state === "complete" || next.state === "abandoned";
+  const finished = next.steps.filter(step => (step.status === "succeeded" || step.status === "skipped")
+    && previous.steps.find(s => s.id === step.id)?.status !== step.status);
+  if (!terminal && !finished.length) return;
+  for (const decision of next.decisions) {
+    if (decision.resolution || decision.reason !== "no_progress_after_wake") continue;
+    if (terminal || (decision.scope.kind === "step" && finished.some(step => step.id === decision.scope.id))) {
+      decision.resolution = { action: "superseded_by_progress", by: "server", at: now };
+    }
+  }
+  retainResolvedDecisions(next);
 }
 function supersedeOwnerDelivery(record: Continuation, action: OwnerDeliverySupersession, now: string): void {
   for (const decision of record.decisions) {
@@ -532,6 +548,7 @@ export function mutateContinuation(record: Continuation, command: Record<string,
     }
     default: invalid("unsupported continuation verb");
   }
+  if (verb === "finish" || verb === "decide" || verb === "set-state" || verb === "complete") supersedeNoProgress(record, next, now);
   const semanticChange = JSON.stringify(next) !== JSON.stringify(record);
   if (semanticChange) next.revision = Math.max(next.revision, record.revision + 1);
   if (["complete", "abandoned"].includes(next.state) && !next.terminalAt) next.terminalAt = now;
