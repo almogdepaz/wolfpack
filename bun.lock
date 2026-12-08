@@ -277,6 +277,14 @@
 
     "which": ["which@2.0.2", "", { "dependencies": { "isexe": "^2.0.0" }, "bin": { "node-which": "./bin/node-which" } }, "sha512-BLI3Tl1TW3Pvl70l3yq3Y64i+awpwXqsGBYWkkqMtnbXgrMD+yj7rhW0kuEDxzJaYXGjEW5ogapKNMEKNMjibA=="],
 
+    "wolfpack-bridge-darwin-arm64": ["wolfpack-bridge-darwin-arm64@1.6.29", "", { "os": "darwin", "cpu": "arm64" }, "sha512-Zr6H8cCNfWcTm5R/rV6pLzljoZaW7il29xW7lthNDd7HBkE5pj4VZiAK6hoKq/prXHYdhQ//mVlvLiGy5sghuw=="],
+
+    "wolfpack-bridge-darwin-x64": ["wolfpack-bridge-darwin-x64@1.6.29", "", { "os": "darwin", "cpu": "x64" }, "sha512-LrkmkMUFlPZf5MqTz6ERtFrr58zsmLVqTHZEkZhul2RYKVdER94002PWJKVNHmGK3QBYu2SBIPoyfyF46c42sQ=="],
+
+    "wolfpack-bridge-linux-arm64": ["wolfpack-bridge-linux-arm64@1.6.29", "", { "os": "linux", "cpu": "arm64" }, "sha512-9dgbn1DIclholBquf9NAmEhvaMM0Hnvgb1/awWYD9Y/YTTfXkxAwCxl0LCpFkHTloCVDcRLAYXTOFq/FPCxB9Q=="],
+
+    "wolfpack-bridge-linux-x64": ["wolfpack-bridge-linux-x64@1.6.29", "", { "os": "linux", "cpu": "x64" }, "sha512-yyoJ1xUUiM99SE7apdhJvnHjPUKsk7pV5D6vmhmTAkd3drwB56dORtc6SaezjgcbczNBJZyLUlR+xgU+8ZckNw=="],
+
     "word-wrap": ["word-wrap@1.2.5", "", {}, "sha512-BN22B5eaMMI9UMtjrGd5g5eCYPpCPDUy0FJXbYsaT5zYxjFOckS53SQDE3pWkVoWpHXVb3BrYcEN4Twa55B5cA=="],
 
     "ws": ["ws@8.23.1", "", { "peerDependencies": { "bufferutil": "^4.0.1", "utf-8-validate": ">=5.0.2" }, "optionalPeers": ["bufferutil", "utf-8-validate"] }, "sha512-1rzWDSN0NOi3tpwgHsQExjWRoKUGtjCkJ2gZRaaRtzhYLboMytOI9pj9PU7yCgY37auqdd4OyLofZDbkeuZmPA=="],
