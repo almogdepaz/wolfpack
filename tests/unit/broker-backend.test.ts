@@ -918,8 +918,7 @@ describe("BrokerBackend.createSession", () => {
     expect(params.command.includes("--no-extensions")).toBe(expectsNoExtensions);
     expect(shellCommand).not.toContain(executable);
     expect(shellCommand).not.toContain(extension);
-    expect(params.env).toContainEqual(["PI_TASK_WORKER", "1"]);
-    expect(params.env).toContainEqual(["WOLFPACK_TASK_WORKER", "1"]);
+    expect(params.env.filter(([key]) => key.endsWith("_TASK_WORKER"))).toEqual([["WOLFPACK_TASK_WORKER", "1"]]);
   });
 
   describe("Claude task integration", () => {
@@ -1039,8 +1038,7 @@ describe("BrokerBackend.createSession", () => {
       const params = createParams();
       expect(params.command).toEqual([SHELL, "-lic", params.command[2], "wolfpack-agent", executable, "--channels", channelSpec]);
       expect(params.command[2]).toContain('exec "$@"');
-      expect(params.env).toContainEqual(["WOLFPACK_TASK_WORKER", "1"]);
-      expect(params.env).toContainEqual(["PI_TASK_WORKER", "1"]);
+      expect(params.env.filter(([key]) => key.endsWith("_TASK_WORKER"))).toEqual([["WOLFPACK_TASK_WORKER", "1"]]);
       expect(params.env).toContainEqual(["WOLFPACK_PORT", "18790"]);
     });
 
