@@ -2327,7 +2327,11 @@
         "404 PARENT_SESSION_NOT_FOUND|PLAN_FILE_UNREADABLE|PROJECT_NOT_FOUND",
         "409 NAME_COLLISION|PARENT_SESSION_CHANGED",
         "503 BACKEND_UNAVAILABLE|PARENT_IDENTITY_UNAVAILABLE|TASK_WORKER_NOT_READY|TASK_WORKER_PREFLIGHT_FAILED",
-        "503 TaskWorkerLaunchErrorEnvelope"
+        "503 TaskWorkerLaunchErrorEnvelope",
+        "400 SessionOpenRecoveryError",
+        "404 SessionOpenRecoveryError",
+        "409 SessionOpenRecoveryError",
+        "503 SessionOpenRecoveryError"
       ]
     },
     "listProviderReadiness": {
@@ -6256,6 +6260,41 @@
       "required": [
         "session",
         "sessionId"
+      ],
+      "additionalProperties": false
+    },
+    "SessionOpenRecoveryError": {
+      "type": "object",
+      "properties": {
+        "error": {
+          "type": "string"
+        },
+        "code": {
+          "enum": [
+            "PARENT_SESSION_CHANGED",
+            "PARENT_SESSION_NOT_FOUND",
+            "PARENT_IDENTITY_UNAVAILABLE",
+            "BACKEND_UNAVAILABLE",
+            "UNSUPPORTED_HARNESS"
+          ]
+        },
+        "createdSession": {
+          "$ref": "#/$defs/TaskWorkerCreatedSession"
+        },
+        "cleanup": {
+          "enum": [
+            "completed",
+            "unconfirmed",
+            "retained"
+          ],
+          "description": "retained means the ordinary child explicitly outlives its parent"
+        }
+      },
+      "required": [
+        "error",
+        "code",
+        "createdSession",
+        "cleanup"
       ],
       "additionalProperties": false
     },

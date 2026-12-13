@@ -525,6 +525,8 @@ describe("openSubSession", () => {
     expectSessionOpenError(disappearedFailure, "PARENT_SESSION_NOT_FOUND");
     expect(disappearedBackend.createCalls).toHaveLength(1);
     expect(disappearedNotifications).toEqual([]);
+    expect(disappearedBackend.killedSessionIds).toEqual(["id:pi-main-sub-agent"]);
+    expect(disappearedFailure).toMatchObject({ cleanup: "completed", createdSession: { sessionId: "id:pi-main-sub-agent" } });
 
     const replacedBackend = new FakeSessionOpenBackend("pi-main");
     replacedBackend.onList = (count, current) => {
@@ -550,5 +552,14 @@ describe("openSubSession", () => {
     expectSessionOpenError(replacedFailure, "PARENT_SESSION_CHANGED");
     expect(replacedBackend.createCalls).toHaveLength(1);
     expect(staleNotifications).toEqual([]);
+    expect(replacedBackend.killedSessionIds).toEqual(["id:pi-main-sub-agent"]);
+  });
+
+  test("reports the outliving child without killing it when the post-create parent read fails", async () => {
+    const backend = new FakeSessionOpenBackend("pi-main");
+    backend.onList = count => { if (count === 2) throw new Error("offline"); };
+    await expect(openSubSession({ backend, parentSession: "pi-main", project: "wolfpack", projectDir: "/dev/wolfpack", cleanup: "outlive" }))
+      .rejects.toMatchObject({ code: "BACKEND_UNAVAILABLE", cleanup: "retained", createdSession: { sessionId: "id:pi-main-sub-agent" } });
+    expect(backend.killedSessionIds).toEqual([]);
   });
 });

@@ -145,6 +145,7 @@ wolfpack agent spawn --project-dir <path> [--harness <agent>] [--name <session>]
 - supports `--plan <file>` and `--prompt-file <file>` like top-level creation.
 - `--notify-parent` adds a compact child instruction to call `wolfpack agent notify-parent` when done or blocked. That command queues the message in the live parent's inbox and also notifies enrolled human devices (see below). Startup prompts and `--notify-parent` are for manual or interactive sessions: they give no task ID, deadline or tracked completion. Delegated agent work uses a `--task-worker` endpoint (or an existing session's registered endpoint) and one task assignment instead; see [Opt into task-worker readiness](#opt-into-task-worker-readiness).
 - stores structured parent ID/name metadata and sends a best-effort typed browser notification when opened.
+- if the parent check fails after an ordinary child launches, the error includes `createdSession: { session, sessionId }` and `cleanup`. `completed` confirms that exact UUID is gone or dead; `unconfirmed` means check it before retrying. `retained` means `--outlive-parent` left cleanup to you. Stopping the child cannot undo actions it already took.
 - records the child's cleanup policy in its parent identity: `cascade` by default, `outlive` with `--outlive-parent`. A `cascade` child is killed with its parent (see [Parent-owned teardown](#parent-owned-teardown)); an `outlive` child keeps running.
 - json success has the same fields as top-level creation, including stable `sessionId`; `harness` reports the child's harness.
 
@@ -223,7 +224,7 @@ A child spawned with the default `cascade` policy is killed together with its pa
 
 - triggers: a successful `POST /api/kill` of the parent, or the parent's death. Death means a lifecycle exit frame, or a dead or missing entry in a session table that the server read successfully. An unavailable read is not death.
 - `cascaded` in the kill response lists each cascade child as `{ sessionId, session, outcome, reason? }`. `outcome` is `killed`, `already_gone` (the child was already dead in the session table, or the broker answered the kill with `session_not_alive` or `unknown_session`; its own cascade children still follow their policy) or `failed` with a `reason`. A failed child keeps its children.
-- when the session table cannot be read after the kill, the parent is still killed, `cascaded` is empty and `cascadeError` gives the reason. A later death notification of that parent can still cascade.
+- when the session table cannot be read after the kill, the parent is still killed, `cascaded` is empty and `cascadeError` gives the reason. The server retries cleanup on the next successful session table read in the same boot, even if the exit notification arrived during the kill. The browser and human CLI warn about incomplete cleanup and failed child kills; JSON retains the per-child results.
 - a parent-death cascade logs each child at info (`parent death cascade`, with `parentSessionId` and `childSessionId`).
 - each session is cascaded at most once per server boot; a cycle or a second trigger does not kill again.
 - same machine only. The cascade reads and kills through the local backend and never calls a peer.

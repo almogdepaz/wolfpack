@@ -6,6 +6,7 @@ import type { CreatableHarness } from "../agent-kind.js";
 import {
   isOpenableHarness,
   isSessionOpenErrorCode,
+  SESSION_PARENT_CHECK_ERRORS,
   SESSION_OPEN_ERROR,
   SESSION_OPEN_MAX_MODEL_LENGTH,
   SESSION_TASK_WORKER_DEFAULT_READINESS_TIMEOUT_MS,
@@ -928,21 +929,17 @@ interface SessionStatusResponse {
   };
 }
 
-interface TaskWorkerRecovery {
+interface LaunchRecovery {
   readonly createdSession: {
     readonly session: string;
     readonly sessionId: string;
   };
-  readonly cleanup: "completed" | "unconfirmed";
+  readonly cleanup: "completed" | "unconfirmed" | "retained";
 }
 
-function parseTaskWorkerRecovery(
-  body: string,
-  code: string,
-): TaskWorkerRecovery | undefined {
-  if (code !== SESSION_CREATE_ERROR.TASK_WORKER_NOT_READY && code !== SESSION_OPEN_ERROR.TASK_WORKER_NOT_READY) {
-    return undefined;
-  }
+function parseLaunchRecovery(body: string, code: SessionOpenErrorCode): LaunchRecovery | undefined {
+  const parentCheck = SESSION_PARENT_CHECK_ERRORS.includes(code);
+  if (!parentCheck && code !== SESSION_OPEN_ERROR.TASK_WORKER_NOT_READY) return undefined;
   try {
     const parsed: unknown = JSON.parse(body);
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
@@ -953,7 +950,7 @@ function parseTaskWorkerRecovery(
     if (
       !isBoundedSessionStatusIdentity(identity.session)
       || !isBoundedSessionStatusIdentity(identity.sessionId)
-      || (envelope.cleanup !== "completed" && envelope.cleanup !== "unconfirmed")
+      || (envelope.cleanup !== "completed" && envelope.cleanup !== "unconfirmed" && !(parentCheck && envelope.cleanup === "retained"))
     ) {
       return undefined;
     }
@@ -971,7 +968,7 @@ function writeOpenError(
   code: string,
   message: string,
   exitCode: number,
-  recovery: TaskWorkerRecovery | undefined = undefined,
+  recovery: LaunchRecovery | undefined = undefined,
   planPath: string | undefined = undefined,
 ): number {
   if (output === "json") jsonOut({
@@ -980,7 +977,10 @@ function writeOpenError(
     ...(recovery && { createdSession: recovery.createdSession, cleanup: recovery.cleanup }),
     ...(planPath !== undefined && { planPath }),
   });
-  else printError(red(message));
+  else {
+    printError(red(message));
+    if (recovery) printError(`Created session ${recovery.createdSession.sessionId}; cleanup: ${recovery.cleanup}`);
+  }
   return exitCode;
 }
 
@@ -1100,7 +1100,7 @@ function mapCreateApiError(output: OutputMode, error: unknown): number {
       apiError.code,
       planPath === undefined ? known.message : `${PLAN_FILE_UNREADABLE_MESSAGE}: ${planPath}`,
       known.exitCode,
-      parseTaskWorkerRecovery(apiError.body ?? "", apiError.code),
+      apiError.code === SESSION_CREATE_ERROR.TASK_WORKER_NOT_READY ? parseLaunchRecovery(apiError.body ?? "", apiError.code) : undefined,
       planPath,
     );
   }
@@ -1123,7 +1123,7 @@ function mapOpenApiError(output: OutputMode, error: unknown): number {
       apiError.code,
       planPath === undefined ? known.message : `${PLAN_FILE_UNREADABLE_MESSAGE}: ${planPath}`,
       known.exitCode,
-      parseTaskWorkerRecovery(apiError.body ?? "", apiError.code),
+      parseLaunchRecovery(apiError.body ?? "", apiError.code),
       planPath,
     );
   }

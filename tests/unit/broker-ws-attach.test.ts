@@ -108,6 +108,7 @@ class FakeBrokerBackend implements SessionBackend, PtyBackendMethods {
   async cleanupOrphans(): Promise<void> {}
 
   // PtyBackendMethods
+  terminalSessionId(name: string): string | undefined { return this.alive.has(name) ? name : undefined; }
   isSessionAlive(name: string): boolean { return this.alive.has(name); }
   getSessionPrefill(name: string, cols?: number, options?: { scrollbackLines?: number }): { data: Buffer; seq?: bigint } | Promise<{ data: Buffer; seq?: bigint }> {
     this.prefillCalls.push({ name, cols, scrollbackLines: options?.scrollbackLines });
@@ -535,11 +536,15 @@ describe("broker WS attach: snapshot + subscribe path", () => {
     expect(context.terminals.activePtySessions.has(SESSION)).toBe(false);
   });
 
-  test("session exit drains credit-blocked accepted output before the terminal close", async () => {
+  test.each(["exit", "identity loss"])("%s drains credit-blocked accepted output before the terminal close", async cause => {
     const ws = await attachWithClock(true);
     const stream = Buffer.concat([Buffer.alloc(512 * 1024, 1), Buffer.alloc(512 * 1024, 2)]);
     backend.emitData(SESSION, stream);
-    backend.emitExit(SESSION, 0);
+    if (cause === "exit") backend.emitExit(SESSION, 0);
+    else {
+      backend.alive.delete(SESSION);
+      ws.pushBinary(Buffer.from("stale"));
+    }
     expect(ws.readyState).toBe(1);
     expect(backend.lifecycleListeners.get(SESSION)?.size ?? 0).toBe(0);
     expect(backend.dataListeners.get(SESSION)?.size ?? 0).toBe(0);

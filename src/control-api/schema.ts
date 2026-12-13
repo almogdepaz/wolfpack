@@ -24,6 +24,7 @@ import {
   SESSION_OPEN_ERROR,
   SESSION_OPEN_HTTP_STATUS,
   SESSION_OPEN_MAX_MODEL_LENGTH,
+  SESSION_PARENT_CHECK_ERRORS,
   SESSION_TASK_WORKER_MAX_READINESS_TIMEOUT_MS,
 } from "../session-open-contract.ts";
 import type { SessionOpenErrorCode } from "../session-open-contract.ts";
@@ -593,6 +594,12 @@ export const controlApiSource: ControlApiSource = {
       session: ref("SessionName"),
       sessionId: ref("SessionId"),
     }, ["session", "sessionId"]),
+    SessionOpenRecoveryError: object({
+      error: string(),
+      code: { enum: [...SESSION_PARENT_CHECK_ERRORS] },
+      createdSession: ref("TaskWorkerCreatedSession"),
+      cleanup: { enum: ["completed", "unconfirmed", "retained"], description: "retained means the ordinary child explicitly outlives its parent" },
+    }, ["error", "code", "createdSession", "cleanup"]),
     TaskWorkerLaunchErrorEnvelope: {
       oneOf: [
         object({
@@ -1566,7 +1573,8 @@ export const controlApiSource: ControlApiSource = {
           ref("ClaudeTaskWorkerDryRunResponse"),
         ],
       },
-      errors: [...sessionOpenErrorLines(), "503 TaskWorkerLaunchErrorEnvelope"],
+      errors: [...sessionOpenErrorLines(), "503 TaskWorkerLaunchErrorEnvelope",
+        ...Array.from(new Set(SESSION_PARENT_CHECK_ERRORS.map(code => SESSION_OPEN_HTTP_STATUS[code]))).sort().map(status => `${status} SessionOpenRecoveryError`)],
     },
     "GET /api/providers": {
       operationId: "listProviderReadiness",

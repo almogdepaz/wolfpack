@@ -733,6 +733,15 @@ describe("control api schema compatibility samples", () => {
     expect((request.properties as JsonObject).harness).toMatchObject({ $ref: "#/$defs/OpenableHarness" });
   });
 
+  test("post-launch parent failures include the created identity and cleanup together", () => {
+    const schema = resolveRef({ $ref: "#/$defs/SessionOpenRecoveryError" }, artifact);
+    const error = { error: "parent changed", code: "PARENT_SESSION_CHANGED", createdSession: { session: "kid", sessionId: "kid-id" } };
+    for (const cleanup of ["completed", "unconfirmed", "retained"]) {
+      expect(validate(schema, { ...error, cleanup }, artifact)).toEqual([]);
+    }
+    expect(validate(schema, error, artifact)).not.toEqual([]);
+  });
+
   test("session-open publishes a strict ordinary-auth request and deterministic success", () => {
     const operation = httpOperation("openSession");
     const request = httpRequest("openSession");

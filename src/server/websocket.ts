@@ -96,6 +96,8 @@ interface PtyAttachDimensions {
 }
 
 interface PtyEntry extends ViewerSendEntry {
+  sessionId?: string;
+  drainAcceptedOutput?: () => void;
   /** Death stops control. Only proven output coverage stops the producer. */
   terminal?: { kind: "awaiting_output"; finalSeq: bigint | undefined } | { kind: "draining" };
   terminalDeadline?: ReturnType<typeof setTimeout>;
@@ -407,6 +409,10 @@ export function createTerminalSessions(serverContext: ServerContext, terminalOpt
     }, EXIT_EVIDENCE_TIMEOUT_MS);
   }
 
+  function teardownPtyById(session: string, sessionId: string): void {
+    if (activePtySessions.get(session)?.sessionId === sessionId) teardownPty(session);
+  }
+
   function teardownPty(session: string, code: number = CLOSE_CODE_NORMAL, reason: string = WS_CLOSE_REASONS.PTY_TEARDOWN): void {
     const entry = activePtySessions.get(session);
     if (!entry) return;
@@ -464,8 +470,18 @@ export function createTerminalSessions(serverContext: ServerContext, terminalOpt
     if (maybeExisting && maybeExisting.alive) {
       const existing = maybeExisting; // const binding for closure narrowing
 
+      // Pin the challenger at conflict time, before accepting its dimensions.
+      const currentId = () => (serverContext.supervisor ? serverContext.supervisor.backend() : serverContext.backend)?.terminalSessionId(session);
+      const pendingId = currentId();
+
       // ── Fast path: immediate takeover ──
       function performImmediateTakeover(dims: PtyAttachDimensions | null) {
+        if (existing.pendingViewer !== ws) return;
+        cleanup();
+        if (activePtySessions.get(session) !== existing || !pendingId || currentId() !== pendingId) {
+          tryWsClose(ws, CLOSE_CODE_SESSION_UNAVAILABLE, WS_CLOSE_REASONS.SESSION_UNAVAILABLE, "stale takeover", session);
+          return;
+        }
         clearTerminalDeadline(existing);
         const oldViewer = existing.viewer;
         existing.viewer = null;
@@ -509,17 +525,6 @@ export function createTerminalSessions(serverContext: ServerContext, terminalOpt
 
       let pendingAttachDims: PtyAttachDimensions | null = null;
 
-      function cleanupPending() {
-        stopHeartbeat();
-        if (existing.pendingViewer && existing.pendingViewer !== ws) {
-          tryWsClose(existing.pendingViewer, CLOSE_CODE_DISPLACED, WS_CLOSE_REASONS.DISPLACED, "cleanupPending: displaced other pending", session);
-        }
-        ws.removeListener("message", pendingMessage);
-        ws.removeListener("close", cleanup);
-        ws.removeListener("error", cleanup);
-        existing.pendingViewer = null;
-      }
-
       function pendingMessage(raw: Buffer | string, isBinary = false) {
         try {
           if (isBinary || raw.length > MAX_WS_MESSAGE_BYTES || !pendingRateLimiter.allow()) {
@@ -554,7 +559,6 @@ export function createTerminalSessions(serverContext: ServerContext, terminalOpt
               prefillMode: parsedPrefillMode,
             });
             if (msg.takeControl) {
-              cleanupPending();
               performImmediateTakeover(pendingAttachDims);
               return;
             }
@@ -566,7 +570,6 @@ export function createTerminalSessions(serverContext: ServerContext, terminalOpt
               log.warn("take_control without prior attach — ignoring", { session });
               return;
             }
-            cleanupPending();
             performImmediateTakeover(pendingAttachDims);
           }
         } catch (e: unknown) {
@@ -596,7 +599,13 @@ export function createTerminalSessions(serverContext: ServerContext, terminalOpt
   /** Returns true iff the helper should bail because the entry is no longer
    *  current. Convenience wrapper around {@link entryStillCurrent}. */
   function bail(ctx: PtyEntryContext): boolean {
-    return !!ctx.entry.terminal || !entryStillCurrent(ctx.entry, ctx.session, ctx.ws);
+    if (ctx.entry.terminal || !entryStillCurrent(ctx.entry, ctx.session, ctx.ws)) return true;
+    // A list refresh can remap a name before (or instead of) the old exit event.
+    // Check synchronously before handing a name to the pinned streaming backend.
+    if (ctx.entry.sessionId && ctx.backend.terminalSessionId(ctx.session) === ctx.entry.sessionId) return false;
+    if (ctx.entry.drainAcceptedOutput) ctx.entry.drainAcceptedOutput();
+    else teardownPty(ctx.session, CLOSE_CODE_SESSION_UNAVAILABLE, WS_CLOSE_REASONS.SESSION_UNAVAILABLE);
+    return true;
   }
 
   /** Resize failure invalidates the browser's proposed geometry. Close instead of
@@ -1102,6 +1111,7 @@ export function createTerminalSessions(serverContext: ServerContext, terminalOpt
       entry.terminalDeadline = setTimeout(finishExit, EXIT_DRAIN_TIMEOUT_MS);
       flushCoalesce();
     }
+    entry.drainAcceptedOutput = beginExitDrain;
     if (source.kind === "attach-lease") source.activateLifecycle(handleLifecycle);
     else entry.unsubscribeLifecycle = backend.onSessionLifecycle(session, handleLifecycle);
     if (unsub.ready && !await unsub.ready) return false;
@@ -1166,6 +1176,9 @@ export function createTerminalSessions(serverContext: ServerContext, terminalOpt
       activePtySessions.delete(session);
       return;
     }
+
+    entry.sessionId = streamingBackend.terminalSessionId(session);
+    const ctx: PtyEntryContext = { entry, session, ws, backend: streamingBackend, requestedSize, layoutStable, timing: timing || null };
 
     /** Apply only finalizer-owned requests from the subscription boundary until
      * the newest matching acknowledgement has been sent. */
@@ -1243,7 +1256,8 @@ export function createTerminalSessions(serverContext: ServerContext, terminalOpt
 
         if (!entryStillCurrent(entry, session, ws)) return;
 
-        const ctx: PtyEntryContext = { entry, session, ws, backend, requestedSize, layoutStable, timing: timing || null };
+        entry.sessionId ??= backend.terminalSessionId(session);
+        if (bail(ctx)) return;
 
         if (prefillMode === TERMINAL_PREFILL_MODE.NONE) {
           // Subscription is intentionally established before the first resize
@@ -1276,7 +1290,7 @@ export function createTerminalSessions(serverContext: ServerContext, terminalOpt
             settleMs: VIEWPORT_PRE_SNAPSHOT_RESIZE_SETTLE_MS,
             timeoutMs: VIEWPORT_PRE_SNAPSHOT_RESIZE_TIMEOUT_MS,
           });
-          if (pending === null) return;
+          if (pending === null || bail(ctx)) return;
           const settled = await waitForOutputQuiescence(ctx, pending);
           if (settled === null) return;
           appliedSize = settled;
@@ -1286,6 +1300,7 @@ export function createTerminalSessions(serverContext: ServerContext, terminalOpt
           appliedSize = settled;
         }
 
+        if (bail(ctx)) return;
         // Snapshot AFTER resize so scrollback is reflowed to client cols.
         // From this point through pty_ready, the attach finalizer owns resize
         // requests. It coalesces them instead of also scheduling a post-attach
@@ -1358,7 +1373,7 @@ export function createTerminalSessions(serverContext: ServerContext, terminalOpt
 
     function flushPendingInput(): boolean {
       const backend = streamingBackend;
-      if (!backend || entry.terminal || !entryStillCurrent(entry, session, ws)) {
+      if (!backend || bail(ctx)) {
         discardPendingInput();
         return false;
       }
@@ -1494,7 +1509,7 @@ export function createTerminalSessions(serverContext: ServerContext, terminalOpt
               if (resizeTimer) clearTimeout(resizeTimer);
               resizeTimer = setTimeout(() => {
                 resizeTimer = null;
-                if (!entry.alive || entry.terminal) return;
+                if (bail(ctx)) return;
                 streamingBackend.resize(session, cols, rows).then(() => {
                   if (entry.terminal || !entryStillCurrent(entry, session, ws)) return;
                   if (resizeId !== undefined) {
@@ -1524,7 +1539,7 @@ export function createTerminalSessions(serverContext: ServerContext, terminalOpt
           if (inputGateActive) {
             pendingInput.push(Buffer.from(raw));
             pendingInputBytes += raw.length;
-          } else if (!streamingBackend.writeToTerminal(session, raw as Buffer)) {
+          } else if (!bail(ctx) && !streamingBackend.writeToTerminal(session, raw as Buffer)) {
             log.warn("terminal input write failed", { session });
             ws.close(CLOSE_CODE_SERVER_ERROR, WS_CLOSE_REASONS.WRITE_FAILED);
           }
@@ -1573,7 +1588,7 @@ export function createTerminalSessions(serverContext: ServerContext, terminalOpt
   }
 
   return {
-    activePtySessions, handlePtyWs, teardownPty, notifySubSessionOpened,
+    activePtySessions, handlePtyWs, teardownPty, teardownPtyById, notifySubSessionOpened,
     dispose() { for (const session of activePtySessions.keys()) teardownPty(session); },
   };
 }

@@ -2,6 +2,7 @@
  * `wolfpack ls` and `wolfpack kill <name>` — talk to the local server's
  * HTTP API. JWT auth is honored when WOLFPACK_JWT_SECRET is set.
  */
+import { cleanupWarning, type CascadeReport } from "../session-cascade-contract.js";
 import type { VerifiedMachineTarget } from "./machine-target.js";
 import { print, printError, yellow } from "../terminal-output.js";
 import { printApiJson, printJson, bold, dim, red, green } from "./formatting.js";
@@ -178,9 +179,9 @@ export async function killSession(
     });
   }
 
-  let data: { readonly ok: true; readonly session: string; readonly sessionId: string };
+  let data: CascadeReport & { readonly ok: true; readonly session: string; readonly sessionId: string };
   try {
-    data = await resp.json() as { readonly ok: true; readonly session: string; readonly sessionId: string };
+    data = await resp.json() as typeof data;
   } catch {
     return emitFailure(jsonOutput, {
       code: "INVALID_RESPONSE",
@@ -190,6 +191,10 @@ export async function killSession(
     });
   }
   if (jsonOutput) printApiJson(data, target);
-  else print(green(`  Killed session "${data.session}".`));
+  else {
+    print(green(`  Killed session "${data.session}".`));
+    const warning = cleanupWarning(data);
+    if (warning) printError(yellow(warning));
+  }
   return 0;
 }
