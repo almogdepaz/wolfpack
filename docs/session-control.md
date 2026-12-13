@@ -62,16 +62,24 @@ wolfpack session create --project-dir <path> [--harness <agent>] [--prompt|--pro
 
 ## Resolve an existing task endpoint
 
-Any live Pi or Claude Code session with a registered endpoint can receive a task.
+Any live Pi or Claude Code session with a registered endpoint can send tasks
+to and receive tasks from any other such session.
 It need not be a child or a dedicated task worker. In either harness, use
 `agent_task_resolve({ session: "<name-or-UUID>" })` with optional `machine`
 for a Tailnet peer. This reads `wolfpack session status <name-or-UUID> --json`
 and returns the pinned `sessionId` and locally routable `taskEndpoint`.
 Pass that endpoint unchanged as `agent_task_send.to`; sending does not look up
-the name again. Workers remain leaves and cannot send. The task origin owns
-acknowledgement, not the target session's lifetime.
+the name again. Self-send is rejected. The session that originates a task must
+verify its outcome and call `agent_task_ack` before teardown. Sending a task
+does not give the sender control over the target session's lifetime.
 
 ## Opt into task-worker readiness
+
+`--task-worker` selects prompt-free launch and endpoint readiness, not a tool
+permission policy. A human can direct the session and it can delegate with or
+without an assignment. In wolfpack-tasks 0.4.0, `WOLFPACK_TASK_WORKER=1` only
+keeps idle polling at one second and archives queued answers and information
+from before an accepted completion instead of waking the finished worker.
 
 Add `--task-worker` to `session create` or `agent spawn` only with `--project-dir <absolute-existing-worktree>`. It requires the child (or top-level session) to use the Pi or Claude harness; a child may select one with `--harness pi` or `--harness claude` regardless of the parent's supported harness. Claude task workers are described in [Claude task workers](#claude-task-workers); the rest of this section describes Pi task workers. It accepts optional `--model` for child Pi and Claude sessions, and rejects named-only project selection, `--prompt`, `--prompt-file`, `--plan`, and `--notify-parent`. `--readiness-timeout-ms <1..60000>` bounds the server gate (default 30000 ms); the CLI request deadline includes a small response grace period.
 
