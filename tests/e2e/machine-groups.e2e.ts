@@ -279,6 +279,49 @@ test("desktop Settings Back resumes a pending picker read without stranding the 
   await expect(page.locator("#session-name-input")).toHaveValue("resume-new");
 });
 
+for (const failed of [false, true]) {
+  test(`Settings suspension retires a pending create ${failed ? "failure" : "success"} even after Back`, async ({ page }, info) => {
+    test.skip(info.project.name !== "desktop", "only desktop exposes Settings during selection");
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let created = false;
+    await page.route("**/api/projects", route => route.fulfill({ json: { projects: ["suspended"] } }));
+    await page.route("**/api/settings", route => route.fulfill({ json: { effective: { cmds: ["shell"] } } }));
+    await page.route("**/api/next-session-name**", route => route.fulfill({ json: { name: "suspended-new" } }));
+    await page.route(`${server.baseUrl}/api/sessions`, route => route.fulfill({
+      json: { sessions: created ? [{ name: "suspended-new", triage: "idle" }] : [] },
+    }));
+    await page.route("**/api/create", async route => {
+      started.resolve();
+      await release.promise;
+      created = !failed;
+      return failed
+        ? route.fulfill({ status: 500, json: { error: "retired create error" } })
+        : route.fulfill({ json: { session: "suspended-new" } });
+    });
+    await page.goto(server.baseUrl);
+    await openProjectPickerFromUi(page);
+    await page.getByRole("button", { name: "Open project suspended" }).click();
+    await page.getByRole("button", { name: "Start shell", exact: true }).click();
+    await started.promise;
+    try {
+      await page.locator("#sidebar-settings-btn").click();
+      await page.locator("#settings-back-btn").click();
+      await expect(page.locator("#agent-view")).toHaveClass(/visible/);
+      const finished = page.waitForEvent("requestfinished", request => request.url() === `${server.baseUrl}/api/create`);
+      release.resolve();
+      await finished;
+      await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+      await expect(page.locator("#agent-view")).toHaveClass(/visible/);
+      await expect(page.locator("#session-name-input")).toHaveValue("suspended-new");
+      await expect(page.locator("#agent-create-error")).toBeEmpty();
+      if (created) await expect(page.locator('#session-list [data-session="suspended-new"]').first()).toBeAttached();
+    } finally {
+      release.resolve();
+    }
+  });
+}
+
 for (const pending of ["projects", "settings", "next-session-name", "create"]) for (const failed of [false, true]) {
   test(`picker ignores late ${pending} ${failed ? "failure" : "success"} after changing machines`, async ({ page }) => {
     await installMachineFixture(page);

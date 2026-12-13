@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   BROKER_UNAVAILABLE_GRACE_MS,
+  RECONCILED_KILL_LIMIT,
   BrokerBackend,
   SESSION_SUBMIT_SETTLE_MS,
   type BrokerClientApi,
@@ -700,6 +701,9 @@ describe("child exits from the lifecycle and the session table", () => {
     // The exit frame was lost; the next table read reports the kill.
     await exactBackend.listSessionFacts();
     expect(childEvents.map(event => [event.event, event.reason])).toEqual([["exited", "killed"]]);
+    exactBackend.ingestEvent({ event: "session_exited", session_id: SESSION_UUID_1, signal: 1 });
+    expect(childEvents).toHaveLength(1);
+    expect(kinds).toEqual(["child_event", "session.exited"]);
   });
 
   test("a table read that started before a child was created does not report it as gone", async () => {
@@ -1822,12 +1826,25 @@ describe("BrokerBackend.sendAndObserveSubmission", () => {
     expect(inputs()).toEqual(["run tests\r"]);
   });
 
+  async function observeSwallowedPaste(state: "idle" | "done", ensureSubmitted: boolean) {
+    jest.useFakeTimers();
+    try {
+      rootStatus = status(state, 1);
+      client.onWriteInput = (sessionId, data) => {
+        if (new TextDecoder().decode(data) !== "\r") client.emit(sessionId, encoder.encode("run tests"), 18n);
+        // End each observation after its write, leaving the final status read inside the deadline.
+        queueMicrotask(() => jest.advanceTimersToNextTimer());
+      };
+      return await backend.sendAndObserveSubmission(SESSION_UUID_1, {
+        text: "run tests", noEnter: false, observeMs: 30, ensureSubmitted,
+      });
+    } finally {
+      jest.useRealTimers();
+    }
+  }
+
   test("reports pasted_not_submitted when output arrives but an idle status stays untouched", async () => {
-    rootStatus = status("idle", 1);
-    client.onWriteInput = (sessionId) => client.emit(sessionId, encoder.encode("run tests"), 18n);
-    const result = await backend.sendAndObserveSubmission(SESSION_UUID_1, {
-      text: "run tests", noEnter: false, observeMs: 30, ensureSubmitted: false,
-    });
+    const result = await observeSwallowedPaste("idle", false);
     expect(result).toMatchObject({ delivery: "delivered", outcome: "pasted_not_submitted" });
     expect(result.observedMs).toBeGreaterThanOrEqual(0);
     expect(inputs()).toEqual(["run tests\r"]);
@@ -1846,11 +1863,8 @@ describe("BrokerBackend.sendAndObserveSubmission", () => {
   });
 
   test("reports pasted_not_submitted when output arrives but a done status stays untouched", async () => {
-    rootStatus = status("done", 1);
-    client.onWriteInput = (sessionId) => client.emit(sessionId, encoder.encode("run tests"), 18n);
-    expect(await backend.sendAndObserveSubmission(SESSION_UUID_1, {
-      text: "run tests", noEnter: false, observeMs: 30, ensureSubmitted: false,
-    })).toMatchObject({ delivery: "delivered", outcome: "pasted_not_submitted" });
+    const result = await observeSwallowedPaste("done", false);
+    expect(result).toMatchObject({ delivery: "delivered", outcome: "pasted_not_submitted" });
   });
 
   test("a done baseline that moves to another waiting state is not submission", async () => {
@@ -2215,13 +2229,7 @@ describe("BrokerBackend.sendAndObserveSubmission", () => {
   });
 
   test("ensureSubmitted retries exactly once when the retry is swallowed too", async () => {
-    rootStatus = status("idle", 1);
-    client.onWriteInput = (sessionId, data) => {
-      if (new TextDecoder().decode(data) !== "\r") client.emit(sessionId, encoder.encode("run tests"), 18n);
-    };
-    const result = await backend.sendAndObserveSubmission(SESSION_UUID_1, {
-      text: "run tests", noEnter: false, observeMs: 30, ensureSubmitted: true,
-    });
+    const result = await observeSwallowedPaste("idle", true);
     expect(result).toMatchObject({ delivery: "delivered", outcome: "pasted_not_submitted", retried: true });
     expect(inputs()).toEqual(["run tests\r", "\r"]);
   });
@@ -3731,6 +3739,59 @@ describe("BrokerBackend lifecycle → event bus", () => {
     expect(exits[0]).toMatchObject({ sessionId: SESSION_UUID_1, session: "doomed", reason: "killed", signal: 1 });
     // The kill marker is consumed by the first exit.
     expect(exits[1]).toMatchObject({ sessionId: SESSION_UUID_1, reason: "exit" });
+  });
+
+  test("missed exits retain only recent kill reasons after reconciliation, never evicting pending or live kills", async () => {
+    const reply = Promise.withResolvers<ControlResponse>();
+    client.setHandler("kill_session", () => reply.promise);
+    client.setHandler("list_sessions", () => okResp({ sessions: [sessionInfo({ name: "live", id: SESSION_UUID_2 })] }));
+    await backend.list();
+    const pending = backend.killSessionById(SESSION_UUID_1);
+    client.setHandler("kill_session", () => okResp({ killed: true }));
+    await backend.killSessionById(SESSION_UUID_2);
+    const missed = Array.from({ length: RECONCILED_KILL_LIMIT + 1 }, () => crypto.randomUUID());
+    for (const id of missed) await backend.killSessionById(id);
+    await backend.list();
+    for (const id of [SESSION_UUID_1, SESSION_UUID_2, missed[0], missed.at(-1)!]) {
+      backend.ingestEvent({ event: "session_exited", session_id: id });
+    }
+    expect(seen).toHaveLength(3);
+    reply.resolve(okResp({ killed: true }));
+    await pending;
+    expect(seen).toMatchObject([
+      { sessionId: SESSION_UUID_2, reason: "killed" },
+      { sessionId: missed[0], reason: "exit" },
+      { sessionId: missed.at(-1), reason: "killed" },
+      { sessionId: SESSION_UUID_1, reason: "killed" },
+    ]);
+  });
+
+  test("an older table cannot retire newer kills", async () => {
+    client.setHandler("list_sessions", () => okResp({ sessions: [sessionInfo({ name: "first", id: SESSION_UUID_1 })] }));
+    await backend.list();
+    const table = Promise.withResolvers<ControlResponse>();
+    client.setHandler("list_sessions", () => table.promise);
+    const listing = backend.list();
+    client.setHandler("kill_session", () => okResp({ killed: true }));
+    await backend.killSessionById(SESSION_UUID_1);
+    for (let i = 0; i < RECONCILED_KILL_LIMIT; i++) await backend.killSessionById(crypto.randomUUID());
+    table.resolve(okResp({ sessions: [] }));
+    await listing;
+    backend.ingestEvent({ event: "session_exited", session_id: SESSION_UUID_1 });
+    expect(seen[0]).toMatchObject({ session: "first", reason: "killed" });
+  });
+
+  test("a retry after table reconciliation preserves the first kill's name and reason", async () => {
+    client.setHandler("kill_session", () => okResp({ killed: true }));
+    client.setHandler("list_sessions", () => okResp({ sessions: [sessionInfo({ name: "second", id: SESSION_UUID_2 })] }));
+    await backend.list();
+    await backend.killSessionById(SESSION_UUID_2);
+    client.setHandler("list_sessions", () => okResp({ sessions: [] }));
+    await backend.list();
+    client.setHandler("kill_session", () => errResp("unknown_session", "gone"));
+    await backend.killSessionById(SESSION_UUID_2);
+    backend.ingestEvent({ event: "session_exited", session_id: SESSION_UUID_2 });
+    expect(seen[0]).toMatchObject({ session: "second", reason: "killed" });
   });
 
   test("an exit that overtakes the kill response is still tagged killed", async () => {

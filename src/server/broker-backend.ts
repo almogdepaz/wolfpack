@@ -610,10 +610,14 @@ interface PendingSessionExit {
   readonly signal: number | undefined;
 }
 
+/** Retain attribution for delayed exit frames, not an unbounded session history. */
+export const RECONCILED_KILL_LIMIT = 1024;
+
 interface KillRequestState {
   name: string | undefined;
   inFlight: number;
   succeeded: boolean;
+  settledAt?: number;
   exit?: PendingSessionExit;
 }
 
@@ -638,6 +642,8 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
    * is in flight: `killed` if any request succeeded, otherwise `exit`.
    */
   private readonly killRequests = new Map<string, KillRequestState>();
+  private readonly reconciledKills = new Map<string, KillRequestState>();
+  private killSequence = 0;
   private brokerUnavailableTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly claudeTaskIntegration: () => boolean;
   private identityStore?: SessionIdentityStore;
@@ -675,6 +681,7 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
   async listSessionFacts(): Promise<SessionListFact[]> {
     const trackedBefore = this.childEvents.childTrackingMark();
     const tableMark = this.sessionDeath.sessionTableMark();
+    const killsBeforeRead = this.killSequence;
     const sessions = await this.brokerSessions();
     const identitySessions: Array<{
       wolfpackSessionId: string;
@@ -728,6 +735,15 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
     // A known child that is dead or gone in this table has exited, even if
     // its exit frame was lost; the lifecycle path shares the deduplication.
     this.childEvents.reconcileChildEvents(liveIds, { trackedBefore, exitReason: id => this.tableExitReason(id), publish: this.emitEvent });
+    // Only retire kills settled before this read, after children consumed their reasons.
+    for (const [id, kill] of this.killRequests) {
+      if (kill.inFlight || kill.settledAt === undefined || kill.settledAt > killsBeforeRead || liveIds.has(id)) continue;
+      this.killRequests.delete(id);
+      this.reconciledKills.set(id, kill);
+      if (this.reconciledKills.size > RECONCILED_KILL_LIMIT) {
+        this.reconciledKills.delete(this.reconciledKills.keys().next().value!);
+      }
+    }
     // Same evidence for the cleanup cascade: a parent dead or gone in this table died.
     this.sessionDeath.noteSessionTable(liveIds, tableMark, facts);
     return facts;
@@ -735,7 +751,7 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
 
   /** The reason for an exit found in the session table; undefined while a kill reply is outstanding. */
   private tableExitReason(id: string): SessionExitReason | undefined {
-    const kill = this.killRequests.get(id);
+    const kill = this.killRequests.get(id) ?? this.reconciledKills.get(id);
     if (kill && kill.inFlight > 0) return undefined;
     return kill?.succeeded ? SESSION_EXIT_REASON.KILLED : SESSION_EXIT_REASON.EXIT;
   }
@@ -942,7 +958,8 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
     // SIGHUP (1) - interactive bash ignores SIGTERM, but SIGHUP propagates to
     // the foreground process group via the controlling PTY and reliably tears
     // down nested shells (e.g. `bash -lic /bin/zsh`).
-    const kill = this.killRequests.get(id) ?? { name: undefined, inFlight: 0, succeeded: false };
+    const kill = this.killRequests.get(id) ?? this.reconciledKills.get(id) ?? { name: undefined, inFlight: 0, succeeded: false };
+    this.reconciledKills.delete(id);
     kill.name ??= this.idToInfo.get(id)?.name;
     kill.inFlight++;
     this.killRequests.set(id, kill);
@@ -1815,7 +1832,8 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
   private publishSessionExited(id: string, cachedName: string | undefined, exitCode: number | undefined, signal: number | undefined): void {
     clearParentInbox(id);
     const exit: PendingSessionExit = { name: cachedName, exitCode, signal };
-    const kill = this.killRequests.get(id);
+    const kill = this.killRequests.get(id) ?? this.reconciledKills.get(id);
+    this.reconciledKills.delete(id);
     if (kill && kill.inFlight > 0) {
       // A kill reply is still outstanding; its outcome decides the reason.
       kill.exit = exit;
@@ -1833,6 +1851,8 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
     } else if (!kill.succeeded) {
       // Nothing was killed; a later exit is natural.
       this.killRequests.delete(id);
+    } else {
+      kill.settledAt = ++this.killSequence;
     }
   }
 

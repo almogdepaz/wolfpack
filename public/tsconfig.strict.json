@@ -7,6 +7,7 @@
     "ghostty-prewarm-pool.ts",
     "machine-group-preferences.ts",
     "machine-group-ui.ts",
+    "picker-launch-flow.ts",
     "project-picker.ts",
     "pty-socket-client.ts",
     "pty-terminal-controller.ts",

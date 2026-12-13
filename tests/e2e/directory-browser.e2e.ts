@@ -170,6 +170,59 @@ test("opens a canonical server folder from a dedicated host-labelled picker", as
   expect(nextNameRequests[0].searchParams.has("newProject")).toBe(false);
 });
 
+for (const failed of [false, true]) {
+  test(`ignores a retired folder ${failed ? "failure" : "success"} without settling the reopened browser`, async ({ page }) => {
+    const oldStarted = Promise.withResolvers<void>();
+    const releaseOld = Promise.withResolvers<void>();
+    const newStarted = Promise.withResolvers<void>();
+    const releaseNew = Promise.withResolvers<void>();
+    let requests = 0;
+    await page.route("**/api/directories**", async route => {
+      requests++;
+      if (requests === 2) {
+        oldStarted.resolve();
+        await releaseOld.promise;
+        if (failed) return route.fulfill({ status: 403, json: { error: "retired folder denied", code: "permission_denied" } });
+        return route.fulfill({ json: { current: CHILD_DIRECTORY, parent: BASE_DIRECTORY, directories: [] } });
+      }
+      if (requests === 3) {
+        newStarted.resolve();
+        await releaseNew.promise;
+      }
+      return route.fulfill({ json: {
+        current: BASE_DIRECTORY, parent: "/server", breadcrumbs: BASE_BREADCRUMBS,
+        directories: [{ name: "canonical child", path: CHILD_DIRECTORY }],
+      } });
+    });
+    await openProjectPicker(page);
+    const open = page.getByRole("button", { name: `Open folder on ${MACHINE_NAME}` });
+    const browser = folderBrowser(page);
+    try {
+      await open.click();
+      await browser.getByRole("button", { name: "Open canonical child" }).click();
+      await oldStarted.promise;
+      await page.keyboard.press("Escape");
+      await open.click();
+      await newStarted.promise;
+      const finished = page.waitForEvent("requestfinished", request => new URL(request.url()).searchParams.get("path") === CHILD_DIRECTORY);
+      releaseOld.resolve();
+      await finished;
+      await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+      await expect(browser.locator("#directory-browser-list")).toHaveAttribute("aria-busy", "true");
+      await expect(browser.locator("#directory-browser-current")).toBeEmpty();
+      await expect(browser.getByRole("alert")).toBeEmpty();
+      await expect(browser.locator("#directory-browser-select")).toBeDisabled();
+      releaseNew.resolve();
+      await expect(browser.locator("#directory-browser-current")).toHaveText(BASE_DIRECTORY);
+      await expect(browser.locator("#directory-browser-list")).not.toHaveAttribute("aria-busy");
+      await expect(browser.getByRole("button", { name: "Open projects folder" })).toBeEnabled();
+    } finally {
+      releaseOld.resolve();
+      releaseNew.resolve();
+    }
+  });
+}
+
 test("accepts a pre-breadcrumb response from an older same-major host", async ({ page }) => {
   await page.route("**/api/directories**", async (route) => {
     await route.fulfill({

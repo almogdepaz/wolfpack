@@ -405,11 +405,20 @@ export function deployBundledPiSkills(options: CommonOptions & { readonly skills
 }
 
 /** Explicit removal only; deploying a smaller/new manifest never implicitly deletes skills. */
-export function removeBundledPiSkills(options: CommonOptions & { readonly names?: readonly string[] }): readonly PiSkillDeploymentResult[] {
+export function removeBundledPiSkills(options: CommonOptions & {
+  readonly names?: readonly string[];
+  /** On uninstall, also check owned skills absent from the current manifest. */
+  readonly includePreviouslyOwned?: boolean;
+}): readonly PiSkillDeploymentResult[] {
   if (options?.names !== undefined) validateNames(options.names);
   return withRoot(options, (root, initialRegistry, operations) => {
     let registry = initialRegistry;
-    const names = options.names ?? Object.keys(registry.skills).filter((name) => ownerOf(registry, name)?.extensionId === options.extensionId);
+    const names = new Set(options.names);
+    if (options.names === undefined || options.includePreviouslyOwned) {
+      for (const [name, owner] of Object.entries(registry.skills)) {
+        if (owner.extensionId === options.extensionId) names.add(name);
+      }
+    }
     const results: PiSkillDeploymentResult[] = [];
     for (const name of names) {
       const owner = ownerOf(registry, name);
