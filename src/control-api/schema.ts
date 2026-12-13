@@ -485,7 +485,7 @@ export const controlApiSource: ControlApiSource = {
     ChildEvent: object({
       kind: { const: CHILD_EVENT_PAYLOAD_KIND },
       eventId: { type: "string", minLength: 1 },
-      bootId: { type: "string", minLength: 1, description: "Server process that assigned seq; a different bootId restarts sequences." },
+      bootId: { type: "string", minLength: 1, description: "Inbox store that assigned seq; a different bootId restarts sequences." },
       seq: parentNotificationProperties.seq,
       childSessionId: ref("SessionId"),
       childName: ref("SessionName"),
@@ -1807,15 +1807,16 @@ export const controlApiSource: ControlApiSource = {
       response: object({
         session: ref("SessionName"),
         sessionId: ref("SessionId"),
-        bootId: { type: "string", minLength: 1, description: "Server process that assigned seq; pass since only with the same bootId." },
+        bootId: { type: "string", minLength: 1, description: "Inbox store that assigned seq; pass since only with the same bootId." },
         notifications: { ...arrayOf(ref("ParentNotification")), maxItems: 100 },
-      }, ["session", "sessionId", "notifications"]),
+      }, ["session", "sessionId", "bootId", "notifications"]),
       errors: [
         "400 SessionStatusFailure",
         "404 SessionStatusFailure",
         "409 SessionStatusFailure",
         "410 SessionStatusFailure",
         "503 SessionStatusFailure",
+        "503 ErrorEnvelope",
       ],
     },
     "GET /api/session-control/children": {
@@ -1845,6 +1846,7 @@ export const controlApiSource: ControlApiSource = {
         "409 SessionStatusFailure",
         "410 SessionStatusFailure",
         "503 SessionStatusFailure",
+        "503 ErrorEnvelope",
       ],
     },
     "GET /api/session-control/children/wait": {
@@ -1865,7 +1867,7 @@ export const controlApiSource: ControlApiSource = {
         children: { enum: [...CHILD_WAIT_MODES] },
         outcome: { enum: [...CHILD_WAIT_OUTCOMES], description: "timeout is a check-in result, not a failure." },
         bootId: { type: "string", minLength: 1 },
-        since: { type: "integer", minimum: 0, description: "The cursor used: the request since for the current boot, otherwise 0." },
+        since: { type: "integer", minimum: 0, description: "The cursor used: the request since for the current inbox store, otherwise 0." },
         cursor: { type: "integer", minimum: 0, description: "Pass as since with bootId to the next wait." },
         events: { ...arrayOf(ref("ChildEvent")), maxItems: 100 },
         truncated: { const: true },
@@ -1878,6 +1880,7 @@ export const controlApiSource: ControlApiSource = {
         "410 SessionStatusFailure",
         "429 ErrorEnvelope",
         "503 SessionStatusFailure",
+        "503 ErrorEnvelope",
       ],
     },
     "GET /api/session-control/snapshot": {
@@ -2082,7 +2085,7 @@ export const controlApiSource: ControlApiSource = {
         reason: { enum: Object.values(NOTIFY_UNDELIVERED_REASON) },
         parentInbox: ref("ParentInboxDelivery"),
       }, ["ok"], { additionalProperties: true }),
-      errors: ["400 ErrorEnvelope", "429 ErrorEnvelope"],
+      errors: ["400 ErrorEnvelope", "429 ErrorEnvelope", "503 ErrorEnvelope"],
     },
   },
   websocket: {

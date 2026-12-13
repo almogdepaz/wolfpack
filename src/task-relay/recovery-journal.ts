@@ -5,6 +5,8 @@ import { closeSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, unlinkS
 import { dirname, join } from "node:path";
 
 export interface RecoveryRow { readonly bucket: string; readonly key: string; readonly value: string; }
+export const JOURNAL_MAX_ROWS = 110_000;
+export const JOURNAL_MAX_VALUE_BYTES = 128 * 1024 * 1024;
 const FORMAT = "wolfpack-relay/restart-safe-v1";
 const digest = (row: RecoveryRow) => createHash("sha256").update(JSON.stringify([row.bucket, row.key, row.value])).digest("hex");
 function privatePath(path: string, directory: boolean, links = 1): void {
@@ -53,8 +55,9 @@ function publicationPair(path: string, staging: string): boolean {
   if (final.dev !== pending.dev || final.ino !== pending.ino) throw new Error("unverifiable relay initialization publication");
   return true;
 }
-function openJournal(root: string, origin: string | undefined): Database {
-  const path = join(root, "restart-safe-v1.sqlite"), staging = path + ".initializing";
+type JournalFile = "restart-safe-v1.sqlite" | "parent-inbox-v1.sqlite";
+function openJournal(root: string, origin: string | undefined, file: JournalFile): Database {
+  const path = join(root, file), staging = path + ".initializing";
   const openFinal = () => {
     const linked = publicationPair(path, staging);
     const db = openDatabase(path, origin, false, linked ? 2 : 1);
@@ -89,27 +92,27 @@ function openJournal(root: string, origin: string | undefined): Database {
   } finally { db.close(); }
   return openFinal();
 }
-/** Worker-exclusive native SQLite journal; no legacy file is read, migrated or deleted. */
+/** Single-owner native SQLite journal; no legacy file is read, migrated or deleted. */
 export class RelayRecoveryJournal {
   readonly #db: Database;
   readonly #rows = new Map<string, RecoveryRow>();
   #poisoned = false;
   #closed = false;
-  constructor(root: string, origin?: string) {
+  constructor(root: string, origin?: string, file: JournalFile = "restart-safe-v1.sqlite") {
     const firstCreated = mkdirSync(root, { recursive: true, mode: 0o700 });
     if (firstCreated) for (let directory = root;; directory = dirname(directory)) {
       syncDirectory(directory);
       if (directory === dirname(firstCreated)) break;
     }
     privatePath(root, true);
-    this.#db = openJournal(root, origin);
+    this.#db = openJournal(root, origin, file);
     const db = this.#db;
     try {
       const rows = db.query("SELECT * FROM cells").all() as (RecoveryRow & { digest: string })[];
-      if (rows.length > 110_000) throw new Error("relay storage row limit exceeded");
+      if (rows.length > JOURNAL_MAX_ROWS) throw new Error("relay storage row limit exceeded");
       let size = 0;
       for (const row of rows) {
-        if (typeof row.bucket !== "string" || typeof row.key !== "string" || typeof row.value !== "string" || (size += Buffer.byteLength(row.value)) > 128 * 1024 * 1024 || row.digest !== digest(row)) throw new Error("corrupt relay storage cell");
+        if (typeof row.bucket !== "string" || typeof row.key !== "string" || typeof row.value !== "string" || (size += Buffer.byteLength(row.value)) > JOURNAL_MAX_VALUE_BYTES || row.digest !== digest(row)) throw new Error("corrupt relay storage cell");
         this.#rows.set(JSON.stringify([row.bucket, row.key]), row);
       }
     } catch (error) { try { db.exec("ROLLBACK"); } catch {} db.close(); throw error; }

@@ -78,7 +78,7 @@ import { claudeTaskIntegrationState } from "../config.js";
 import { taskWorkerHarness } from "./task-worker-readiness.js";
 import { TASK_WORKER_DEFAULT_EXTENSION_POLICY } from "../task-worker-policy-contract.js";
 import { CMD_REGEX } from "../validation.js";
-import { clearParentInbox, reconcileParentInboxes } from "./parent-inbox.js";
+import { ParentInboxError } from "./parent-inbox.js";
 import { createChildEvents } from "./child-events.js";
 import { createSessionDeath } from "./session-death.js";
 import { createLogger, errMsg } from "../log.js";
@@ -680,6 +680,7 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
 
   async listSessionFacts(): Promise<SessionListFact[]> {
     const trackedBefore = this.childEvents.childTrackingMark();
+    const inboxParents = this.childEvents.inbox.parents();
     const tableMark = this.sessionDeath.sessionTableMark();
     const killsBeforeRead = this.killSequence;
     const sessions = await this.brokerSessions();
@@ -731,7 +732,8 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
     for (const id of this.idToAgentKind.keys()) {
       if (!liveIds.has(id)) this.idToAgentKind.delete(id);
     }
-    reconcileParentInboxes(liveIds);
+    try { this.childEvents.inbox.reconcile(liveIds, inboxParents); }
+    catch (error) { if (!(error instanceof ParentInboxError)) throw error; }
     // A known child that is dead or gone in this table has exited, even if
     // its exit frame was lost; the lifecycle path shares the deduplication.
     this.childEvents.reconcileChildEvents(liveIds, { trackedBefore, exitReason: id => this.tableExitReason(id), publish: this.emitEvent });
@@ -1829,7 +1831,8 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
   }
 
   private publishSessionExited(id: string, cachedName: string | undefined, exitCode: number | undefined, signal: number | undefined): void {
-    clearParentInbox(id);
+    try { this.childEvents.inbox.clear(id); }
+    catch (error) { if (!(error instanceof ParentInboxError)) throw error; }
     const exit: PendingSessionExit = { name: cachedName, exitCode, signal };
     const kill = this.killRequests.get(id) ?? this.reconciledKills.get(id);
     this.reconciledKills.delete(id);

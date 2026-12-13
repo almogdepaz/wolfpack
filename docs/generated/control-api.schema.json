@@ -3191,7 +3191,7 @@
           "bootId": {
             "type": "string",
             "minLength": 1,
-            "description": "Server process that assigned seq; pass since only with the same bootId."
+            "description": "Inbox store that assigned seq; pass since only with the same bootId."
           },
           "notifications": {
             "type": "array",
@@ -3204,6 +3204,7 @@
         "required": [
           "session",
           "sessionId",
+          "bootId",
           "notifications"
         ],
         "additionalProperties": false
@@ -3213,7 +3214,8 @@
         "404 SessionStatusFailure",
         "409 SessionStatusFailure",
         "410 SessionStatusFailure",
-        "503 SessionStatusFailure"
+        "503 SessionStatusFailure",
+        "503 ErrorEnvelope"
       ]
     },
     "listSessionChildren": {
@@ -3315,7 +3317,8 @@
         "404 SessionStatusFailure",
         "409 SessionStatusFailure",
         "410 SessionStatusFailure",
-        "503 SessionStatusFailure"
+        "503 SessionStatusFailure",
+        "503 ErrorEnvelope"
       ]
     },
     "waitForSessionChildren": {
@@ -3397,7 +3400,7 @@
           "since": {
             "type": "integer",
             "minimum": 0,
-            "description": "The cursor used: the request since for the current boot, otherwise 0."
+            "description": "The cursor used: the request since for the current inbox store, otherwise 0."
           },
           "cursor": {
             "type": "integer",
@@ -3453,7 +3456,8 @@
         "409 SessionStatusFailure",
         "410 SessionStatusFailure",
         "429 ErrorEnvelope",
-        "503 SessionStatusFailure"
+        "503 SessionStatusFailure",
+        "503 ErrorEnvelope"
       ]
     },
     "snapshotSessionVisibleScreen": {
@@ -4194,7 +4198,8 @@
       },
       "errors": [
         "400 ErrorEnvelope",
-        "429 ErrorEnvelope"
+        "429 ErrorEnvelope",
+        "503 ErrorEnvelope"
       ]
     }
   },
@@ -4571,7 +4576,7 @@
         "bootId": {
           "type": "string",
           "minLength": 1,
-          "description": "Server process that assigned seq; a different bootId restarts sequences."
+          "description": "Inbox store that assigned seq; a different bootId restarts sequences."
         },
         "seq": {
           "type": "integer",

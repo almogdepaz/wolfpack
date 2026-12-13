@@ -39,7 +39,7 @@ import { renderSnapshotToAnsi } from "../../src/broker/snapshot-render";
 import { EventBus } from "../../src/event-bus";
 import type { WolfpackEvent } from "../../src/events-contract";
 import { onProgramStatusChanged } from "../../src/server/program-status-signal";
-import { appendParentNotification, clearParentInbox, listParentNotifications } from "../../src/server/parent-inbox";
+
 
 const SESSION_UUID_1 = "550e8400-e29b-41d4-a716-446655440000";
 const SESSION_UUID_2 = "11111111-1111-1111-1111-111111111111";
@@ -526,39 +526,39 @@ describe("BrokerBackend.list", () => {
   });
 
   test("authoritative lists reconcile inboxes after missed exits and backend replacement", async () => {
-    clearParentInbox(SESSION_UUID_1); clearParentInbox(SESSION_UUID_2);
+    backend.childEvents.inbox.clear(SESSION_UUID_1); backend.childEvents.inbox.clear(SESSION_UUID_2);
     try {
       client.setHandler("list_sessions", () => okResp({ sessions: [
         sessionInfo({ name: "parent", id: SESSION_UUID_1 }),
         sessionInfo({ name: "other", id: SESSION_UUID_2 }),
       ] }));
       expect((await backend.inspectSession(SESSION_UUID_1)).ok).toBe(true);
-      appendParentNotification(SESSION_UUID_1, { message: "missed exit" });
-      appendParentNotification(SESSION_UUID_2, { message: "still live" });
+      backend.childEvents.inbox.append(SESSION_UUID_1, { message: "missed exit" });
+      backend.childEvents.inbox.append(SESSION_UUID_2, { message: "still live" });
       client.setHandler("list_sessions", () => okResp({ sessions: [sessionInfo({ name: "other", id: SESSION_UUID_2 })] }));
       // A replacement backend has no old name/id cache and receives no exit frame.
-      const replacement = new BrokerBackend(client);
+      const replacement = new BrokerBackend(client, undefined, { childEvents: backend.childEvents });
       expect(await replacement.list()).toEqual(["other"]);
-      expect(listParentNotifications(SESSION_UUID_1)).toEqual([]);
-      expect(listParentNotifications(SESSION_UUID_2)).toEqual([expect.objectContaining({ message: "still live" })]);
+      expect(backend.childEvents.inbox.list(SESSION_UUID_1)).toEqual([]);
+      expect(backend.childEvents.inbox.list(SESSION_UUID_2)).toEqual([expect.objectContaining({ message: "still live" })]);
       client.setHandler("list_sessions", () => okResp({ sessions: [sessionInfo({ name: "other", id: SESSION_UUID_2, alive: false })] }));
       await replacement.listSessionFacts();
-      expect(listParentNotifications(SESSION_UUID_2)).toEqual([]);
-    } finally { clearParentInbox(SESSION_UUID_1); clearParentInbox(SESSION_UUID_2); }
+      expect(backend.childEvents.inbox.list(SESSION_UUID_2)).toEqual([]);
+    } finally { backend.childEvents.inbox.clear(SESSION_UUID_1); backend.childEvents.inbox.clear(SESSION_UUID_2); }
   });
 
   test("failed lists and unavailable inspections preserve parent inboxes", async () => {
-    clearParentInbox(SESSION_UUID_1);
+    backend.childEvents.inbox.clear(SESSION_UUID_1);
     try {
-      appendParentNotification(SESSION_UUID_1, { message: "keep while unavailable" });
+      backend.childEvents.inbox.append(SESSION_UUID_1, { message: "keep while unavailable" });
       client.setHandler("list_sessions", () => errResp("internal_error", "offline"));
       await expect(backend.list()).rejects.toThrow(/internal_error/);
       await expect(backend.inspectSession(SESSION_UUID_1)).rejects.toThrow(/internal_error/);
-      expect(listParentNotifications(SESSION_UUID_1)).toHaveLength(1);
+      expect(backend.childEvents.inbox.list(SESSION_UUID_1)).toHaveLength(1);
       client.requestError = new BrokerNotConnectedError();
       await expect(backend.listSessionFacts()).rejects.toThrow();
-      expect(listParentNotifications(SESSION_UUID_1)).toHaveLength(1);
-    } finally { clearParentInbox(SESSION_UUID_1); }
+      expect(backend.childEvents.inbox.list(SESSION_UUID_1)).toHaveLength(1);
+    } finally { backend.childEvents.inbox.clear(SESSION_UUID_1); }
   });
 
   test("propagates broker errors", async () => {
@@ -568,7 +568,6 @@ describe("BrokerBackend.list", () => {
 });
 
 test("raw UUID lifecycle facts and inbox cleanup precede deferred public kill classification", async () => {
-  clearParentInbox(SESSION_UUID_1);
   const publicReasons: string[] = [];
   const observed: SessionLifecycleEvent[] = [];
   const exactBackend = new BrokerBackend(client, event => {
@@ -579,12 +578,12 @@ test("raw UUID lifecycle facts and inbox cleanup precede deferred public kill cl
   const unsubscribe = exactBackend.onSessionLifecycleById(SESSION_UUID_1, event => observed.push(event));
   const kill = exactBackend.killSessionById(SESSION_UUID_1);
   try {
-    appendParentNotification(SESSION_UUID_1, { message: "before exit" });
+    exactBackend.childEvents.inbox.append(SESSION_UUID_1, { message: "before exit" });
     exactBackend.ingestEvent({ event: "session_exited", session_id: SESSION_UUID_2, exit_code: 0 });
     expect(observed).toEqual([]);
     publicReasons.length = 0;
     exactBackend.ingestEvent({ event: "session_exited", session_id: SESSION_UUID_1, exit_code: 0 });
-    expect(listParentNotifications(SESSION_UUID_1)).toEqual([]);
+    expect(exactBackend.childEvents.inbox.list(SESSION_UUID_1)).toEqual([]);
     expect(observed).toEqual([{ kind: "exited", exitCode: 0, signal: undefined }]);
     expect(publicReasons).toEqual([]);
     unsubscribe(); unsubscribe();
@@ -595,7 +594,7 @@ test("raw UUID lifecycle facts and inbox cleanup precede deferred public kill cl
     expect(publicReasons).toEqual(["killed"]);
   } finally {
     unsubscribe(); settleKill(okResp({ kind: "kill_session" })); await kill.catch(() => {});
-    clearParentInbox(SESSION_UUID_1);
+    exactBackend.childEvents.inbox.clear(SESSION_UUID_1);
   }
 });
 
@@ -627,18 +626,13 @@ describe("child exits from the lifecycle and the session table", () => {
   }
 
   beforeEach(() => {
-    clearParentInbox(parentId);
-      kinds = [];
+    kinds = [];
     childEvents = [];
     exactBackend = new BrokerBackend(client, event => {
       kinds.push(event.kind);
       if (event.kind === "child_event") childEvents.push(event.childEvent as unknown as Record<string, unknown>);
     });
   });
-
-  afterEach(() => {
-    clearParentInbox(parentId);
-    });
 
   test("lifecycle before the table read: one exited with the exit code, then the dead and absent table add nothing", async () => {
     track();
@@ -652,7 +646,7 @@ describe("child exits from the lifecycle and the session table", () => {
       event: "exited", reason: "exit", exitCode: 3, state: "working", childSessionId: SESSION_UUID_1,
       parentSessionId: parentId, lastLines: ["compiling", "failed: 2 tests"],
     })]);
-    expect(listParentNotifications(parentId)).toEqual([expect.objectContaining({ message: "exited (exit code 3)", from: "worker" })]);
+    expect(exactBackend.childEvents.inbox.list(parentId)).toEqual([expect.objectContaining({ message: "exited (exit code 3)", from: "worker" })]);
   });
 
   test("table read before the lifecycle: a confirmed dead child is exited once; the late exit frame adds only the public event", async () => {
@@ -722,7 +716,7 @@ describe("child exits from the lifecycle and the session table", () => {
 
 test("a child created through the backend reports its first event state, but a restored child does not", async () => {
   const parentId = "22222222-2222-4222-8222-222222222222";
-  clearParentInbox(parentId);
+  backend.childEvents.inbox.clear(parentId);
   const parentSession = { wolfpackSessionId: parentId, wolfpackSessionName: "lead" };
   const blocked = {
     state: "needs-input", authority: "program", freshness: "fresh", source: "program-status", label: "needs input",
@@ -734,9 +728,9 @@ test("a child created through the backend reports its first event state, but a r
     backend.childEvents.observeChildSession({ sessionId: SESSION_UUID_1, name: "fresh-child", parentSession, alive: true, runtimeState: blocked }, () => {});
     // Not created by this process (restart recovery): the first sight is a baseline.
     backend.childEvents.observeChildSession({ sessionId: SESSION_UUID_2, name: "restored-child", parentSession, alive: true, runtimeState: blocked }, () => {});
-    expect(listParentNotifications(parentId)).toEqual([expect.objectContaining({ from: "fresh-child", message: expect.stringContaining("blocked") })]);
+    expect(backend.childEvents.inbox.list(parentId)).toEqual([expect.objectContaining({ from: "fresh-child", message: expect.stringContaining("blocked") })]);
   } finally {
-    clearParentInbox(parentId);
+    backend.childEvents.inbox.clear(parentId);
     }
 });
 
@@ -3707,14 +3701,13 @@ describe("BrokerBackend lifecycle → event bus", () => {
   });
 
   test("session exit clears only that stable parent's inbox", async () => {
-    const { appendParentNotification, listParentNotifications, clearParentInbox } = await import("../../src/server/parent-inbox.ts");
-    clearParentInbox(SESSION_UUID_1); clearParentInbox(SESSION_UUID_2);
-    appendParentNotification(SESSION_UUID_1, { message: "one" });
-    appendParentNotification(SESSION_UUID_2, { message: "two" });
+    backend.childEvents.inbox.clear(SESSION_UUID_1); backend.childEvents.inbox.clear(SESSION_UUID_2);
+    backend.childEvents.inbox.append(SESSION_UUID_1, { message: "one" });
+    backend.childEvents.inbox.append(SESSION_UUID_2, { message: "two" });
     backend.ingestEvent({ event: "session_exited", session_id: SESSION_UUID_1, exit_code: 0 });
-    expect(listParentNotifications(SESSION_UUID_1)).toEqual([]);
-    expect(listParentNotifications(SESSION_UUID_2)).toHaveLength(1);
-    clearParentInbox(SESSION_UUID_2);
+    expect(backend.childEvents.inbox.list(SESSION_UUID_1)).toEqual([]);
+    expect(backend.childEvents.inbox.list(SESSION_UUID_2)).toHaveLength(1);
+    backend.childEvents.inbox.clear(SESSION_UUID_2);
   });
 
   test("natural exit publishes session.exited with reason exit and the cached name", async () => {

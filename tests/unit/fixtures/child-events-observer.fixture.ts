@@ -5,7 +5,7 @@ const { MockBackend } = await import("../../../src/server/mock-backend.ts");
 const { createServerContext } = await import("../../../src/server/context.ts");
 const { defaultEventBus } = await import("../../../src/event-bus.ts");
 const { BrokerBackend } = await import("../../../src/server/broker-backend.ts");
-const { isChildEventConsumed, listParentNotifications } = await import("../../../src/server/parent-inbox.ts");
+
 const { PROGRAM_STATUS_STATE } = await import("../../../src/program-status-contract.ts");
 const { SESSION_SEND_DELIVERY, SESSION_SEND_OUTCOME } = await import("../../../src/session-send-contract.ts");
 
@@ -24,11 +24,11 @@ test("a child's program done reaches the parent inbox with no push or event subs
     const child = await backend.createSession("worker", "/tmp", "claude", loadSettings, { parentSession });
     backend.setProgramStatus("worker", { id: "", state: PROGRAM_STATUS_STATE.WORKING, updatedAtMs: Date.now() });
     expect((await context.sessionObservation.runSessionNotificationObservation()).length).toBeGreaterThan(0);
-    expect(listParentNotifications(parent.wolfpackSessionId)).toEqual([]);
+    expect(context.childEvents.inbox.list(parent.wolfpackSessionId)).toEqual([]);
 
     backend.setProgramStatus("worker", { id: "", state: PROGRAM_STATUS_STATE.DONE, message: "tests pass", updatedAtMs: Date.now() });
     await context.sessionObservation.runSessionNotificationObservation();
-    const inbox = listParentNotifications(parent.wolfpackSessionId);
+    const inbox = context.childEvents.inbox.list(parent.wolfpackSessionId);
     expect(inbox).toHaveLength(1);
     expect(inbox[0]).toMatchObject({ message: "runtime settled: tests pass", from: "worker" });
     expect(inbox[0]!.childEvent).toMatchObject({
@@ -44,7 +44,7 @@ test("a child's program done reaches the parent inbox with no push or event subs
     // The program keeps reporting done: no second event.
     backend.setProgramStatus("worker", { id: "", state: PROGRAM_STATUS_STATE.DONE, message: "tests pass", updatedAtMs: Date.now() + 1 });
     await context.sessionObservation.runSessionNotificationObservation();
-    expect(listParentNotifications(parent.wolfpackSessionId)).toHaveLength(1);
+    expect(context.childEvents.inbox.list(parent.wolfpackSessionId)).toHaveLength(1);
   } finally {
     await context.sessionObservation.stopSessionNotificationObserver();
     await context.close();
@@ -63,7 +63,7 @@ test("a queued typed note keeps the observer running and reaches the parent once
     },
     typedNotesEnabled: () => true,
     lastViewerInputAt: () => undefined,
-    childEventConsumed: isChildEventConsumed,
+    childEventConsumed: event => context.childEvents.inbox.isConsumed(event),
     now: Date.now,
   });
   try {
@@ -151,7 +151,7 @@ test("a live observation that started before a child's exit does not report the 
     await observation;
     // The next table lists the child dead.
     await context.sessionObservation.runSessionNotificationObservation();
-    const exits = listParentNotifications(parentId).filter(entry => entry.childEvent?.event === "exited");
+    const exits = context.childEvents.inbox.list(parentId).filter(entry => entry.childEvent?.event === "exited");
     expect(exits).toHaveLength(1);
     expect(exits[0]!.childEvent).toMatchObject({ childSessionId: childId, exitCode: 3 });
   } finally {

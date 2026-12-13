@@ -12,7 +12,7 @@ import {
   type ChildWaitChild,
 } from "../../src/server/child-wait.ts";
 const waitForChildren = (request: Parameters<typeof waitWithEvents>[0]) => waitWithEvents(request, service);
-import { appendParentNotification, clearParentInbox, PARENT_INBOX_BOOT_ID } from "../../src/server/parent-inbox.ts";
+
 
 const PARENT = { wolfpackSessionId: "parent-id", wolfpackSessionName: "lead" };
 const publish = () => {};
@@ -31,36 +31,36 @@ const tick = () => new Promise(resolve => setTimeout(resolve, 0));
 
 beforeEach(() => {
   service = createChildEvents();
-  clearParentInbox(PARENT.wolfpackSessionId);
+  service.inbox.clear(PARENT.wolfpackSessionId);
 });
 
 afterEach(() => {
   service = createChildEvents();
-  clearParentInbox(PARENT.wolfpackSessionId);
+  service.inbox.clear(PARENT.wolfpackSessionId);
 });
 
 describe("childEventsSince", () => {
-  test("scopes since to the current boot and reads every event otherwise", () => {
+  test("scopes since to the current store and reads every event otherwise", () => {
     emitMessage("a");
-    appendParentNotification(PARENT.wolfpackSessionId, { message: "plain", from: "x" });
+    service.inbox.append(PARENT.wolfpackSessionId, { message: "plain", from: "x" });
     emitMessage("b");
-    const current = childEventsSince(PARENT.wolfpackSessionId, 1, PARENT_INBOX_BOOT_ID);
-    expect(current).toMatchObject({ bootId: PARENT_INBOX_BOOT_ID, since: 1, cursor: 3 });
+    const current = childEventsSince(service.inbox, PARENT.wolfpackSessionId, 1, service.inbox.storeId);
+    expect(current).toMatchObject({ bootId: service.inbox.storeId, since: 1, cursor: 3 });
     expect(current.events.map(event => event.childName)).toEqual(["b"]);
     expect(current.truncated).toBeUndefined();
     for (const bootId of [undefined, "other-boot"]) {
-      const all = childEventsSince(PARENT.wolfpackSessionId, 1, bootId);
+      const all = childEventsSince(service.inbox, PARENT.wolfpackSessionId, 1, bootId);
       expect(all).toMatchObject({ since: 0, cursor: 3 });
       expect(all.events.map(event => event.childName)).toEqual(["a", "b"]);
     }
   });
 
   test("keeps the cursor at since when nothing is newer and marks dropped entries", () => {
-    expect(childEventsSince(PARENT.wolfpackSessionId, 4, PARENT_INBOX_BOOT_ID)).toMatchObject({ since: 4, cursor: 4, events: [] });
-    for (let i = 0; i < 105; i++) appendParentNotification(PARENT.wolfpackSessionId, { message: `m${i}` });
-    const read = childEventsSince(PARENT.wolfpackSessionId, 2, PARENT_INBOX_BOOT_ID);
+    expect(childEventsSince(service.inbox, PARENT.wolfpackSessionId, 4, service.inbox.storeId)).toMatchObject({ since: 4, cursor: 4, events: [] });
+    for (let i = 0; i < 105; i++) service.inbox.append(PARENT.wolfpackSessionId, { message: `m${i}` });
+    const read = childEventsSince(service.inbox, PARENT.wolfpackSessionId, 2, service.inbox.storeId);
     expect(read).toMatchObject({ cursor: 105, truncated: true });
-    expect(childEventsSince(PARENT.wolfpackSessionId, 5, PARENT_INBOX_BOOT_ID).truncated).toBeUndefined();
+    expect(childEventsSince(service.inbox, PARENT.wolfpackSessionId, 5, service.inbox.storeId).truncated).toBeUndefined();
   });
 });
 
@@ -138,10 +138,10 @@ describe("waitForChildren", () => {
     }
   });
 
-  test("any: ignores events of another parent and other-boot cursors read the current boot", async () => {
+  test("any: ignores events of another parent and other-store cursors read the current store", async () => {
     service.noteChildCreated("other-id", "other", { wolfpackSessionId: "other-parent", wolfpackSessionName: "x" });
     service.childMessageEvent("other-parent", "other", "hi", publish);
-    clearParentInbox("other-parent");
+    service.inbox.clear("other-parent");
     const stale = await waitForChildren({
       parentSessionId: PARENT.wolfpackSessionId, mode: "any", timeoutMs: 30, since: 0, bootId: "old-boot",
       listChildren: async () => [child("worker", false)],
@@ -161,7 +161,7 @@ describe("waitForChildren", () => {
     })).toMatchObject({ outcome: "no_children", events: [] });
     emitMessage();
     expect(await waitForChildren({
-      parentSessionId: PARENT.wolfpackSessionId, mode: "any", timeoutMs: 20, since: 1, bootId: PARENT_INBOX_BOOT_ID,
+      parentSessionId: PARENT.wolfpackSessionId, mode: "any", timeoutMs: 20, since: 1, bootId: service.inbox.storeId,
       listChildren: async () => [child("worker", false)],
     })).toMatchObject({ outcome: "timeout", events: [], since: 1, cursor: 1 });
   });

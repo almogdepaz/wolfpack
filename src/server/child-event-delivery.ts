@@ -272,6 +272,7 @@ export function createChildEventDelivery(deps: ChildEventDeliveryDeps): ChildEve
 
   return {
     async deliver({ childEvent }) {
+      if (deps.childEventConsumed(childEvent)) return;
       const relayed = await deps.hostEnvelope({
         targetSession: childEvent.parentSessionId,
         requiredProtocol: CHILD_EVENT_RELAY_PROTOCOL,

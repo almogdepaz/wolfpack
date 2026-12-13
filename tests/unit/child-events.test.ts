@@ -15,7 +15,7 @@ import { PROGRAM_STATUS_KIND } from "../../src/program-status-contract.ts";
 import type { AgentRuntimeState } from "../../src/server/agent-status.ts";
 import { createChildEvents, CHILD_EXIT_MEMORY } from "../../src/server/child-events.ts";
 let service = createChildEvents();
-import { clearParentInbox, listParentNotifications, PARENT_INBOX_BOOT_ID } from "../../src/server/parent-inbox.ts";
+
 
 const PARENT = { wolfpackSessionId: "parent-id", wolfpackSessionName: "lead" };
 const CHILD = "child-id";
@@ -60,7 +60,7 @@ function events() {
 
 beforeEach(() => {
   service = createChildEvents();
-  clearParentInbox(PARENT.wolfpackSessionId);
+  service.inbox.clear(PARENT.wolfpackSessionId);
   published = [];
 });
 
@@ -78,12 +78,12 @@ describe("child events", () => {
     const body = published[0]!;
     expect(body).toMatchObject({ kind: WOLFPACK_EVENT_KIND.CHILD_EVENT, session: "lead", sessionId: "parent-id" });
     const [event] = events();
-    const inbox = listParentNotifications(PARENT.wolfpackSessionId);
+    const inbox = service.inbox.list(PARENT.wolfpackSessionId);
     expect(inbox).toHaveLength(1);
     expect(event).toEqual({
       kind: CHILD_EVENT_PAYLOAD_KIND,
-      eventId: `${CHILD}:${PARENT_INBOX_BOOT_ID}:${inbox[0]!.seq}`,
-      bootId: PARENT_INBOX_BOOT_ID,
+      eventId: `${CHILD}:${service.inbox.storeId}:${inbox[0]!.seq}`,
+      bootId: service.inbox.storeId,
       seq: inbox[0]!.seq,
       childSessionId: CHILD,
       childName: "worker",
@@ -107,7 +107,7 @@ describe("child events", () => {
       observe(AGENT_STATUS_STATE.DONE, AGENT_STATUS_AUTHORITY.PROGRAM, {}, { id: "done-id", name: "done" });
     }
     expect(events().map(event => [event.childName, event.event])).toEqual([["blocked", "blocked"], ["failed", "error"], ["done", "done"]]);
-    expect(listParentNotifications(PARENT.wolfpackSessionId)).toHaveLength(3);
+    expect(service.inbox.list(PARENT.wolfpackSessionId)).toHaveLength(3);
   });
 
   test("a child first seen through restart recovery is a baseline, even in an event state", () => {
@@ -115,7 +115,7 @@ describe("child events", () => {
     observe(AGENT_STATUS_STATE.NEEDS_INPUT, AGENT_STATUS_AUTHORITY.PROGRAM, {}, { id: "other", name: "other" });
     observe(AGENT_STATUS_STATE.FAILED, AGENT_STATUS_AUTHORITY.MANIFEST, {}, { id: "third", name: "third" });
     expect(published).toEqual([]);
-    expect(listParentNotifications(PARENT.wolfpackSessionId)).toEqual([]);
+    expect(service.inbox.list(PARENT.wolfpackSessionId)).toEqual([]);
   });
 
   test("a created child that starts idle or working emits nothing until an event state", () => {
@@ -135,7 +135,7 @@ describe("child events", () => {
     observe(AGENT_STATUS_STATE.NEEDS_INPUT, AGENT_STATUS_AUTHORITY.PROGRAM, { inputKind: PROGRAM_STATUS_KIND.QUESTION, message: "which branch?", transitionSequence: 3 });
     expect(events().map(event => event.event)).toEqual(["done", "blocked"]);
     expect(events()[1]).toMatchObject({ inputKind: "permission", message: "run rm?", state: AGENT_STATUS_STATE.NEEDS_INPUT });
-    expect(listParentNotifications(PARENT.wolfpackSessionId).map(entry => entry.message)).toEqual(["runtime settled", "blocked (permission): run rm?"]);
+    expect(service.inbox.list(PARENT.wolfpackSessionId).map(entry => entry.message)).toEqual(["runtime settled", "blocked (permission): run rm?"]);
   });
 
   test("interim done, continuation and a new send retain ordered runtime notices, not task completion", () => {
@@ -157,10 +157,10 @@ describe("child events", () => {
       ["done", "done"], ["done", "done"], ["done", "idle"],
     ]);
     expect(emitted.map(event => event.seq)).toEqual([emitted[0]!.seq, emitted[0]!.seq + 1, emitted[0]!.seq + 2]);
-    const inbox = listParentNotifications(PARENT.wolfpackSessionId);
+    const inbox = service.inbox.list(PARENT.wolfpackSessionId);
     expect(inbox.map(entry => entry.childEvent)).toEqual(emitted);
     expect(inbox.map(entry => entry.message)).toEqual(Array(3).fill("runtime settled"));
-    for (const event of emitted) expect(event.eventId).toBe(`${CHILD}:${PARENT_INBOX_BOOT_ID}:${event.seq}`);
+    for (const event of emitted) expect(event.eventId).toBe(`${CHILD}:${service.inbox.storeId}:${event.seq}`);
   });
 
   test("leaving and re-entering an event state emits again", () => {
@@ -213,7 +213,7 @@ describe("child events", () => {
     observe(AGENT_STATUS_STATE.WORKING, AGENT_STATUS_AUTHORITY.PROGRAM, {}, { rendered: "one\n\ntwo\x1b\nthree\nfour\nfive\nsix\n" });
     const exited = service.childSessionExited(CHILD, { reason: "exit", exitCode: 2 }, publish);
     expect(exited).toMatchObject({ event: "exited", state: AGENT_STATUS_STATE.WORKING, reason: "exit", exitCode: 2, lastLines: ["two", "three", "four", "five", "six"] });
-    expect(listParentNotifications(PARENT.wolfpackSessionId).at(-1)?.message).toBe("exited (exit code 2)");
+    expect(service.inbox.list(PARENT.wolfpackSessionId).at(-1)?.message).toBe("exited (exit code 2)");
     expect(service.childSessionExited(CHILD, { reason: "exit", exitCode: 2 }, publish)).toBeUndefined();
     expect(service.childSessionExited("unknown", { reason: "killed" }, publish)).toBeUndefined();
     expect(events()).toHaveLength(1);
@@ -226,7 +226,7 @@ describe("child events", () => {
     expect(service.childMessageEvent(PARENT.wolfpackSessionId, undefined, "hi", publish)).toBeUndefined();
     const event = service.childMessageEvent(PARENT.wolfpackSessionId, "worker", "phase 1 done", publish);
     expect(event).toMatchObject({ event: "message", message: "phase 1 done", state: AGENT_STATUS_STATE.WORKING, childSessionId: CHILD });
-    expect(listParentNotifications(PARENT.wolfpackSessionId)).toEqual([expect.objectContaining({ message: "phase 1 done", from: "worker", childEvent: event })]);
+    expect(service.inbox.list(PARENT.wolfpackSessionId)).toEqual([expect.objectContaining({ message: "phase 1 done", from: "worker", childEvent: event })]);
   });
 
   test("listeners see every event, and reconcile forgets absent children", () => {
@@ -299,6 +299,6 @@ describe("child events", () => {
     const [event] = events();
     expect([...event!.message!]).toHaveLength(500);
     expect(event!.message!.startsWith("line one ")).toBe(true);
-    expect([...listParentNotifications(PARENT.wolfpackSessionId)[0]!.message].length).toBeLessThanOrEqual(500);
+    expect([...service.inbox.list(PARENT.wolfpackSessionId)[0]!.message].length).toBeLessThanOrEqual(500);
   });
 });

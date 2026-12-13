@@ -12,6 +12,7 @@ export interface RelayGateway {
   /** Side-effect-free snapshot: never starts a worker or retries a request. */
   health(): RelayHealth;
   readonly root: string;
+  readonly storage?: "memory" | "sqlite";
   readonly profile: "volatile-v1";
   initialize(): Promise<void>;
   close(): Promise<void>;
