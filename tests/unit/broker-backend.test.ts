@@ -525,6 +525,64 @@ describe("BrokerBackend.list", () => {
     expect(backend.isSessionAlive("alpha")).toBe(false);
   });
 
+  describe("restored parent inboxes", () => {
+    let root: string;
+    let restored: BrokerBackend;
+
+    function reopen() {
+      restored.childEvents.inbox.close();
+      restored = new BrokerBackend(client);
+      restored.childEvents.inbox.open({ root, storage: "sqlite" });
+      return restored.childEvents.inbox;
+    }
+
+    beforeEach(() => {
+      root = mkdtempSync(join(SUITE_ROOT, "inbox-"));
+      restored = backend;
+      restored.childEvents.inbox.open({ root, storage: "sqlite" });
+      restored.childEvents.inbox.append(SESSION_UUID_1, { message: "before restart" });
+      reopen();
+    });
+
+    afterEach(() => {
+      restored.childEvents.inbox.close();
+      rmSync(root, { recursive: true, force: true });
+    });
+
+    test("the first authoritative broker table retains a live parent's persisted rows", async () => {
+      client.setHandler("list_sessions", () => okResp({ sessions: [sessionInfo({ name: "parent", id: SESSION_UUID_1 })] }));
+      expect(await restored.list()).toEqual(["parent"]);
+      const inbox = reopen();
+      expect(inbox.list(SESSION_UUID_1)).toMatchObject([{ seq: 1, message: "before restart" }]);
+      expect(inbox.append(SESSION_UUID_1, { message: "after restart" }).seq).toBe(2);
+    });
+
+    test("an empty first table after a reboot durably removes the absent parent's rows", async () => {
+      client.setHandler("list_sessions", () => okResp({ sessions: [] }));
+      expect(await restored.listSessionFacts()).toEqual([]);
+      expect(reopen().list(SESSION_UUID_1)).toEqual([]);
+    });
+
+    test("opening, waiting for the first table and a failed read leave persisted rows intact", async () => {
+      const table = Promise.withResolvers<ControlResponse>();
+      client.setHandler("list_sessions", () => table.promise);
+      const retained = [{ seq: 1, message: "before restart" }];
+      expect(restored.childEvents.inbox.list(SESSION_UUID_1)).toMatchObject(retained);
+      const cleanup = restored.cleanupOrphans();
+      await Promise.resolve();
+      expect(client.requests.some(request => request.method === "list_sessions")).toBe(true);
+      expect(restored.childEvents.inbox.list(SESSION_UUID_1)).toMatchObject(retained);
+      table.resolve(errResp("internal_error", "broker not ready"));
+      await cleanup;
+      expect(reopen().list(SESSION_UUID_1)).toMatchObject(retained);
+    });
+
+    test("a parent exit frame removes persisted rows without waiting for a broker table", () => {
+      restored.ingestEvent({ event: "session_exited", session_id: SESSION_UUID_1, exit_code: 0 });
+      expect(reopen().list(SESSION_UUID_1)).toEqual([]);
+    });
+  });
+
   test("authoritative lists reconcile inboxes after missed exits and backend replacement", async () => {
     backend.childEvents.inbox.clear(SESSION_UUID_1); backend.childEvents.inbox.clear(SESSION_UUID_2);
     try {
