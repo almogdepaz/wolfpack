@@ -60,6 +60,17 @@ wolfpack session create --project-dir <path> [--harness <agent>] [--prompt|--pro
 - rejects prompts when the effective command is a plain shell.
 - json success: `{ "ok": true, "session": string, "sessionId": string, "project": string, "harness": string }`.
 
+## Resolve an existing task endpoint
+
+Any live Pi or Claude Code session with a registered endpoint can receive a task.
+It need not be a child or a dedicated task worker. In either harness, use
+`agent_task_resolve({ session: "<name-or-UUID>" })` with optional `machine`
+for a Tailnet peer. This reads `wolfpack session status <name-or-UUID> --json`
+and returns the pinned `sessionId` and locally routable `taskEndpoint`.
+Pass that endpoint unchanged as `agent_task_send.to`; sending does not look up
+the name again. Workers remain leaves and cannot send. The task origin owns
+acknowledgement, not the target session's lifetime.
+
 ## Opt into task-worker readiness
 
 Add `--task-worker` to `session create` or `agent spawn` only with `--project-dir <absolute-existing-worktree>`. It requires the child (or top-level session) to use the Pi or Claude harness; a child may select one with `--harness pi` or `--harness claude` regardless of the parent's supported harness. Claude task workers are described in [Claude task workers](#claude-task-workers); the rest of this section describes Pi task workers. It accepts optional `--model` for child Pi and Claude sessions, and rejects named-only project selection, `--prompt`, `--prompt-file`, `--plan`, and `--notify-parent`. `--readiness-timeout-ms <1..60000>` bounds the server gate (default 30000 ms); the CLI request deadline includes a small response grace period.
