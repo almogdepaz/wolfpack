@@ -1826,12 +1826,25 @@ describe("BrokerBackend.sendAndObserveSubmission", () => {
     expect(inputs()).toEqual(["run tests\r"]);
   });
 
+  async function observeSwallowedPaste(state: "idle" | "done", ensureSubmitted: boolean) {
+    jest.useFakeTimers();
+    try {
+      rootStatus = status(state, 1);
+      client.onWriteInput = (sessionId, data) => {
+        if (new TextDecoder().decode(data) !== "\r") client.emit(sessionId, encoder.encode("run tests"), 18n);
+        // End each observation after its write, leaving the final status read inside the deadline.
+        queueMicrotask(() => jest.advanceTimersToNextTimer());
+      };
+      return await backend.sendAndObserveSubmission(SESSION_UUID_1, {
+        text: "run tests", noEnter: false, observeMs: 30, ensureSubmitted,
+      });
+    } finally {
+      jest.useRealTimers();
+    }
+  }
+
   test("reports pasted_not_submitted when output arrives but an idle status stays untouched", async () => {
-    rootStatus = status("idle", 1);
-    client.onWriteInput = (sessionId) => client.emit(sessionId, encoder.encode("run tests"), 18n);
-    const result = await backend.sendAndObserveSubmission(SESSION_UUID_1, {
-      text: "run tests", noEnter: false, observeMs: 30, ensureSubmitted: false,
-    });
+    const result = await observeSwallowedPaste("idle", false);
     expect(result).toMatchObject({ delivery: "delivered", outcome: "pasted_not_submitted" });
     expect(result.observedMs).toBeGreaterThanOrEqual(0);
     expect(inputs()).toEqual(["run tests\r"]);
@@ -1850,11 +1863,8 @@ describe("BrokerBackend.sendAndObserveSubmission", () => {
   });
 
   test("reports pasted_not_submitted when output arrives but a done status stays untouched", async () => {
-    rootStatus = status("done", 1);
-    client.onWriteInput = (sessionId) => client.emit(sessionId, encoder.encode("run tests"), 18n);
-    expect(await backend.sendAndObserveSubmission(SESSION_UUID_1, {
-      text: "run tests", noEnter: false, observeMs: 30, ensureSubmitted: false,
-    })).toMatchObject({ delivery: "delivered", outcome: "pasted_not_submitted" });
+    const result = await observeSwallowedPaste("done", false);
+    expect(result).toMatchObject({ delivery: "delivered", outcome: "pasted_not_submitted" });
   });
 
   test("a done baseline that moves to another waiting state is not submission", async () => {
@@ -2219,13 +2229,7 @@ describe("BrokerBackend.sendAndObserveSubmission", () => {
   });
 
   test("ensureSubmitted retries exactly once when the retry is swallowed too", async () => {
-    rootStatus = status("idle", 1);
-    client.onWriteInput = (sessionId, data) => {
-      if (new TextDecoder().decode(data) !== "\r") client.emit(sessionId, encoder.encode("run tests"), 18n);
-    };
-    const result = await backend.sendAndObserveSubmission(SESSION_UUID_1, {
-      text: "run tests", noEnter: false, observeMs: 30, ensureSubmitted: true,
-    });
+    const result = await observeSwallowedPaste("idle", true);
     expect(result).toMatchObject({ delivery: "delivered", outcome: "pasted_not_submitted", retried: true });
     expect(inputs()).toEqual(["run tests\r", "\r"]);
   });
