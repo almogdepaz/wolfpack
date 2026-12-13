@@ -31,3 +31,7 @@ views declaring the channel receive `context.blobs.read(digest, signal?)`, retur
 `--bg-base --bg-deep --bg-surface --bg-elevated --bg-inset --bg-hover --border --border-subtle --border-strong --accent --accent-muted --text-primary --text-secondary --text-muted --text-dim --danger --warning --font-ui --font-mono --radius-sm --radius-md --radius-lg`
 
 these APIs expose no terminal DOM, credentials, send action or server filesystem paths.
+
+## removing bundled Pi skills
+
+updates leave previously deployed skills in place when a new release omits them. to clean up during uninstall, run `wolfpack extensions remove <extension-id> --skills-root <path>` with the same root used for deployment. this checks every skill owned by that extension in that root, including older releases. unchanged trees are removed, edited trees are reported as `modified` and kept, and unrelated skills are untouched. without a skills root, the CLI leaves skills in place.
