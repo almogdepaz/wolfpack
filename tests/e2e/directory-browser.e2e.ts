@@ -112,6 +112,33 @@ test("catalog session creation preserves common agent/name fields and validation
   await expect.poll(() => requests).toEqual([{ project: 'catalog-project', cmd: 'shell', sessionName: 'catalog-custom' }]);
 });
 
+test("a repeated start while creation is pending neither posts twice nor hides the created session", async ({ page }) => {
+  const requests: unknown[] = [];
+  await routeAgentSelection(page, [], []);
+  let releaseCreate!: () => void;
+  const createHeld = new Promise<void>((resolve) => { releaseCreate = resolve; });
+  // Registered after routeAgentSelection, so this handler takes precedence.
+  await page.route("**/api/create", async (route) => {
+    requests.push(route.request().postDataJSON());
+    await createHeld;
+    await route.fulfill({
+      contentType: "application/json",
+      body: JSON.stringify({ ok: true, session: "directory-session" }),
+    });
+  });
+  await openProjectPicker(page);
+  await page.getByRole('button', { name: 'Open project catalog-project', exact: true }).click();
+  const start = page.getByRole('button', { name: 'Start shell', exact: true });
+  await expect(page.locator('#session-name-input')).toHaveValue('directory-session');
+  await start.click();
+  await expect.poll(() => requests).toHaveLength(1);
+  await start.click();
+  releaseCreate();
+  await expect(page.locator("#agent-view")).not.toHaveClass(/visible/);
+  await expect(page.locator("#agent-create-error")).not.toHaveClass(/visible/);
+  expect(requests).toHaveLength(1);
+});
+
 test("opens a canonical server folder from a dedicated host-labelled picker", async ({ page }) => {
   const directoryRequests: Array<string | null> = [];
   const createRequests: unknown[] = [];

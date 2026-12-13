@@ -2595,6 +2595,9 @@ async function openSession(name, machineUrl) {
 let projectPickerGeneration = 0;
 let agentPickerGeneration = 0;
 let createSessionGeneration = 0;
+// Generation of the create POST still in flight. A repeated start in the same
+// agent-view lifetime is ignored, so it cannot supersede a create that succeeds.
+let pendingCreateGeneration: number | null = null;
 
 function isPickerView(view: string): boolean {
   return view === "projects" || view === "agent";
@@ -3401,7 +3404,9 @@ async function createSessionWithAgent(cmd) {
   const nameInput = document.getElementById("session-name-input") as HTMLInputElement;
   const sessionName = (nameInput.value || "").trim();
   if (sessionName && !/^[a-zA-Z0-9_-]+$/.test(sessionName)) return;
+  if (pendingCreateGeneration === createSessionGeneration) return;
   const generation = ++createSessionGeneration;
+  pendingCreateGeneration = generation;
   const { projectMachine: machine, selectedProject: project } = state;
   const createError = document.getElementById("agent-create-error");
   createError.textContent = "";
@@ -3445,6 +3450,8 @@ async function createSessionWithAgent(cmd) {
     createError.textContent = "Failed to create session: " + errorMessage(e);
     createError.classList.add("visible");
     nameInput.focus({ preventScroll: true });
+  } finally {
+    if (pendingCreateGeneration === generation) pendingCreateGeneration = null;
   }
 }
 
