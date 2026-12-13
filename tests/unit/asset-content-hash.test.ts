@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { ASSET_VERSIONS, assets } from "../../src/public-assets";
+import { ASSET_VERSION, ASSET_VERSIONS, assets } from "../../src/public-assets";
+import { runInNewContext } from "node:vm";
 import { gzipSync } from "node:zlib";
 import { BUNDLE_BUDGETS } from "../../scripts/check-bundle-budgets";
 
@@ -32,8 +33,73 @@ describe("per-asset browser cache versions", () => {
   test("service worker precaches the versioned shell URLs emitted by index", () => {
     const serviceWorker = assets.get("sw.js")?.content;
     expect(typeof serviceWorker).toBe("string");
+    expect(serviceWorker).toContain(ASSET_VERSION);
     for (const file of ["styles.css", "app.bundle.js"]) {
       expect(serviceWorker as string).toContain(`"/${file}?v=${ASSET_VERSIONS[file]}"`);
+    }
+  });
+
+  test("worker upgrades retire old shells, including HTML-only revisions, and keep offline reads isolated", async () => {
+    const worker = assets.get("sw.js")!.content as string;
+    const origin = "https://wolfpack.test";
+    const unrelated = new Map([["/", "unrelated"]]);
+    const stores = new Map([["other-app", unrelated], ["wolfpack-shell-v1", new Map([["/", "old"]])]]);
+    const path = (request: string | Request) => typeof request === "string" ? request : request.url.slice(origin.length);
+    const cached = (value?: string) => value === undefined ? undefined : new Response(value);
+    const caches = {
+      keys: async () => [...stores.keys()],
+      delete: async (key: string) => stores.delete(key),
+      match: async (request: Request | string) => cached([...stores.values()].map(store => store.get(path(request))).find(Boolean)),
+      async open(key: string) {
+        const store = stores.get(key) ?? new Map<string, string>();
+        stores.set(key, store);
+        return {
+          addAll: async (urls: string[]) => { for (const url of urls) store.set(url, url === "/" ? html : url); },
+          match: async (request: Request | string) => cached(store.get(path(request))),
+          put: async (request: Request, response: Response) => store.set(path(request), await response.text()),
+        };
+      },
+    };
+    let html = "";
+    let previousCache: string | undefined;
+    for (const [revision, bundle] of [["first", "a"], ["second", "b"], ["third", "c"], ["html-only", "c"]]) {
+      html = `index-${revision}`;
+      const handlers = new Map<string, (event: Partial<FetchEvent>) => void>();
+      const self = {
+        location: { origin }, clients: { claim() {} }, skipWaiting() {},
+        addEventListener: handlers.set.bind(handlers),
+      };
+      const source = worker.replaceAll(ASSET_VERSION, revision).replaceAll(ASSET_VERSIONS["app.bundle.js"], bundle);
+      runInNewContext(source, { self, caches, URL, Response, fetch: async (request: Request) => {
+        if (path(request) === "/extra.js") return new Response("runtime");
+        throw new Error("offline");
+      } });
+      async function dispatch(type: string, request?: Request) {
+        const lifetime: Promise<unknown>[] = [];
+        let response: Promise<Response> | undefined;
+        handlers.get(type)!({ request, waitUntil: work => lifetime.push(work), respondWith: result => { response = Promise.resolve(result); } });
+        const content = await (await response)?.text();
+        await Promise.all(lifetime);
+        return { content, persisted: lifetime.length > 0 };
+      }
+      await dispatch("install");
+      if (previousCache) expect(stores.has(previousCache)).toBeTrue();
+      await dispatch("activate");
+      expect(stores.get("other-app")).toBe(unrelated);
+      const shellKeys = [...stores.keys()].filter(key => key.startsWith("wolfpack-shell-"));
+      expect(shellKeys).toHaveLength(1);
+      expect(shellKeys[0]).not.toBe(previousCache);
+      previousCache = shellKeys[0];
+      const shell = stores.get(previousCache)!;
+      const app = `/app.bundle.js?v=${bundle}`;
+      expect([...shell.keys()].filter(url => url.startsWith("/app.bundle.js"))).toEqual([app]);
+      const get = (url: string, mode: RequestMode, destination: RequestDestination) => dispatch("fetch", {
+        url: origin + url, method: "GET", mode, destination,
+      } as Request);
+      expect((await get("/", "navigate", "document")).content).toBe(html);
+      expect((await get(app, "cors", "script")).content).toBe(app);
+      expect((await get("/extra.js", "cors", "script")).persisted).toBeTrue();
+      expect(shell.get("/extra.js")).toBe("runtime");
     }
   });
 

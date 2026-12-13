@@ -857,13 +857,15 @@ describe("session control cli parsing", () => {
     });
   });
 
-  test("open preserves structured parent-change failures", () => {
+  test.each([undefined, "unconfirmed", "retained"])("open preserves structured parent-change failures with cleanup %s", cleanup => {
+    const recovery = cleanup ? { createdSession: { session: "kid", sessionId: "kid-id" }, cleanup } : {};
     const script = `
       process.env.WOLFPACK_SESSION_NAME = "pi-main";
       process.env.WOLFPACK_AGENT_KIND = "pi";
       globalThis.fetch = async () => Response.json({
         error: "parent session identity changed",
         code: "PARENT_SESSION_CHANGED",
+        ...${JSON.stringify(recovery)},
       }, { status: 409 });
       const { runSessionCommand } = await import("./src/cli/session-control.ts");
       process.exit(await runSessionCommand(["open", "wolfpack", "--json"]));
@@ -877,6 +879,7 @@ describe("session control cli parsing", () => {
     expect(child.exitCode).toBe(SESSION_EXIT.GENERAL);
     expect(JSON.parse(child.stdout.toString())).toEqual({
       ok: false,
+      ...recovery,
       error: {
         code: "PARENT_SESSION_CHANGED",
         message: "parent Wolfpack session changed",

@@ -105,7 +105,7 @@ for (const file of files) {
     if (file === "index.html") {
       content = versionIndexAssetUrls(source).replaceAll(ASSET_VERSION_MARKER, assetVersion);
     } else if (file === "sw.js") {
-      content = versionServiceWorkerAssetUrls(source);
+      content = versionServiceWorkerAssetUrls(source).replaceAll(ASSET_VERSION_MARKER, assetVersion);
     }
     // Use JSON.stringify to safely embed the string
     entries.push(

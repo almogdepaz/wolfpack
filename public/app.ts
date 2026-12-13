@@ -37,6 +37,7 @@ import { bindDelegatedAppActions, SESSION_CARD_VIEW } from "./app-action-control
 import type { SessionCardView } from "./app-action-controller";
 import { setupTouchScrollHandler } from "./app-touch";
 import { showAppDialog } from "./app-dialog";
+import { cleanupWarning, type CascadeReport } from "../src/session-cascade-contract";
 import { captureOrganizationFocus, showOrganizationEditor } from "./session-organization";
 import type { OrganizationEditorOptions } from "./session-organization";
 import { isSessionOrganization, SESSION_ORGANIZATION_ID } from "../src/session-organization-contract";
@@ -1548,6 +1549,7 @@ function showView(name: string, skipAnimation?: boolean, refreshSessions = true)
 
   stopDebugPanelRefresh(previousView, viewName);
   teardownTerminalForViewChange(previousView, viewName);
+  updatePickerLifetime(previousView, viewName);
   setState({ currentView: viewName });
   document.dispatchEvent(new Event("wolfpack-extension-scope-change"));
   applyViewVisibility(previousElement, nextElement, animate, goingForward);
@@ -2590,6 +2592,29 @@ async function openSession(name, machineUrl) {
 
 // ── Project picker ──
 
+let projectPickerGeneration = 0;
+let agentPickerGeneration = 0;
+let createSessionGeneration = 0;
+// Generation of the create POST still in flight. A repeated start in the same
+// agent-view lifetime is ignored, so it cannot supersede a create that succeeds.
+let pendingCreateGeneration: number | null = null;
+
+function isPickerView(view: string): boolean {
+  return view === "projects" || view === "agent";
+}
+
+function updatePickerLifetime(previousView: string, view: string): void {
+  // Settings suspends the form, so its reads may finish. A POST must never
+  // navigate after leaving the agent view, even if Settings Back restores it.
+  if (previousView === "agent") createSessionGeneration++;
+  if (view === "settings" || view === "agent") return;
+  agentPickerGeneration++;
+  if (view !== "projects") {
+    projectPickerGeneration++;
+    directoryBrowserRequest++;
+  }
+}
+
 let projectNames: readonly string[] | null = null;
 let keyboardMenuSelection: { readonly view: "projects" | "agent"; readonly index: number } | null = null;
 
@@ -2693,8 +2718,16 @@ function returnFromProjectPicker(): void {
 }
 
 async function showProjectPicker(machineUrl?: string): Promise<void> {
-  state.projectMachine = machineUrl || "";
-  setState({ viewBeforePicker: state.currentView });
+  const generation = ++projectPickerGeneration;
+  directoryBrowserRequest++;
+  const machine = machineUrl || "";
+  state.projectMachine = machine;
+  // A new picker replaces rather than nests the previous machine's form,
+  // including when that form was suspended behind Settings.
+  if (state.currentView === "settings" && isPickerView(state.viewBeforeSettings)) {
+    setState({ viewBeforeSettings: state.viewBeforePicker });
+  }
+  if (!isPickerView(state.currentView)) setState({ viewBeforePicker: state.currentView });
   showView("projects");
   resetPickerKeyboardSelection();
   const projectNameInput = document.getElementById("new-project-name") as HTMLInputElement;
@@ -2713,7 +2746,8 @@ async function showProjectPicker(machineUrl?: string): Promise<void> {
   list.innerHTML = '<div class="empty">Loading...</div>';
 
   try {
-    const data = await api<ProjectsResponse>("/projects", undefined, state.projectMachine);
+    const data = await api<ProjectsResponse>("/projects", undefined, machine);
+    if (generation !== projectPickerGeneration) return;
     projectNames = data.projects ?? [];
     if (!projectNames.length) {
       list.innerHTML = '<div class="empty">No projects in ~/Dev</div>';
@@ -2721,6 +2755,7 @@ async function showProjectPicker(machineUrl?: string): Promise<void> {
     }
     renderProjectNames(rankProjectNames(projectNames, "", loadProjectRecents(), MAX_VISIBLE_PROJECTS));
   } catch {
+    if (generation !== projectPickerGeneration) return;
     list.innerHTML = '<div class="empty">Failed to load projects</div>';
   }
 }
@@ -3031,32 +3066,37 @@ async function showAgentPicker(): Promise<void> {
   createError.classList.remove("visible");
   nameInput.classList.remove("invalid");
   nameError.classList.remove("visible");
-  const projectQuery = state.selectedProjectDir
-    ? "projectDir=" + encodeURIComponent(state.selectedProjectDir)
-    : (state.isNewProject ? "newProject=" : "project=") + encodeURIComponent(state.selectedProject);
-  const settingsPromise = api<SettingsResponse>("/settings", undefined, state.projectMachine).then(
+  const generation = ++agentPickerGeneration;
+  const { projectMachine: machine, selectedProject: project, selectedProjectDir, isNewProject } = state;
+  const projectQuery = selectedProjectDir
+    ? "projectDir=" + encodeURIComponent(selectedProjectDir)
+    : (isNewProject ? "newProject=" : "project=") + encodeURIComponent(project);
+  const settingsPromise = api<SettingsResponse>("/settings", undefined, machine).then(
     (value) => ({ status: "fulfilled" as const, value }),
     () => ({ status: "rejected" as const }),
   );
   const namePromise = api<NextSessionNameResponse>(
     "/next-session-name?" + projectQuery,
     undefined,
-    state.projectMachine,
+    machine,
   );
   let nameData: NextSessionNameResponse;
   try {
     nameData = await namePromise;
   } catch (error) {
+    if (generation !== agentPickerGeneration) return;
     el.innerHTML = `<div class="empty">${esc(errorMessage(error))}</div>`;
     return;
   }
+  if (generation !== agentPickerGeneration) return;
   const settingsResult = await settingsPromise;
+  if (generation !== agentPickerGeneration) return;
   if (settingsResult.status === "rejected") {
     el.innerHTML = '<div class="empty">Failed to load agents</div>';
     return;
   }
   const data = settingsResult.value;
-  if (!nameInput.value.trim()) nameInput.value = nameData.name || state.selectedProject;
+  if (!nameInput.value.trim()) nameInput.value = nameData.name || project;
   // /api/settings now returns { settings, effective } — effective.cmds is
   // the list to render (already filtered to enabled, with ["shell"] fallback
   // when nothing's on). Manage which cmds appear via the Settings page.
@@ -3364,17 +3404,20 @@ async function createSessionWithAgent(cmd) {
   const nameInput = document.getElementById("session-name-input") as HTMLInputElement;
   const sessionName = (nameInput.value || "").trim();
   if (sessionName && !/^[a-zA-Z0-9_-]+$/.test(sessionName)) return;
-  const machine = state.projectMachine;
+  if (pendingCreateGeneration === createSessionGeneration) return;
+  const generation = ++createSessionGeneration;
+  pendingCreateGeneration = generation;
+  const { projectMachine: machine, selectedProject: project } = state;
   const createError = document.getElementById("agent-create-error");
   createError.textContent = "";
   createError.classList.remove("visible");
   try {
     const body = {
       ...(state.isNewProject
-        ? { newProject: state.selectedProject, ...(state.newProjectParent && { newProjectParent: state.newProjectParent }) }
+        ? { newProject: project, ...(state.newProjectParent && { newProjectParent: state.newProjectParent }) }
         : state.selectedProjectDir
           ? { projectDir: state.selectedProjectDir }
-          : { project: state.selectedProject }),
+          : { project }),
       cmd,
       sessionName: sessionName || undefined,
     };
@@ -3384,7 +3427,11 @@ async function createSessionWithAgent(cmd) {
       body: JSON.stringify(body),
     }, machine);
     if (data.session) {
-      showTerminalLoading(sessionName || state.selectedProject);
+      if (generation !== createSessionGeneration) {
+        void refreshMachineSessions(machine, true);
+        return;
+      }
+      showTerminalLoading(sessionName || project);
       setState({ currentSession: data.session, currentMachine: machine });
       // Refresh session list in background so it doesn't block terminal init
       loadSessions(true).then(() => { loadSessionSwitcher(); renderSidebar(); });
@@ -3399,9 +3446,12 @@ async function createSessionWithAgent(cmd) {
       throw new Error("Server returned no session (is wolfpack up to date?)");
     }
   } catch (e) {
+    if (generation !== createSessionGeneration) return;
     createError.textContent = "Failed to create session: " + errorMessage(e);
     createError.classList.add("visible");
     nameInput.focus({ preventScroll: true });
+  } finally {
+    if (pendingCreateGeneration === generation) pendingCreateGeneration = null;
   }
 }
 
@@ -4199,8 +4249,9 @@ async function killSession(name, e, machineUrl) {
     destructive: true,
   });
   if (!confirmed) return;
+  let result: CascadeReport & { readonly sessionId?: string };
   try {
-    const result = await api<{ readonly sessionId?: string }>("/kill", {
+    result = await api("/kill", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ session: pinnedId || name }),
@@ -4219,6 +4270,15 @@ async function killSession(name, e, machineUrl) {
       cancelLabel: null,
     });
     return;
+  }
+  const warning = cleanupWarning(result);
+  if (warning) {
+    void showAppDialog({
+      title: "Child cleanup warning",
+      message: warning,
+      confirmLabel: "Close",
+      cancelLabel: null,
+    }).catch(error => console.warn("[sessions]", warning, error));
   }
   evictParkedSingleTerminal(name, machineUrl || "");
   const gridIndex = isGridActive()

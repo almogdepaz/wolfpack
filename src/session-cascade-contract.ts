@@ -33,6 +33,19 @@ export const CASCADE_OUTCOME = {
 export type CascadeOutcome = (typeof CASCADE_OUTCOME)[keyof typeof CASCADE_OUTCOME];
 export const CASCADE_OUTCOMES: readonly CascadeOutcome[] = Object.values(CASCADE_OUTCOME);
 
+export interface CascadeReport {
+  /** Older servers only report the parent. */
+  readonly cascaded?: readonly CascadedChild[];
+  readonly cascadeError?: string;
+}
+
+export function cleanupWarning(report: CascadeReport): string | undefined {
+  if (report.cascadeError !== undefined) return "Child cleanup incomplete. Check remaining sessions.";
+  const failed = report.cascaded?.filter(child => child.outcome === CASCADE_OUTCOME.FAILED);
+  if (failed?.length) return `Could not stop child sessions: ${failed.map(child => child.sessionId).join(", ")}`;
+  return undefined;
+}
+
 export interface CascadedChild {
   readonly sessionId: string;
   readonly session: string;

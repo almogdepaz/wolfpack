@@ -183,7 +183,7 @@ function taskWorkerDryRunBody(
   };
 }
 
-function taskWorkerFailureBody(error: TaskWorkerReadinessError): Record<string, unknown> {
+function launchFailureBody(error: TaskWorkerReadinessError | SessionOpenError): Record<string, unknown> {
   return {
     error: error.message,
     code: error.code,
@@ -752,7 +752,7 @@ export function createProjectSettingsRoutes(ctx: ServerContext): Record<string, 
         : undefined;
     } catch (error: unknown) {
       if (error instanceof TaskWorkerReadinessError) {
-        return json(res, taskWorkerFailureBody(error), 503);
+        return json(res, launchFailureBody(error), 503);
       }
       throw error;
     }
@@ -780,7 +780,7 @@ export function createProjectSettingsRoutes(ctx: ServerContext): Record<string, 
       json(res, result);
     } catch (error: unknown) {
       if (error instanceof TaskWorkerReadinessError) {
-        return json(res, taskWorkerFailureBody(error), 503);
+        return json(res, launchFailureBody(error), 503);
       }
       if (error instanceof DuplicateSessionError) {
         return json(res, {
@@ -892,7 +892,7 @@ export function createProjectSettingsRoutes(ctx: ServerContext): Record<string, 
           backend.createSession(name, cwd, cmd, loadSettings, options)
         ),
         inspectSession: backend.inspectSession?.bind(backend),
-        killSessionById: backend.killSessionById.bind(backend),
+        killSessionById: id => ctx.sessionCascade.killOnce(backend, id),
       };
       let taskWorker: TaskWorkerLaunch | PreparedTaskWorkerLaunch | undefined;
       if (body.taskWorker === true) {
@@ -944,14 +944,10 @@ export function createProjectSettingsRoutes(ctx: ServerContext): Record<string, 
       json(res, result);
     } catch (error: unknown) {
       if (error instanceof TaskWorkerReadinessError) {
-        return json(res, taskWorkerFailureBody(error), 503);
+        return json(res, launchFailureBody(error), 503);
       }
       if (error instanceof SessionOpenError) {
-        return json(
-          res,
-          { error: error.message, code: error.code },
-          SESSION_OPEN_HTTP_STATUS[error.code],
-        );
+        return json(res, launchFailureBody(error), error.status);
       }
       log.warn("session-open failed", { error: errMsg(error) });
       json(res, {

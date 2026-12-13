@@ -122,6 +122,13 @@ describe("remote exec route", () => {
     expect(await eventually(() => !alive(grandchild))).toBe(true);
   });
 
+  test("a deadline during pipe drain does not override a completed command", async () => {
+    const reply = await exec({ argv: ["sh", "-c", "sleep 300 & echo $!; sleep 0.7; exit 0"], cwd: dir, timeoutSeconds: 1 });
+    expect(reply.body).toMatchObject({ exitCode: 0, timedOut: false });
+    const grandchild = Number(String(reply.body.stdout).trim());
+    expect(await eventually(() => !alive(grandchild))).toBe(true);
+  });
+
   test("a background child holding the output pipe does not hang the request and dies with the command", async () => {
     const started = Date.now();
     const reply = await exec({ argv: ["sh", "-c", "sleep 300 & echo $!"], cwd: dir, timeoutSeconds: 30 });

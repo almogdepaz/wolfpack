@@ -161,8 +161,8 @@ return {
       try {
         cascaded = await ctx.sessionCascade.cascadeChildCleanup(ctx.backend, sessionId);
       } catch (error: unknown) {
-        // A later death notification can still cascade this parent.
-        ctx.sessionCascade.releaseSessionCleanup(sessionId);
+        // Its exit notification may already have arrived during the kill.
+        ctx.sessionCascade.deferSessionCleanup(sessionId);
         cascadeError = errMsg(error);
         log.warn("kill cascade failed: session table unavailable", { sessionId, error: cascadeError });
       }

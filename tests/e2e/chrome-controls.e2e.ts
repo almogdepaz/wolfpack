@@ -18,6 +18,31 @@ test("terminal chrome and accessory contain only the requested controls", async 
   await expect(page.locator('#kb-accessory details')).toHaveCount(0);
 });
 
+for (const { report, expected } of [
+  { report: { cascadeError: "unavailable" }, expected: /child cleanup incomplete/i },
+  { report: { cascaded: [{ sessionId: "child-uuid", session: "child", outcome: "failed" }] }, expected: /child-uuid/ },
+]) {
+  test(`Stop shows a non-destructive child cleanup warning for ${Object.keys(report)[0]} and refreshes sessions`, async ({ page }) => {
+    let stopped = false;
+    await page.route("**/api/sessions", route => route.fulfill({ json: { sessions: stopped ? [] : [{ name: "parent", triage: "idle" }] } }));
+    await page.route("**/api/kill", route => {
+      stopped = true;
+      return route.fulfill({ json: { ok: true, sessionId: "parent-id", ...report } });
+    });
+    await page.goto(server.baseUrl);
+    const stop = page.locator("#session-list").getByRole("button", { name: "Stop parent", exact: true });
+    await stop.click();
+    await page.getByRole("dialog").getByRole("button", { name: "Stop session" }).click();
+    const warning = page.getByRole("dialog", { name: /child cleanup/i });
+    await expect(warning.locator("#app-dialog-message")).toContainText(expected);
+    await expect(stop).toHaveCount(0);
+    const close = warning.getByRole("button", { name: "Close" });
+    await expect(close).not.toHaveClass(/destructive/);
+    await close.click();
+    await expect(warning).toBeHidden();
+  });
+}
+
 test("single terminal retains global navigation and confirmed row Stop", async ({ page }, info) => {
   const desktop = info.project.name === "desktop";
   const width = desktop ? 1440 : 390;

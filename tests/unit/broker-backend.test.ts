@@ -27,6 +27,8 @@ import {
   type SessionLifecycleEvent,
 } from "../../src/server/backend";
 import { createServerContext } from "../../src/server/context";
+import { FakeWs } from "../fixtures/broker-viewer-socket";
+import type { WebSocket as ViewerSocket } from "ws";
 import { MockBackend } from "../../src/server/mock-backend";
 import { SessionIdentityStore, sessionIdentityStorePath } from "../../src/server/session-identity";
 import { SESSION_PROMPT_OUTPUT_BUFFER_MAX_CHARS } from "../../src/session-prompt-contract";
@@ -355,6 +357,53 @@ afterAll(() => {
   rmSync(SUITE_ROOT, { recursive: true, force: true });
   if (PRIOR_SESSION_IDENTITY_PATH === undefined) delete process.env.WOLFPACK_SESSION_IDENTITY_PATH;
   else process.env.WOLFPACK_SESSION_IDENTITY_PATH = PRIOR_SESSION_IDENTITY_PATH;
+});
+
+test.each(["input", "resize", "queued input", "pending takeover"])("viewer %s never follows a reused name when the exit frame is lost", async kind => {
+  let id = SESSION_UUID_1;
+  client.setHandler("list_sessions", () => okResp({ sessions: [sessionInfo({ id })] }));
+  client.setHandler("resize", () => okResp({}));
+  const context = createServerContext({ backend, config: null });
+  const ws = new FakeWs();
+  const gate = Promise.withResolvers<void>();
+  if (kind === "queued input") client.subscribeGate = gate.promise;
+  try {
+    await backend.list();
+    context.terminals.handlePtyWs(ws as unknown as ViewerSocket, "agent");
+    ws.pushJson({ type: "attach", cols: 80, rows: 24, prefillMode: "none" });
+    if (kind === "queued input") {
+      expect(ws.hasJsonType("attach_ack")).toBe(true);
+      ws.pushBinary(Buffer.from("a"));
+    } else {
+      await waitForReplies(ws.frames, 2);
+      expect(ws.hasJsonType("pty_ready")).toBe(true);
+      if (kind === "resize") ws.pushJson({ type: "resize", cols: 90, rows: 29, resizeId: 1 });
+    }
+    const challenger = new FakeWs();
+    if (kind === "pending takeover") {
+      context.terminals.handlePtyWs(challenger as unknown as ViewerSocket, "agent");
+      challenger.pushJson({ type: "attach", cols: 90, rows: 29, prefillMode: "none" });
+      expect(challenger.hasJsonType("attach_ack")).toBe(true);
+    }
+    id = SESSION_UUID_2;
+    await backend.list();
+    gate.resolve();
+    if (kind === "pending takeover") {
+      challenger.pushJson({ type: "take_control" });
+      expect(challenger.hasJsonType("control_granted")).toBe(false);
+      expect(challenger.readyState).not.toBe(1);
+      return;
+    }
+    if (kind === "input") ws.pushBinary(Buffer.from("b"));
+    const deadline = Date.now() + 1000;
+    while (ws.readyState === 1 && Date.now() < deadline && !client.inputs.length && !ws.hasJsonType("resize_ack")) await Bun.sleep(5);
+    expect(client.inputs).toEqual([]);
+    expect(client.requests).not.toContainEqual({ method: "resize", params: { session_id: SESSION_UUID_2, cols: 90, rows: 29 } });
+    expect(ws.readyState).not.toBe(1);
+  } finally {
+    gate.resolve();
+    await context.close();
+  }
 });
 
 test("replacement backends retain their context's memory identity store without sharing another context", async () => {
@@ -3241,6 +3290,70 @@ describe("BrokerBackend.beginSessionAttach (broker-rendered ANSI prefill)", () =
       sessions: [sessionInfo({ name: "live", id: SESSION_UUID_1 })],
     }));
     await backend.list();
+  });
+
+  test.each(["full", "viewport"])("%s attach drops queued input if the name changes during capture", async prefillMode => {
+    const context = createServerContext({ backend, config: null });
+    const ws = new FakeWs();
+    let captured = false;
+    client.setHandler("snapshot_subscribe_ansi", async () => {
+      client.setHandler("list_sessions", () => okResp({ sessions: [sessionInfo({ name: "live", id: SESSION_UUID_2 })] }));
+      await backend.list();
+      captured = true;
+      return ansiResp();
+    });
+    try {
+      context.terminals.handlePtyWs(ws as unknown as ViewerSocket, "live");
+      ws.pushJson({ type: "attach", cols: 120, rows: 40, prefillMode });
+      ws.pushBinary(Buffer.from("queued"));
+      const deadline = Date.now() + 2500;
+      while (ws.readyState === 1 && !ws.hasJsonType("pty_ready") && Date.now() < deadline) await Bun.sleep(5);
+      expect(captured).toBe(true);
+      expect(client.inputs).toEqual([]);
+      expect(ws.readyState).not.toBe(1);
+      expect(ws.hasJsonType("pty_ready")).toBe(false);
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("a displaced challenger cannot take control while its close handshake is pending", async () => {
+    const context = createServerContext({ backend, config: null });
+    const owner = new FakeWs();
+    const stale = new FakeWs();
+    stale.close = () => { stale.readyState = 2; };
+    const next = new FakeWs();
+    const attach = { type: "attach", cols: 90, rows: 24, prefillMode: "none" };
+    try {
+      context.terminals.handlePtyWs(owner as unknown as ViewerSocket, "live");
+      context.terminals.handlePtyWs(stale as unknown as ViewerSocket, "live");
+      stale.pushJson(attach);
+      expect(stale.hasJsonType("attach_ack")).toBe(true);
+      context.terminals.handlePtyWs(next as unknown as ViewerSocket, "live");
+      expect(stale.readyState).toBe(2);
+      stale.pushJson({ type: "take_control" });
+      expect(owner.readyState).toBe(1);
+      expect(next.readyState).toBe(1);
+      next.pushJson({ ...attach, takeControl: true });
+      expect(next.hasJsonType("control_granted")).toBe(true);
+    } finally {
+      stale.emit("close");
+      await context.close();
+    }
+  });
+
+  test("teardown for the previous UUID leaves the replacement viewer connected", async () => {
+    const context = createServerContext({ backend, config: null });
+    const ws = new FakeWs();
+    try {
+      context.terminals.handlePtyWs(ws as unknown as ViewerSocket, "live");
+      context.terminals.teardownPtyById("live", SESSION_UUID_2);
+      expect(ws.readyState).toBe(1);
+      context.terminals.teardownPtyById("live", SESSION_UUID_1);
+      expect(ws.readyState).not.toBe(1);
+    } finally {
+      await context.close();
+    }
   });
 
   test("requests the ANSI cut with the byte budget and delivers the broker's bytes unchanged", async () => {

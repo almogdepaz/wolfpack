@@ -156,6 +156,8 @@ async function execute(request: RemoteExecRequest): Promise<RemoteExecResult> {
   if (request.signal?.aborted) abort();
   try {
     const exit = await exited;
+    // Inherited pipes can outlive the leader. Drain time is not command time.
+    clearTimeout(timer);
     const durationMs = Math.round(performance.now() - startedAt);
     let drainTimer: ReturnType<typeof setTimeout> | undefined;
     await Promise.race([

@@ -729,7 +729,7 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
     // its exit frame was lost; the lifecycle path shares the deduplication.
     this.childEvents.reconcileChildEvents(liveIds, { trackedBefore, exitReason: id => this.tableExitReason(id), publish: this.emitEvent });
     // Same evidence for the cleanup cascade: a parent dead or gone in this table died.
-    this.sessionDeath.noteSessionTable(liveIds, tableMark);
+    this.sessionDeath.noteSessionTable(liveIds, tableMark, facts);
     return facts;
   }
 
@@ -1705,10 +1705,13 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
     };
   }
 
-  isSessionAlive(name: string): boolean {
+  terminalSessionId(name: string): string | undefined {
     const id = this.nameToId.get(name);
-    if (!id) return false;
-    return this.idToInfo.get(id)?.alive ?? false;
+    return id && this.idToInfo.get(id)?.alive ? id : undefined;
+  }
+
+  isSessionAlive(name: string): boolean {
+    return this.terminalSessionId(name) !== undefined;
   }
 
   /**
