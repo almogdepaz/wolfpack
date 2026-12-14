@@ -1,4 +1,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { EventEmitter } from "node:events";
 import { assertNotificationFixtureHome } from "./run-notification-test.ts";
@@ -7,7 +10,7 @@ const { MockBackend } = await import("../../../src/server/mock-backend.ts");
 const { EventBus } = await import("../../../src/event-bus.ts");
 const { createServerContext } = await import("../../../src/server/context.ts");
 const { createSessionControlRoutes } = await import("../../../src/server/session-control-routes.ts");
-const { clearParentInbox, isChildEventConsumed, listParentNotifications, PARENT_INBOX_BOOT_ID } = await import("../../../src/server/parent-inbox.ts");
+
 
 type Handler = (req: IncomingMessage, res: ServerResponse) => unknown;
 
@@ -68,7 +71,7 @@ beforeEach(async () => {
   children = routes["GET /api/session-control/children"] as Handler;
   wait = routes["GET /api/session-control/children/wait"] as Handler;
   inbox = routes["GET /api/session-control/inbox"] as Handler;
-  clearParentInbox(parent.wolfpackSessionId);
+  ctx.childEvents.inbox.clear(parent.wolfpackSessionId);
 });
 
 test("children lists only the parent's live children with settled state and the last event", async () => {
@@ -79,11 +82,24 @@ test("children lists only the parent's live children with settled state and the 
   const response = await reply;
   expect(response.status).toBe(200);
   expect(response.headers["cache-control"]).toBe("no-store");
-  expect(response.body).toMatchObject({ ok: true, session: "lead", sessionId: parent.wolfpackSessionId, bootId: PARENT_INBOX_BOOT_ID });
+  expect(response.body).toMatchObject({ ok: true, session: "lead", sessionId: parent.wolfpackSessionId, bootId: ctx.childEvents.inbox.storeId });
   const list = response.body.children as Record<string, unknown>[];
   expect(list.map(child => child.session)).toEqual(["worker"]);
   expect(list[0]).toMatchObject({ sessionId: worker.wolfpackSessionId, settled: true, lastEvent: { event: "message", message: "phase 1 done" } });
   expect(typeof list[0]!.state).toBe("string");
+});
+
+test("corrupt parent storage fails closed for inbox, children and wait", async () => {
+  const root = mkdtempSync(join(tmpdir(), "bad-inbox-"));
+  try {
+    writeFileSync(join(root, "parent-inbox-v1.sqlite"), "invalid", { mode: 0o600 });
+    expect(() => ctx.childEvents.inbox.open({ root, storage: "sqlite" })).toThrow("PARENT_INBOX_STORAGE_INVALID");
+    for (const handler of [inbox, children, wait]) {
+      const response = await get(handler, "/?session=lead&children=any&timeoutMs=50").reply;
+      expect(response.status).toBe(503);
+      expect(response.body).toEqual({ code: "PARENT_INBOX_STORAGE_INVALID", error: "parent inbox unavailable" });
+    }
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test("children and wait reject a missing selector and an unknown session", async () => {
@@ -108,9 +124,9 @@ test("wait any returns a child event after since and a timeout is a 200 check-in
   ctx.childEvents.childMessageEvent(parent.wolfpackSessionId, "worker", "ready", publish);
   const events = await pending.reply;
   expect(events.status).toBe(200);
-  expect(events.body).toMatchObject({ ok: true, children: "any", outcome: "events", bootId: PARENT_INBOX_BOOT_ID, since: 0, cursor: 1 });
+  expect(events.body).toMatchObject({ ok: true, children: "any", outcome: "events", bootId: ctx.childEvents.inbox.storeId, since: 0, cursor: 1 });
   const cursor = events.body.cursor as number;
-  const timeout = await get(wait, `/api/session-control/children/wait?session=lead&children=any&timeoutMs=30&since=${cursor}&bootId=${PARENT_INBOX_BOOT_ID}`).reply;
+  const timeout = await get(wait, `/api/session-control/children/wait?session=lead&children=any&timeoutMs=30&since=${cursor}&bootId=${ctx.childEvents.inbox.storeId}`).reply;
   expect(timeout.status).toBe(200);
   expect(timeout.body).toMatchObject({ outcome: "timeout", events: [], since: cursor, cursor });
 });
@@ -179,7 +195,7 @@ test("a child event that wait returned to the parent is not typed into the paren
     },
     typedNotesEnabled: () => true,
     lastViewerInputAt: () => undefined,
-    childEventConsumed: isChildEventConsumed,
+    childEventConsumed: event => ctx.childEvents.inbox.isConsumed(event),
     now: Date.now,
   });
   const observeParent = (state: "working" | "idle") => ctx.childEventDelivery.observeChildEventParent({
@@ -193,14 +209,14 @@ test("a child event that wait returned to the parent is not typed into the paren
     observeParent("working");
     ctx.childEvents.childMessageEvent(parent.wolfpackSessionId, "worker", "report ready", publish);
     await new Promise(resolve => setTimeout(resolve, 0));
-    const [entry] = listParentNotifications(parent.wolfpackSessionId);
+    const [entry] = ctx.childEvents.inbox.list(parent.wolfpackSessionId);
     // Another reader of the parent inbox does not consume the event.
     expect((await get(inbox, "/api/session-control/inbox?session=lead").reply).status).toBe(200);
-    expect(isChildEventConsumed(entry!.childEvent!)).toBe(false);
+    expect(ctx.childEvents.inbox.isConsumed(entry!.childEvent!)).toBe(false);
 
     const response = await get(wait, "/api/session-control/children/wait?session=lead&children=any&timeoutMs=1000").reply;
     expect(response.body).toMatchObject({ outcome: "events", events: [{ event: "message", message: "report ready" }] });
-    expect(isChildEventConsumed(entry!.childEvent!)).toBe(true);
+    expect(ctx.childEvents.inbox.isConsumed(entry!.childEvent!)).toBe(true);
 
     // The parent ends its turn: the event it already read is not typed.
     observeParent("idle");
@@ -229,6 +245,6 @@ test("a wait whose client went away after it resolved consumes nothing", async (
   pending.close();
   const raced = await Promise.race([pending.reply.then(() => "replied"), new Promise(resolve => setTimeout(() => resolve("silent"), 100))]);
   expect(raced).toBe("silent");
-  const [entry] = listParentNotifications(parent.wolfpackSessionId);
-  expect(isChildEventConsumed(entry!.childEvent!)).toBe(false);
+  const [entry] = ctx.childEvents.inbox.list(parent.wolfpackSessionId);
+  expect(ctx.childEvents.inbox.isConsumed(entry!.childEvent!)).toBe(false);
 });

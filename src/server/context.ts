@@ -177,6 +177,7 @@ export function createServerContext(overrides: ServerContextOptions = {}): Serve
       await context.flushRuntimeState();
       await cache.taskRelayGateway?.close();
       supervisor?.close();
+      childEvents.inbox.close();
     },
     get extensionRouteService() {
       return cache.extensionRouteService ??= new ExtensionRouteService({ backend: { listSessionFacts: () => context.backend.listSessionFacts() },

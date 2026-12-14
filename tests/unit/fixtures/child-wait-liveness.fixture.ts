@@ -6,7 +6,7 @@ const { createChildEvents } = await import("../../../src/server/child-events.ts"
 let service = createChildEvents();
 const { waitForChildren: waitWithEvents } = await import("../../../src/server/child-wait.ts");
 const waitForChildren = (request: Parameters<typeof waitWithEvents>[0]) => waitWithEvents(request, service);
-const { clearParentInbox } = await import("../../../src/server/parent-inbox.ts");
+
 
 const PARENT = { wolfpackSessionId: "parent-id", wolfpackSessionName: "lead" };
 const WORKER = { session: "worker", sessionId: "worker-id" };
@@ -26,13 +26,13 @@ function emittingReader(settled: boolean): { reads: () => number; listChildren: 
 
 beforeEach(() => {
   service = createChildEvents();
-  clearParentInbox(PARENT.wolfpackSessionId);
+  service.inbox.clear(PARENT.wolfpackSessionId);
   service.noteChildCreated(WORKER.sessionId, WORKER.session, PARENT);
 });
 
 afterEach(() => {
   service = createChildEvents();
-  clearParentInbox(PARENT.wolfpackSessionId);
+  service.inbox.clear(PARENT.wolfpackSessionId);
 });
 
 for (const settled of [false, true]) {

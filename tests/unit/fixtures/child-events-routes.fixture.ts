@@ -8,7 +8,7 @@ const { EventBus } = await import("../../../src/event-bus.ts");
 const { createServerContext } = await import("../../../src/server/context.ts");
 const { createPushNotifyRoutes } = await import("../../../src/server/push-routes.ts");
 const { createSessionControlRoutes } = await import("../../../src/server/session-control-routes.ts");
-const { clearParentInbox, listParentNotifications, PARENT_INBOX_BOOT_ID } = await import("../../../src/server/parent-inbox.ts");
+
 const { WOLFPACK_EVENT_KIND } = await import("../../../src/events-contract.ts");
 
 type Handler = (req: IncomingMessage, res: ServerResponse) => unknown;
@@ -56,7 +56,7 @@ beforeEach(async () => {
   ctx = createServerContext({ backend, events: events });
   routes = createSessionControlRoutes(ctx);
   notify = createPushNotifyRoutes(ctx)["POST /api/notify"]!;
-  clearParentInbox(parent.wolfpackSessionId);
+  ctx.childEvents.inbox.clear(parent.wolfpackSessionId);
   published.length = 0;
 });
 
@@ -64,7 +64,7 @@ test("notify-parent from a known child is a structured message event and keeps p
   observe("working");
   const response = await call(notify, { message: "phase 1 done", from: "worker", sessionId: parent.wolfpackSessionId, sessionName: "lead" });
   expect(response.status).toBe(200);
-  const inbox = listParentNotifications(parent.wolfpackSessionId);
+  const inbox = ctx.childEvents.inbox.list(parent.wolfpackSessionId);
   expect(inbox).toHaveLength(1);
   expect(response.body.parentInbox).toEqual({ queued: true, seq: inbox[0]!.seq });
   expect(inbox[0]).toMatchObject({ message: "phase 1 done", from: "worker" });
@@ -73,12 +73,12 @@ test("notify-parent from a known child is a structured message event and keeps p
   expect(published[1]).toMatchObject({ seq: inbox[0]!.seq, message: "phase 1 done", from: "worker" });
 
   const inboxResponse = await call(routes["GET /api/session-control/inbox"] as Handler, {}, "/api/session-control/inbox?session=lead");
-  expect(inboxResponse.body).toMatchObject({ bootId: PARENT_INBOX_BOOT_ID, sessionId: parent.wolfpackSessionId });
+  expect(inboxResponse.body).toMatchObject({ bootId: ctx.childEvents.inbox.storeId, sessionId: parent.wolfpackSessionId });
 });
 
 test("notify-parent from an unknown sender stays a plain notification", async () => {
   await call(notify, { message: "hello", from: "stranger", sessionId: parent.wolfpackSessionId, sessionName: "lead" });
-  const inbox = listParentNotifications(parent.wolfpackSessionId);
+  const inbox = ctx.childEvents.inbox.list(parent.wolfpackSessionId);
   expect(inbox).toEqual([{ seq: 1, at: expect.any(String), message: "hello", from: "stranger" }]);
   expect(published.map(event => (event as { kind: string }).kind)).toEqual([WOLFPACK_EVENT_KIND.PARENT_NOTIFIED]);
 });
@@ -88,12 +88,12 @@ test("a submitted send arms a heuristic child; noEnter does not", async () => {
   expect((await call(routes["POST /api/session-control/send"] as Handler, { session: "worker", text: "draft", noEnter: true })).status).toBe(200);
   observe("working");
   observe("idle");
-  expect(listParentNotifications(parent.wolfpackSessionId)).toEqual([]);
+  expect(ctx.childEvents.inbox.list(parent.wolfpackSessionId)).toEqual([]);
   const sent = await call(routes["POST /api/session-control/send"] as Handler, { session: "worker", text: "do it" });
   expect(sent.body.ok).toBe(true);
   observe("working");
   observe("idle");
-  expect(listParentNotifications(parent.wolfpackSessionId).map(entry => entry.childEvent?.event)).toEqual(["done"]);
+  expect(ctx.childEvents.inbox.list(parent.wolfpackSessionId).map(entry => entry.childEvent?.event)).toEqual(["done"]);
 });
 
 test("a send right after spawn, before any observer pass, arms the child", async () => {
@@ -101,7 +101,7 @@ test("a send right after spawn, before any observer pass, arms the child", async
   expect(sent.body.ok).toBe(true);
   observe("working");
   observe("idle");
-  expect(listParentNotifications(parent.wolfpackSessionId).map(entry => entry.childEvent?.event)).toEqual(["done"]);
+  expect(ctx.childEvents.inbox.list(parent.wolfpackSessionId).map(entry => entry.childEvent?.event)).toEqual(["done"]);
 });
 
 test("a heuristic child that finishes while the send observation still waits is done", async () => {
@@ -116,5 +116,5 @@ test("a heuristic child that finishes while the send observation still waits is 
   } finally {
     backend.duringSendObservation = null;
   }
-  expect(listParentNotifications(parent.wolfpackSessionId).map(entry => entry.childEvent?.event)).toEqual(["done"]);
+  expect(ctx.childEvents.inbox.list(parent.wolfpackSessionId).map(entry => entry.childEvent?.event)).toEqual(["done"]);
 });

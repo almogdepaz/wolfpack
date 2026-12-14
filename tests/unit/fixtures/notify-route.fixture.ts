@@ -16,10 +16,10 @@ const { createPushNotifyRoutes } = await import("../../../src/server/push-routes
 const { EventBus } = await import("../../../src/event-bus.ts");
 const { createChildEvents } = await import("../../../src/server/child-events.ts");
 const { MockBackend } = await import("../../../src/server/mock-backend.ts");
-const { listParentNotifications, clearParentInbox } = await import("../../../src/server/parent-inbox.ts");
+const childEvents = createChildEvents();
 const backend = new MockBackend({ sessions: ["parent"] });
 const events = new EventBus();
-const pushNotifyRoutes = createPushNotifyRoutes({ backend, events, childEvents: createChildEvents(), get push() { return pushFixture.service; } });
+const pushNotifyRoutes = createPushNotifyRoutes({ backend, events, childEvents, get push() { return pushFixture.service; } });
 const fetcher = globalThis.fetch;
 const artifact = JSON.parse(readFileSync(CONTROL_API_SCHEMA_ARTIFACT, "utf8")) as JsonObject;
 function validateResponse(body: unknown): void {
@@ -40,7 +40,7 @@ beforeAll(async () => {
   if (!address || typeof address === "string") throw new Error("missing server address");
   url = `http://127.0.0.1:${address.port}/api/notify`;
 });
-beforeEach(() => { pushFixture.reset(); clearParentInbox("mock:parent"); });
+beforeEach(() => { pushFixture.reset(); childEvents.inbox.clear("mock:parent"); });
 afterAll(async () => { globalThis.fetch = fetcher; await new Promise<void>(resolve => server.close(() => resolve())); });
 const notify = (target: Record<string, unknown> = {}) => fetcher(url, {
   method: "POST",
@@ -63,7 +63,7 @@ test("live exact parent target queues a structured entry and publishes an event"
     expect(response.status).toBe(200);
     const body = await response.json();
     expect(body.parentInbox).toEqual({ queued: true, seq: 1 });
-    expect(listParentNotifications("mock:parent")).toEqual([{ seq: 1, at: expect.any(String), message: "child ready for review", from: "child" }]);
+    expect(childEvents.inbox.list("mock:parent")).toEqual([{ seq: 1, at: expect.any(String), message: "child ready for review", from: "child" }]);
     expect(seen).toEqual([expect.objectContaining({ kind: "parent_notified", session: "parent", sessionId: "mock:parent", seq: 1, message: "child ready for review", from: "child" })]);
   } finally { unsubscribe(); }
 });
@@ -72,7 +72,7 @@ test.each([false, true])("coalesced live broker response then exit cannot resurr
   const { BrokerClient } = await import("../../../src/broker/client.ts");
   const { BrokerBackend } = await import("../../../src/server/broker-backend.ts");
   const { FrameParser, encodeFrame, FRAME_KIND_CONTROL_REQUEST, FRAME_KIND_CONTROL_RESPONSE, FRAME_KIND_EVENT } = await import("../../../src/broker/codec.ts");
-  const { appendParentNotification } = await import("../../../src/server/parent-inbox.ts");
+
   const id = "550e8400-e29b-41d4-a716-446655440000";
   const dir = mkdtempSync("/tmp/wpn-inbox-");
   const socketPath = join(dir, "b.sock");
@@ -127,7 +127,7 @@ test.each([false, true])("coalesced live broker response then exit cannot resurr
     await new Promise<void>(resolve => http.listen(0, "127.0.0.1", resolve));
     const address = http.address();
     if (!address || typeof address === "string") throw new Error("missing HTTP address");
-    appendParentNotification(id, { message: "before exit" });
+    raceBackend.childEvents.inbox.append(id, { message: "before exit" });
     const response = await fetcher(`http://127.0.0.1:${address.port}/api/notify`, {
       method: "POST", headers: { "content-type": "application/json" },
       body: JSON.stringify({ message: "late ready", sessionId: id, sessionName: "parent" }),
@@ -135,7 +135,7 @@ test.each([false, true])("coalesced live broker response then exit cannot resurr
     expect(response.status).toBe(200);
     expect((await response.json()).parentInbox).toEqual({ queued: false, reason: "parent_not_found" });
     expect(seen).toEqual(pendingKill ? [] : ["session.exited"]);
-    expect(listParentNotifications(id)).toEqual([]);
+    expect(raceBackend.childEvents.inbox.list(id)).toEqual([]);
     expect(requests).toEqual(pendingKill ? ["list_sessions", "kill_session"] : ["list_sessions"]);
     if (pendingKill) {
       releaseKillReply(); await killTask;
@@ -145,7 +145,7 @@ test.each([false, true])("coalesced live broker response then exit cannot resurr
     expect(raceEvents.eventSubscriberCount()).toBe(1);
   } finally {
     releaseKillReply(); await killTask?.catch(() => {});
-    client.close(); unsubscribe(); clearParentInbox(id);
+    client.close(); unsubscribe(); raceBackend.childEvents.inbox.clear(id);
     await new Promise<void>(resolve => http.close(() => resolve()));
     await new Promise<void>(resolve => broker.close(() => resolve()));
     rmSync(dir, { recursive: true, force: true });
@@ -188,7 +188,7 @@ test("unknown, dead, and mismatched targets never queue", async () => {
   ]) {
     expect((await (await notify(target)).json()).parentInbox).toEqual({ queued: false, reason: "parent_not_found" });
   }
-  expect(listParentNotifications("mock:parent")).toEqual([]);
+  expect(childEvents.inbox.list("mock:parent")).toEqual([]);
 });
 
 test("sender is optional, unverified, and bounded by code points", async () => {

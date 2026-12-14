@@ -47,11 +47,11 @@ export const CHILD_EVENT_LIMITS = {
 
 export interface ChildEventPayload {
   readonly kind: typeof CHILD_EVENT_PAYLOAD_KIND;
-  /** Stable per event: child session id, server boot and parent inbox sequence. */
+  /** Stable per event: child session id, inbox store ID and parent sequence. */
   readonly eventId: string;
-  /** The server process that assigned `seq`; a new boot restarts sequences. */
+  /** The inbox store that assigned `seq`; a new store restarts sequences. */
   readonly bootId: string;
-  /** The parent inbox sequence of this event (monotonic per parent within one boot). */
+  /** The parent inbox sequence of this event (monotonic per parent within one store). */
   readonly seq: number;
   readonly childSessionId: string;
   readonly childName: string;

@@ -17,6 +17,7 @@ import {
  * a single-flight half-open replacement; each failed cycle backs off up to 30s. */
 export class RecoveryRelayGateway implements RelayGateway {
   readonly root: string;
+  readonly storage = "sqlite" as const;
   readonly profile = "volatile-v1" as const;
   #worker: WorkerRelayGateway | undefined;
   #constructionFailure: WorkerUnavailable | undefined;
