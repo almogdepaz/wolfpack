@@ -512,7 +512,6 @@ body.session-order-pointer-active * {
 @media (pointer: coarse) {
   .continuation-badge::after { content: ""; position: absolute; inset: 50% 0 auto; height: 44px; transform: translateY(-50%); }
 }
-#desktop-sidebar .card-status:has(.continuation-badge) { display: block; }
 
 .triage-badge {
   font-family: var(--font-ui);
@@ -2451,23 +2450,39 @@ body:not(:has(#terminal-view.visible)) #workspace-restore,#workspace-restore[hid
 .continuation-close { width: 44px; height: 44px; border: 0; border-radius: var(--radius-md); color: var(--text-secondary); background: transparent; font: 24px/1 var(--font-ui); cursor: pointer; }
 .continuation-close:hover { background: var(--bg-hover); }
 .continuation-status { grid-column: 1 / -1; font-size: 12px; }
-.continuation-records { border: 0; margin: 0; min-width: 0; display: grid; gap: 24px; padding: 16px 20px 20px; }
+.continuation-records { border: 0; margin: 0; min-width: 0; display: grid; gap: 28px; padding: 16px 20px 20px; }
 .continuation-records:empty { display: none; }
 .continuation-records button:disabled { opacity: .65; cursor: not-allowed; }
-.continuation-record { min-width: 0; }
-.continuation-record h3 { font: 600 15px/1.4 var(--font-ui); }
-.continuation-count { font-size: 12px; }
-.continuation-steps { list-style: none; margin: 8px 0 16px; padding: 0; max-height: min(24dvh, 180px); overflow: auto; }
+.continuation-record { min-width: 0; display: grid; gap: 6px; }
+.continuation-record + .continuation-record { padding-top: 20px; border-top: 1px solid var(--border-subtle); }
+.continuation-record h3 { font: 600 15px/1.4 var(--font-ui); color: var(--text-primary); }
+.continuation-count { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: 12px; color: var(--text-muted); }
+.continuation-state { padding: 2px 8px; border-radius: 999px; font: 600 11px/16px var(--font-ui); color: var(--text-2); background: var(--surface-3); }
+[data-state="needs_decision"] > .continuation-count .continuation-state { color: var(--attn); background: var(--attn-tint); }
+[data-state="paused"] > .continuation-count .continuation-state { color: var(--info); background: color-mix(in srgb, var(--info) 12%, transparent); }
+[data-state="active"] > .continuation-count .continuation-state { color: var(--accent); background: var(--accent-tint); }
+.continuation-bar { height: 4px; border-radius: 2px; background: linear-gradient(var(--accent) 0 0) 0 / var(--done, 0%) 100% no-repeat, var(--surface-3); }
+.app-dialog .continuation-hint { font-size: 13px; line-height: 1.45; color: var(--text-secondary); }
+.continuation-steps { list-style: none; margin: 4px 0 0; padding: 0; max-height: min(24dvh, 180px); overflow: auto; border-radius: var(--radius-md); }
+.continuation-steps:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .continuation-steps li { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; align-items: baseline; gap: 8px; padding: 5px 8px; font-size: 13px; color: var(--text-secondary); }
 .continuation-step-icon { text-align: center; font: 600 13px var(--font-mono); }
-.continuation-steps small { font-size: 11px; }
+.continuation-steps small { font-size: 11px; color: var(--text-muted); }
 .continuation-steps [data-state="waiting"] { color: var(--attn); background: var(--attn-fill); border-inline-start: 2px solid var(--attn); }
+.continuation-steps [data-state="waiting"] small { color: inherit; }
 .continuation-steps [data-state="succeeded"] .continuation-step-icon { color: var(--accent); }
 .continuation-steps [data-state="failed"] .continuation-step-icon { color: var(--danger); }
-.continuation-card { margin-top: 10px; padding: 14px; border: 1px solid var(--border); border-radius: var(--r-card); background: var(--surface-1); }
-.continuation-card h4 { font: 600 13px/1.4 var(--font-ui); color: var(--attn); }
-.app-dialog .continuation-subject { margin: 4px 0; font: 600 16px/1.35 var(--font-ui); color: var(--text-primary); }
-.continuation-meta { font: 11px/1.4 var(--font-mono); color: var(--text-muted); }
+.continuation-card { margin-top: 6px; padding: 14px 16px; border: 1px solid var(--attn-line); border-inline-start: 3px solid var(--attn); border-radius: var(--r-card); background: var(--attn-fill); }
+.continuation-card h4 { font: 600 12px/1.4 var(--font-ui); color: var(--attn); }
+.app-dialog .continuation-subject { margin: 4px 0 0; font: 600 16px/1.4 var(--font-ui); color: var(--text-primary); }
+.app-dialog .continuation-about { margin-top: 4px; font-size: 13px; color: var(--text-secondary); }
+.continuation-card .continuation-hint { margin-top: 4px; }
+.continuation-reports { margin: 8px 0 0; padding-inline-start: 28px; font-size: 13px; color: var(--text-secondary); }
+.continuation-reports li::marker { font-family: var(--font-mono); color: var(--text-muted); }
+.continuation-ids { margin-top: 10px; font-size: 12px; color: var(--text-muted); }
+.continuation-ids summary { width: fit-content; min-height: 24px; padding: 4px 0; cursor: pointer; }
+.continuation-ids summary:focus-visible, .continuation-more summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+.continuation-ids code { display: block; padding-top: 4px; user-select: all; font: 11px/1.5 var(--font-mono); }
 .continuation-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-start; margin-top: 12px; }
 .continuation-actions .organization-secondary { min-width: 0; }
 .continuation-actions .organization-secondary.continuation-primary { border-color: var(--accent); background: var(--accent); color: var(--accent-on); }
@@ -2868,20 +2883,49 @@ body > header { height: 52px; min-height: 52px; }
   #mobile-discover-status { display: none; }
   #desktop-sidebar { background: var(--surface-1); border-right: 1px solid var(--hairline); }
   #desktop-sidebar .card-status, #desktop-sidebar .session-activity { display: none; }
-  #desktop-sidebar .src > .dot { order: 2; }
-  #desktop-sidebar .src .card-preview { margin-top: 2px; }
-  #desktop-sidebar .src .grid-btn { margin-left: auto; }
+  /* Only the preview shares a row with session actions. Keep names and decisions full width. */
+  #desktop-sidebar .src:not([hidden]) {
+    display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 6px;
+    border: 0; border-radius: 8px; padding: 5px 9px; margin: 1px 0;
+  }
+  #desktop-sidebar .card-info { display: contents; }
+  #desktop-sidebar .card-info > * { min-width: 0; z-index: 2; }
+  #desktop-sidebar .src > .dot { grid-area: 1 / 2; justify-self: end; margin-right: 4px; }
+  #desktop-sidebar .card-name { grid-area: 1 / 1 / 2 / -1; padding-right: 18px; font-size: 13px; font-weight: 600; }
+  #desktop-sidebar .delegation-parent-missing { grid-column: 1 / -1; }
+  #desktop-sidebar .card-status:has(.continuation-badge) {
+    grid-column: 1 / -1; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px;
+  }
+  #desktop-sidebar .triage-badge { padding: 0; background: none; font-size: 11px; }
+  #desktop-sidebar .tier-idle .triage-badge { color: var(--text-3); }
+  #desktop-sidebar .continuation-badge {
+    order: -1; display: inline-flex; align-items: center; gap: 6px; margin: 0;
+    min-height: 26px; border-radius: 7px; white-space: normal; text-align: left;
+  }
+  #desktop-sidebar .continuation-badge::before {
+    content: ""; order: 1; width: 5px; height: 5px; flex: none;
+    border: solid currentColor; border-width: 1.5px 1.5px 0 0; transform: rotate(45deg);
+  }
+  #desktop-sidebar .continuation-badge:hover { box-shadow: inset 0 0 0 1px currentColor; }
+  @media (pointer: coarse) {
+    #desktop-sidebar .continuation-badge { min-height: 44px; }
+  }
   body.sessions-expanded #sessions-view #expanded-toolbar { height: 52px; padding: 0 20px; }
   #desktop-sidebar .machine-group-body { border: 0; background: transparent; box-shadow: none; }
-  #desktop-sidebar .src { border: 0; border-radius: 8px; gap: 9px; padding: 6px 10px; margin: 1px 0; }
   #desktop-sidebar .src.sub-session-card { width: calc(100% - 14px); margin-left: 14px; padding: 5px 6px; }
   #desktop-sidebar .src.sub-session-card .card-name { font-size: 12px; }
   #desktop-sidebar .src.sidebar-grid { background: var(--accent-subtle); box-shadow: inset 2px 0 0 var(--accent-border); }
   #desktop-sidebar .src.sidebar-active { background: var(--accent-tint); box-shadow: inset 0 0 0 1px rgba(69,237,126,.18); }
-  #desktop-sidebar .card-name { font-size: 13px; font-weight: 500; }
   /* Keep the name first in DOM for reorder announcements, with the tile visually first. */
   #desktop-sidebar .card-name .harness-icon { order: -1; }
-  #desktop-sidebar .card-preview { font: 400 11px/1.4 var(--font-ui); color: var(--text-4); }
+  #desktop-sidebar .card-preview {
+    margin: 0; align-self: start; font: 400 11.5px/26px var(--font-ui); color: var(--text-3);
+    display: block; white-space: nowrap; text-overflow: ellipsis;
+  }
+  /* Use the runtime label when there is no preview to put beside the actions. */
+  #desktop-sidebar .card-status:has(+ .card-preview:empty) { display: flex; }
+  #desktop-sidebar .card-status:not(:has(.continuation-badge)) + .card-preview:empty { display: none; }
+  #desktop-sidebar .tier-fail .card-preview { color: var(--danger); }
   #desktop-sidebar .sidebar-active .card-preview { color: var(--text-2); }
   #desktop-sidebar .harness-icon { width: 22px; height: 22px; border-radius: 6px; font-size: 11.5px; }
   #sidebar-session-filter .seg { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); width: 100%; }
