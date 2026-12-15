@@ -42,6 +42,7 @@ export function continuationHelp(verb?: string): string {
   const lines = [`Usage: wolfpack continuation ${verb}${verb === "create" ? "" : read ? " [id]" : " <id>"}`, `Flags: ${flags.join(", ")}`,
     `Authority: ${authority}. WOLFPACK_SESSION_ID identifies an agent, not a human.`,
     `Example: ${verb === "decide" ? "env -u WOLFPACK_SESSION_ID " : ""}wolfpack continuation ${verb} ${examples[verb]}`];
+  if (verb === "create") lines.push('Use --goal for a short description of the intended outcome such as "Improve recall and accuracy". It appears on session cards. Put individual actions in steps.');
   if (verb === "create" || verb === "add") {
     const shape = Object.fromEntries(Object.entries(CONTINUATION_NODE_INPUT_FIELDS).map(([kind, names]) => [kind, [Object.fromEntries(names.map(name => [name, name === "after" ? ["dependency-id"] : `<${name}>`]))]]));
     lines.push(`--data shape: ${JSON.stringify(shape)}`, "items require id; childSessionId, deadline and resultRef are optional. deadline: future, within 30 days; resultRef: absolute path. items do not have titles.",

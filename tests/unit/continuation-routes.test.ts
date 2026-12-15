@@ -45,7 +45,7 @@ test("dashboard and session status expose decision summaries without evaluating 
     const get = async (path: string) => { const response = await fetch(`http://127.0.0.1:${address.port}${path}`); expect(response.status).toBe(200); return response.json(); };
     expect((await get(`/api/session-control/status?session=${owner}`)).continuation.state).toBe("needs_decision");
     expect((await get("/api/session-control/list")).sessions[0].continuation.openDecisions).toBe(1);
-    expect((await get("/api/sessions")).sessions[0].continuation.state).toBe("needs_decision");
+    expect((await get("/api/sessions")).sessions[0].continuation).toMatchObject({ state: "needs_decision", headline: created.record.goal });
     expect(context.continuationRuntime.testHooks!.snapshot().evaluations).toBe(evaluations);
   } finally { await context.close(); }
 });

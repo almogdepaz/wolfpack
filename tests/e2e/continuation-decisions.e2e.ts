@@ -51,8 +51,12 @@ test("sidebar gives session names and continuation controls separate space", asy
     const badge = card.locator(".continuation-badge");
     const box = await badge.boundingBox();
     const actions = await card.locator(".session-card-actions").boundingBox();
-    expect.soft(box!.height, state).toBeGreaterThanOrEqual(24);
-    expect.soft(box!.y + box!.height, state).toBeLessThanOrEqual(actions!.y);
+    const preview = await card.locator(".card-preview").boundingBox();
+    const runtime = await card.locator(".triage-badge").boundingBox();
+    expect.soft(box!.height, state).toBeGreaterThanOrEqual(32);
+    expect.soft(box!.width, state).toBeCloseTo(preview!.width, 0);
+    expect.soft(box!.y - (preview!.y + preview!.height), state).toBeGreaterThanOrEqual(6);
+    expect.soft(Math.min(runtime!.y, actions!.y) - (box!.y + box!.height), state).toBeGreaterThanOrEqual(6);
     expect.soft(await badge.evaluate(el => el.scrollWidth <= el.clientWidth), state).toBe(true);
     await badge.click({ trial: true });
   }
@@ -66,6 +70,41 @@ test("sidebar gives session names and continuation controls separate space", asy
   await page.locator("#sidebar-search").fill("assignment-continuation-paused");
   await expect(sidebar.locator(".card:visible")).toHaveCount(1);
   await expect(paused).toBeVisible();
+});
+
+test("continuation headlines show the goal without crowding the status or preview", async ({ page }, info) => {
+  const goal = "Improve recall and accuracy";
+  const long = "x".repeat(200);
+  const sessions = [goal, long].map((headline, i) => ({
+    name: `edc-${i}`, lastLine: "Running the benchmark",
+    continuation: { state: "active", headline, openDecisions: 0, records: [{ id: String(i) }] },
+  }));
+  await page.route("**/api/sessions", route => route.fulfill({ json: { sessions } }));
+  await page.route("**/api/continuations/v1/get?*", route => route.fulfill({ json: {
+    record: { id: "0", state: "active", goal, decisions: [], steps: [] },
+  } }));
+  await page.goto(server.baseUrl);
+  for (const list of ["#session-list", "#sidebar-session-list"]) {
+    if (list === "#sidebar-session-list") {
+      if (info.project.name !== "desktop") break;
+      await page.getByRole("button", { name: "Collapse sessions", exact: true }).click();
+      await page.addStyleTag({ content: "#desktop-sidebar { width: 220px !important; }" });
+    }
+    for (const title of [goal, long]) {
+      const button = page.locator(list).getByRole("button", { name: `Open continuation details: continuation — ${title}`, exact: true });
+      const headline = button.locator(".continuation-headline");
+      await expect(headline).toBeVisible();
+      await expect(headline).toHaveText(title);
+      expect(await button.evaluate(el => el.scrollWidth <= el.clientWidth && el.clientWidth <= el.closest(".card")!.clientWidth)).toBe(true);
+      expect(await headline.evaluate(el => el.clientHeight <= Math.ceil(2 * parseFloat(getComputedStyle(el).lineHeight)))).toBe(true);
+      if (title === goal) {
+        await headline.click();
+        await expect(page.getByRole("dialog").getByRole("heading", { name: goal })).toBeVisible();
+        await page.keyboard.press("Escape");
+        await expect(button).toBeFocused();
+      }
+    }
+  }
 });
 
 test("runtime-pinned continuation badges retain 4.5:1 painted contrast", async ({ page, isMobile }, info) => {

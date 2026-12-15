@@ -19,9 +19,32 @@ test("owner projection counts only its nonterminal records and open decisions", 
   paused.state = "paused"; terminal.state = "abandoned"; other.owner.sessionId = Bun.randomUUIDv7();
   for (const value of [active, terminal, other]) openDecision(value, "human_gate", { kind: "step", id: "check" }, now, Bun.randomUUIDv7());
   const before = JSON.stringify([active, paused, terminal, other]);
-  expect(projectContinuationOwner([active, paused, terminal, other], owner, false)).toEqual({ state: "needs_decision", records: [{ id: active.id, summary: "needs_decision", openDecisions: 1 }, { id: paused.id, summary: "dead_end", openDecisions: 0 }], active: 1, paused: 1, openDecisions: 1, unavailable: false });
+  expect(projectContinuationOwner([active, paused, terminal, other], owner, false)).toEqual({ state: "needs_decision", headline: active.goal, records: [{ id: active.id, summary: "needs_decision", openDecisions: 1 }, { id: paused.id, summary: "dead_end", openDecisions: 0 }], active: 1, paused: 1, openDecisions: 1, unavailable: false });
   expect(JSON.stringify([active, paused, terminal, other])).toBe(before);
   expect(projectContinuationOwner([], owner, true).state).toBe("unavailable");
+});
+
+test("headline follows the decision, then active work, then paused work of this owner", () => {
+  const paused = record(), active = record(), review = record(), other = record();
+  paused.state = "paused"; paused.goal = "Wait for the release";
+  active.goal = "Improve recall and accuracy";
+  review.goal = "Review <scoring> & metrics";
+  other.owner.sessionId = Bun.randomUUIDv7();
+  for (const r of [other, review]) openDecision(r, "human_gate", { kind: "step", id: "check" }, now, Bun.randomUUIDv7());
+  const project = () => projectContinuationOwner([other, paused, active, review], owner, false);
+  expect(project().headline).toBe(review.goal);
+  const html = continuationBadgeHtml(project());
+  expect(html).toContain("Review &lt;scoring&gt; &amp; metrics");
+  expect(html).not.toContain("<scoring>");
+  expect(html).toContain("1 decision · 3 goals");
+  review.state = "abandoned";
+  expect(project().headline).toBe(active.goal);
+  active.state = "complete";
+  expect(project().headline).toBe(paused.goal);
+  paused.goal = "  Improve\nrecall\u202e and accuracy ";
+  expect(project().headline).toBe("Improve recall and accuracy");
+  paused.state = "abandoned";
+  expect(project().headline).toBeUndefined();
 });
 
 test("session projection reports unavailable storage without hiding the session", async () => {
@@ -43,8 +66,8 @@ test("badge exposes decision state as an accessible details button", () => {
   expect(html).toContain('aria-haspopup="dialog"');
   expect(html).toContain('data-continuation-records=');
   expect(html).toContain(">1 decision<");
-  expect(html).toContain('aria-label="Open continuation details: 1 decision"');
-  expect(html).toContain('title="Open continuation details: 1 decision"');
+  expect(html).toContain('aria-label="Open continuation details: 1 decision — approved work"');
+  expect(html).toContain('title="Open continuation details: 1 decision — approved work"');
   expect(html).not.toContain("onclick=");
   expect(continuationBadgeHtml(projectContinuationOwner([], owner, false))).toBe("");
 });

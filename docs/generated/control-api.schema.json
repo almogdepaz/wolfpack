@@ -5701,6 +5701,12 @@
             "unavailable"
           ]
         },
+        "headline": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Goal of the first continuation needing a decision, otherwise the first active or paused goal."
+        },
         "records": {
           "type": "array",
           "maxItems": 8,

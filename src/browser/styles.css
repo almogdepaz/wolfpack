@@ -508,6 +508,14 @@ body.session-order-pointer-active * {
 .continuation-badge[data-state="needs_decision"] { color: var(--attn); background: var(--attn-tint); }
 .continuation-badge[data-state="paused"] { color: var(--info); background: color-mix(in srgb, var(--info) 12%, transparent); }
 .continuation-badge[data-state="unavailable"] { color: var(--text-3); background: transparent; box-shadow: inset 0 0 0 1px var(--border-strong); }
+.continuation-badge:has(.continuation-headline) {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 1px 8px; align-items: center;
+  border-radius: 9px; margin: 5px 0; padding: 6px 10px; white-space: normal; text-align: left;
+}
+.continuation-headline {
+  grid-column: 1; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+  overflow: hidden; overflow-wrap: anywhere; text-transform: none; color: var(--text-1); font: 600 13px/1.35 var(--font-ui);
+}
 .continuation-badge:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 @media (pointer: coarse) {
   .continuation-badge::after { content: ""; position: absolute; inset: 50% 0 auto; height: 44px; transform: translateY(-50%); }
@@ -2883,7 +2891,7 @@ body > header { height: 52px; min-height: 52px; }
   #mobile-discover-status { display: none; }
   #desktop-sidebar { background: var(--surface-1); border-right: 1px solid var(--hairline); }
   #desktop-sidebar .card-status, #desktop-sidebar .session-activity { display: none; }
-  /* Only the preview shares a row with session actions. Keep names and decisions full width. */
+  /* Session actions share the last row with the preview, or runtime status for continuations. */
   #desktop-sidebar .src:not([hidden]) {
     display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 6px;
     border: 0; border-radius: 8px; padding: 5px 9px; margin: 1px 0;
@@ -2893,17 +2901,25 @@ body > header { height: 52px; min-height: 52px; }
   #desktop-sidebar .src > .dot { grid-area: 1 / 2; justify-self: end; margin-right: 4px; }
   #desktop-sidebar .card-name { grid-area: 1 / 1 / 2 / -1; padding-right: 18px; font-size: 13px; font-weight: 600; }
   #desktop-sidebar .delegation-parent-missing { grid-column: 1 / -1; }
-  #desktop-sidebar .card-status:has(.continuation-badge) {
-    grid-column: 1 / -1; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px;
+  #desktop-sidebar .card-status:has(.continuation-badge) { display: contents; }
+  #desktop-sidebar .card-info:has(.continuation-badge) .card-preview {
+    grid-column: 1 / -1; order: -1; line-height: 18px;
   }
-  #desktop-sidebar .triage-badge { padding: 0; background: none; font-size: 11px; }
+  #desktop-sidebar .triage-badge, #desktop-sidebar .session-card-actions { order: 1; }
+  #desktop-sidebar .triage-badge { padding: 0; background: none; font-size: 11px; z-index: 2; }
   #desktop-sidebar .tier-idle .triage-badge { color: var(--text-3); }
   #desktop-sidebar .continuation-badge {
-    order: -1; display: inline-flex; align-items: center; gap: 6px; margin: 0;
-    min-height: 26px; border-radius: 7px; white-space: normal; text-align: left;
+    grid-column: 1 / -1; display: flex; align-items: center; gap: 8px;
+    min-height: 32px; margin: 4px 0; padding: 5px 10px; border-radius: 9px;
+    font-size: 12px; white-space: normal; text-align: left; text-transform: capitalize;
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 38%, transparent);
   }
+  #desktop-sidebar .continuation-badge[data-state="active"] { color: #c3b5ff; background: #a78bfa24; }
+  #desktop-sidebar .continuation-badge[data-state="unavailable"] { color: var(--text-2); background: var(--surface-2); }
+  #desktop-sidebar .continuation-badge:has(.continuation-headline) { display: grid; row-gap: 1px; font-size: 11px; }
+  #desktop-sidebar .continuation-badge:has(.continuation-headline)::before { grid-area: 1 / 2 / 3 / 3; }
   #desktop-sidebar .continuation-badge::before {
-    content: ""; order: 1; width: 5px; height: 5px; flex: none;
+    content: ""; order: 1; margin-left: auto; width: 5px; height: 5px; flex: none;
     border: solid currentColor; border-width: 1.5px 1.5px 0 0; transform: rotate(45deg);
   }
   #desktop-sidebar .continuation-badge:hover { box-shadow: inset 0 0 0 1px currentColor; }
@@ -2923,8 +2939,8 @@ body > header { height: 52px; min-height: 52px; }
     display: block; white-space: nowrap; text-overflow: ellipsis;
   }
   /* Use the runtime label when there is no preview to put beside the actions. */
-  #desktop-sidebar .card-status:has(+ .card-preview:empty) { display: flex; }
-  #desktop-sidebar .card-status:not(:has(.continuation-badge)) + .card-preview:empty { display: none; }
+  #desktop-sidebar .card-status:not(:has(.continuation-badge)):has(+ .card-preview:empty) { display: flex; }
+  #desktop-sidebar .card-preview:empty { display: none; }
   #desktop-sidebar .tier-fail .card-preview { color: var(--danger); }
   #desktop-sidebar .sidebar-active .card-preview { color: var(--text-2); }
   #desktop-sidebar .harness-icon { width: 22px; height: 22px; border-radius: 6px; font-size: 11.5px; }

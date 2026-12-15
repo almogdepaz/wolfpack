@@ -3,6 +3,7 @@ import { buildControlApiSchema } from "../../src/control-api/schema.js";
 import { CONTINUATION_MUTATION_FIELDS } from "../../src/continuation/gateway.js";
 test("session schemas expose read-only continuation state", () => {
   const schema = buildControlApiSchema() as { $defs: Record<string, { properties: Record<string, unknown> }> };
+  expect(schema.$defs.ContinuationOwnerSummary!.properties.headline).toMatchObject({ type: "string", maxLength: 200 });
   for (const name of ["SessionSummary", "SessionStatus"]) expect(schema.$defs[name]!.properties.continuation).toEqual({ $ref: "#/$defs/ContinuationOwnerSummary" });
 });
 

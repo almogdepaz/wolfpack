@@ -32,6 +32,7 @@ const viewProperties = { record: ref("ContinuationRecord"), summary: { enum: ["n
     reason: { enum: ["outcome_ready", "open_attempt", "child_ended", "item_overdue", "approved_step", "dead_end"] } }, ["recordId", "revision", "key", "nodeId", "reason"]) }, result: { type: "object" } };
 export const continuationDefinitions: Record<string, Schema> = {
   ContinuationOwnerSummary: object({ state: { enum: ["none", "active", "paused", "needs_decision", "unavailable"] },
+    headline: { ...string(200), description: "Goal of the first continuation needing a decision, otherwise the first active or paused goal." },
     records: { type: "array", maxItems: 8, items: object({ id: uuid, summary: viewProperties.summary, openDecisions: integer }, ["id", "summary", "openDecisions"]) },
     active: integer, paused: integer, openDecisions: integer, unavailable: { type: "boolean" } }, ["state", "records", "active", "paused", "openDecisions", "unavailable"]),
   ContinuationRecord: {
