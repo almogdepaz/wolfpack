@@ -72,16 +72,12 @@ test("sidebar gives session names and continuation controls separate space", asy
   await expect(paused).toBeVisible();
 });
 
-test("continuation headlines show the goal without crowding the status or preview", async ({ page }, info) => {
+test("the goal appears once in the dialog title, not on either session pill", async ({ page }, info) => {
   const goal = "Improve recall and accuracy";
-  const long = "x".repeat(200);
-  const sessions = [goal, long].map((headline, i) => ({
-    name: `edc-${i}`, lastLine: "Running the benchmark",
-    continuation: { state: "active", headline, openDecisions: 0, records: [{ id: String(i) }] },
-  }));
-  await page.route("**/api/sessions", route => route.fulfill({ json: { sessions } }));
-  await page.route("**/api/continuations/v1/get?*", route => route.fulfill({ json: {
-    record: { id: "0", state: "active", goal, decisions: [], steps: [] },
+  const continuation = { state: "active", headline: goal, openDecisions: 0, records: [{ id: "edc" }] };
+  await page.route("**/api/sessions", route => route.fulfill({ json: { sessions: [{ name: "edc", continuation }] } }));
+  await page.route("**/api/continuations/v1/get?id=edc", route => route.fulfill({ json: {
+    record: { id: "edc", state: "active", goal, decisions: [], steps: [] },
   } }));
   await page.goto(server.baseUrl);
   for (const list of ["#session-list", "#sidebar-session-list"]) {
@@ -90,20 +86,15 @@ test("continuation headlines show the goal without crowding the status or previe
       await page.getByRole("button", { name: "Collapse sessions", exact: true }).click();
       await page.addStyleTag({ content: "#desktop-sidebar { width: 220px !important; }" });
     }
-    for (const title of [goal, long]) {
-      const button = page.locator(list).getByRole("button", { name: `Open continuation details: continuation — ${title}`, exact: true });
-      const headline = button.locator(".continuation-headline");
-      await expect(headline).toBeVisible();
-      await expect(headline).toHaveText(title);
-      expect(await button.evaluate(el => el.scrollWidth <= el.clientWidth && el.clientWidth <= el.closest(".card")!.clientWidth)).toBe(true);
-      expect(await headline.evaluate(el => el.clientHeight <= Math.ceil(2 * parseFloat(getComputedStyle(el).lineHeight)))).toBe(true);
-      if (title === goal) {
-        await headline.click();
-        await expect(page.getByRole("dialog").getByRole("heading", { name: goal })).toBeVisible();
-        await page.keyboard.press("Escape");
-        await expect(button).toBeFocused();
-      }
-    }
+    const pill = page.locator(list).locator(".continuation-badge");
+    await expect(pill).toHaveText("continuation");
+    await expect(pill).toHaveAccessibleName("Open continuation details: continuation");
+    await pill.click();
+    const dialog = page.getByRole("dialog", { name: goal, exact: true });
+    await expect(dialog.getByRole("heading", { level: 2 })).toHaveText(goal);
+    await expect(dialog.getByText(goal, { exact: true })).toHaveCount(1);
+    await page.keyboard.press("Escape");
+    await expect(pill).toBeFocused();
   }
 });
 
@@ -227,7 +218,7 @@ test("decision ownership: reload retains keyboard focus after Tab into progress 
   await resume("a").click();
   await confirm.click();
   await expect.poll(() => posts.length).toBe(1);
-  const close = dialog.getByRole("button", { name: "Close continuation decisions" });
+  const close = dialog.getByRole("button", { name: "Close continuation details" });
   await expect(close).toBeFocused();
   const list = dialog.getByRole("list", { name: "Step progress" });
   await tabTo(page, list);
@@ -331,7 +322,9 @@ test("destructive confirmation names the affected branch or whole continuation",
   const dialog = page.locator(".continuation-dialog");
   const list = dialog.getByRole("list", { name: "Step progress" });
   await expect(list).toHaveAttribute("tabindex", "0");
-  await dialog.getByRole("button", { name: "Close continuation decisions" }).focus();
+  await expect(dialog.getByRole("heading", { level: 2 })).toHaveText(goal);
+  expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await dialog.getByRole("button", { name: "Close continuation details" }).focus();
   await tabTo(page, list);
   await page.keyboard.press("End");
   await expect.poll(() => list.evaluate(el => el.scrollTop + el.clientHeight >= el.scrollHeight - 1)).toBe(true);
@@ -372,7 +365,7 @@ test("owner-request approval availability follows the scoped step gate and recor
   } } }));
   await page.goto(server.baseUrl);
   await page.locator("#session-list .continuation-badge").first().click();
-  const dialog = page.getByRole("dialog", { name: "Continuation decisions", exact: true });
+  const dialog = page.getByRole("dialog", { name: "Continuation details", exact: true });
   await expect(dialog.getByRole("heading", { name: "Agent asks for a decision" })).toHaveCount(4);
   const section = (scope: string) => dialog.getByRole("article").filter({ has: page.getByText(new RegExp(` · ${scope} · owner_request$`)) });
   await expect(section("step: safe").locator(".continuation-subject")).toHaveText("Use <b>staging</b>?");
@@ -410,7 +403,7 @@ test("late Copy feedback does not replace a decision error", async ({ page }) =>
   });
   await page.goto(server.baseUrl);
   await page.locator("#session-list .continuation-badge").first().click();
-  const dialog = page.getByRole("dialog", { name: "Continuation decisions", exact: true });
+  const dialog = page.getByRole("dialog", { name: "Release", exact: true });
   const status = dialog.getByRole("status");
   await dialog.getByRole("button", { name: "Approve", exact: true }).click();
   await page.locator("#app-dialog-confirm").click();
@@ -460,8 +453,9 @@ test("session badge supports keyboard decisions, confirmation, human identity an
     })).toBe(true);
   }
   await badge.focus(); await page.keyboard.press("Enter");
-  const dialog = page.getByRole("dialog", { name: /^Continuation / });
-  await expect(dialog).toHaveAccessibleName("Continuation decisions");
+  const dialog = page.locator(".continuation-dialog");
+  await expect(dialog).toHaveAccessibleName("Release update");
+  await expect(dialog.getByRole("status")).toHaveText("3 open decisions");
   await expect(dialog.getByRole("heading", { name: "Approval needed" })).toBeVisible();
   const steps = dialog.getByRole("list", { name: "Step progress" });
   await expect.soft(dialog.locator(".continuation-count")).toHaveText("Needs you 2 of 4 done · 1 skipped");
@@ -500,8 +494,8 @@ test("session badge supports keyboard decisions, confirmation, human identity an
   await dialog.getByRole("button", { name: "Approve", exact: true }).click();
   await page.getByRole("dialog", { name: "Approve decision?" }).getByRole("button", { name: "Approve", exact: true }).click();
   await expect(dialog.getByRole("status")).toHaveText("No open decisions.");
-  await expect(dialog.getByRole("heading", { level: 2 })).toHaveText("Continuation progress");
-  await expect(dialog.getByRole("button", { name: "Close continuation progress" })).toBeVisible();
+  await expect(dialog.getByRole("heading", { level: 2 })).toHaveText("Release update");
+  await expect(dialog.getByRole("button", { name: "Close continuation details" })).toBeVisible();
   preview = "owner refreshed";
   await expect(page.locator("#session-list .needs-you .card-preview")).toHaveText(preview, { timeout: 12_000 });
   await page.keyboard.press("Escape");
@@ -539,6 +533,7 @@ test("the next decision is in view on open even after long progress-only records
   const [box, bounds] = [await approve.boundingBox(), await dialog.boundingBox()];
   expect(box && bounds && box.y >= bounds.y && box.y + box.height <= bounds.y + bounds.height).toBe(true);
   // The decision comes first in reading and focus order, not only visually.
+  await expect(dialog).toHaveAccessibleName("3 continuations");
   await expect(dialog.locator("section h3").first()).toHaveText(waiting.goal);
   const card = dialog.getByRole("article");
   expect(await card.evaluate(el => !!(el.compareDocumentPosition(el.parentElement!.querySelector("ol")!) & Node.DOCUMENT_POSITION_FOLLOWING))).toBe(true);
@@ -555,7 +550,7 @@ test("the next decision is in view on open even after long progress-only records
 test("paused and step-less records say what state they are in", async ({ page }) => {
   const paused = { id: "paused", state: "paused", revision: 1, goal: "Prepare release notes", steps: [], decisions: [] };
   const dialog = await openRecords(page, [paused], "paused");
-  await expect(dialog.getByRole("heading", { level: 2 })).toHaveText("Continuation progress");
+  await expect(dialog.getByRole("heading", { level: 2 })).toHaveText(paused.goal);
   await expect(dialog.getByRole("status")).toHaveText("No open decisions.");
   const record = dialog.locator("section");
   await expect(record).toContainText("Paused");

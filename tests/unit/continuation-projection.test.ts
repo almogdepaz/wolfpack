@@ -34,9 +34,8 @@ test("headline follows the decision, then active work, then paused work of this 
   const project = () => projectContinuationOwner([other, paused, active, review], owner, false);
   expect(project().headline).toBe(review.goal);
   const html = continuationBadgeHtml(project());
-  expect(html).toContain("Review &lt;scoring&gt; &amp; metrics");
-  expect(html).not.toContain("<scoring>");
-  expect(html).toContain("1 decision · 3 goals");
+  expect(html).not.toContain("scoring");
+  expect(html).toContain(">1 decision<");
   review.state = "abandoned";
   expect(project().headline).toBe(active.goal);
   active.state = "complete";
@@ -66,8 +65,8 @@ test("badge exposes decision state as an accessible details button", () => {
   expect(html).toContain('aria-haspopup="dialog"');
   expect(html).toContain('data-continuation-records=');
   expect(html).toContain(">1 decision<");
-  expect(html).toContain('aria-label="Open continuation details: 1 decision — approved work"');
-  expect(html).toContain('title="Open continuation details: 1 decision — approved work"');
+  expect(html).toContain('aria-label="Open continuation details: 1 decision"');
+  expect(html).toContain('title="Open continuation details: 1 decision"');
   expect(html).not.toContain("onclick=");
   expect(continuationBadgeHtml(projectContinuationOwner([], owner, false))).toBe("");
 });

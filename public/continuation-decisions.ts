@@ -40,7 +40,7 @@ function errorMessage(error: unknown): string {
 }
 
 // Decisions come before progress so the next action is never below a long step list.
-function recordSection(record: Continuation, open: Decision[], cards: HTMLElement[]): HTMLElement {
+function recordSection(record: Continuation, open: Decision[], cards: HTMLElement[], multiple: boolean): HTMLElement {
   const group = element("section", "continuation-record");
   const { steps } = record;
   const finished = steps.filter(step => step.status === "succeeded" || step.status === "skipped").length;
@@ -52,7 +52,8 @@ function recordSection(record: Continuation, open: Decision[], cards: HTMLElemen
   count.append(element("span", "continuation-state", open.length ? `${record.state === "paused" ? "Paused · needs" : "Needs"} you` : state[0]!.toUpperCase() + state.slice(1)), " ",
     steps.length ? `${finished} of ${steps.length} done${skipped ? ` · ${skipped} skipped` : ""}`
       : "No steps yet");
-  group.append(element("h3", "", record.goal || record.id), count);
+  if (multiple) group.append(element("h3", "", record.goal || record.id));
+  group.append(count);
   if (steps.length) {
     const bar = element("div", "continuation-bar");
     bar.setAttribute("aria-hidden", "true");
@@ -104,14 +105,14 @@ function cliAction(command: string, label: string, primary: boolean, beginStatus
 }
 
 type Decide = (action: string, context: string, control: HTMLButtonElement) => Promise<void>;
-function decisionCard(record: Continuation, decision: Decision, decide: Decide, beginStatus: BeginStatus): HTMLElement {
+function decisionCard(record: Continuation, decision: Decision, decide: Decide, beginStatus: BeginStatus, multiple: boolean): HTMLElement {
   const card = element("article", "continuation-card");
   const title = reasonLabels[decision.reason] ?? "Decision needed";
   const step = record.steps.find(s => s.id === decision.scope.id);
   const scope = decision.scope.kind + (decision.scope.id ? `: ${decision.scope.id}` : "");
   const subject = decision.scope.kind === "step" && step ? step.title : decision.scope.kind === "item" ? `Item: ${decision.scope.id}` : record.goal || "This continuation";
   const wholeRecord = decision.scope.kind === "record";
-  card.append(element("h4", "", title));
+  card.append(element(multiple ? "h4" : "h3", "", title));
   // Most prominent: the agent's own question, else what is decided. The record heading already names a whole-record subject.
   if (decision.question || !wholeRecord) card.append(element("p", "continuation-subject", decision.question ?? subject));
   if (decision.question && !wholeRecord) card.append(element("p", "continuation-about", step ? `Step: ${subject}` : subject));
@@ -180,15 +181,12 @@ export function bindContinuationDecisions(request: Request): void {
     const ids = (invoker.dataset.continuationRecords ?? "").split(",").filter(Boolean);
     const dialog = element("dialog", "app-dialog continuation-dialog");
     dialog.setAttribute("aria-labelledby", "continuation-heading");
-    const heading = element("h2");
+    const multiple = ids.length > 1;
+    const heading = element("h2", "", multiple ? `${ids.length} continuations` : "Continuation details");
     heading.id = "continuation-heading";
     const header = element("header", "continuation-header");
     const close = button("continuation-close", "×");
-    const setHeading = (needsDecision: boolean) => {
-      heading.textContent = needsDecision ? "Continuation decisions" : "Continuation progress";
-      close.setAttribute("aria-label", `Close ${heading.textContent.toLowerCase()}`);
-    };
-    setHeading(invoker.dataset.state === "needs_decision");
+    close.setAttribute("aria-label", "Close continuation details");
     close.onclick = () => dialog.close();
     const status = element("p", "continuation-status"); status.setAttribute("role", "status");
     const records = element("fieldset", "continuation-records");
@@ -245,12 +243,12 @@ export function bindContinuationDecisions(request: Request): void {
               if (dialog.open) await load();
             } catch (error) { reportError(error); }
             finally { records.disabled = false; actionPending = false; }
-          }, beginStatus));
-          (open.length ? snapshot : quiet).push(recordSection(record, open, cards));
+          }, beginStatus, multiple));
+          (open.length ? snapshot : quiet).push(recordSection(record, open, cards, multiple));
+          if (!multiple) heading.textContent = record.goal?.trim() || "Continuation details";
         }
         // Records with an open decision first, each group in badge order.
         records.replaceChildren(...snapshot, ...quiet);
-        setHeading(count > 0);
         updateScrollFocus();
         setStatus(count ? `${count} open decision${count === 1 ? "" : "s"}` :
           !ids.length && invoker.dataset.state === "unavailable" ? "Continuation details unavailable." : "No open decisions.");
