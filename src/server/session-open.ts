@@ -11,12 +11,12 @@ import type {
 import { MAX_SESSION_NAME_LENGTH } from "../validation.js";
 import {
   TASK_WORKER_DEFAULT_READINESS_TIMEOUT_MS,
-  TaskWorkerReadinessError,
+  cleanupCreatedSession,
   failTaskWorkerReadiness,
   taskWorkerHarness,
   waitForTaskWorkerReadiness,
 } from "./task-worker-readiness.js";
-import type { TaskWorkerLaunch, TaskWorkerTransportLookup } from "./task-worker-readiness.js";
+import type { TaskWorkerCleanup, TaskWorkerCreatedSession, TaskWorkerLaunch, TaskWorkerTransportLookup } from "./task-worker-readiness.js";
 import type { RelayEndpoint } from "../task-relay/domain.js";
 import { CHILD_CLEANUP, type ChildCleanupPolicy } from "../session-cascade-contract.js";
 import { DuplicateSessionError } from "./backend.js";
@@ -49,7 +49,11 @@ export class SessionOpenError extends Error {
   readonly code: SessionOpenAllocationErrorCode;
   readonly status: number;
 
-  constructor(code: SessionOpenAllocationErrorCode) {
+  constructor(
+    code: SessionOpenAllocationErrorCode,
+    readonly createdSession?: TaskWorkerCreatedSession,
+    readonly cleanup?: TaskWorkerCleanup | "retained",
+  ) {
     super(ERROR_MESSAGE[code]);
     this.name = "SessionOpenError";
     this.code = code;
@@ -219,11 +223,16 @@ export async function openSubSession(input: OpenSubSessionInput): Promise<Sessio
         parentIdentity.wolfpackSessionId,
       );
     } catch (error: unknown) {
-      if (input.taskWorker === undefined || error instanceof TaskWorkerReadinessError) throw error;
-      return failTaskWorkerReadiness(input.backend, {
-        session,
-        sessionId: identity.wolfpackSessionId,
-      }, error instanceof Error ? error.message : "task worker parent identity check failed");
+      const createdSession = { session, sessionId: identity.wolfpackSessionId };
+      if (input.taskWorker !== undefined) {
+        return failTaskWorkerReadiness(input.backend, createdSession,
+          error instanceof Error ? error.message : "task worker parent identity check failed");
+      }
+      const cleanup = parentIdentity.cleanup === CHILD_CLEANUP.OUTLIVE
+        ? "retained"
+        : await cleanupCreatedSession(input.backend, createdSession);
+      throw new SessionOpenError(error instanceof SessionOpenError ? error.code : SESSION_OPEN_ERROR.BACKEND_UNAVAILABLE,
+        createdSession, cleanup);
     }
     const taskEndpoint = input.taskWorker === undefined
       ? undefined

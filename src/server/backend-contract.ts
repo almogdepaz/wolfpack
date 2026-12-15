@@ -201,6 +201,8 @@ export interface PtyBackendMethods {
   /** Own an atomic snapshot/live cut until activation or cancellation.
    * Bind lifecycle observation to its exact ID before issuing the capture RPC. */
   beginSessionAttach(name: string, cols?: number, options?: SessionPrefillOptions, onResolved?: (id: string) => void): Promise<SessionAttachLease>;
+  /** Synchronous incarnation used by name-based terminal operations; never refreshes. */
+  terminalSessionId(name: string): string | undefined;
   isSessionAlive(name: string): boolean;
   /**
    * Register a lifecycle callback for a session (currently: exit only).

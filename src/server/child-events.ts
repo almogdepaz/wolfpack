@@ -32,7 +32,7 @@ import {
 import { WOLFPACK_EVENT_KIND, type SessionExitReason, type WolfpackEventBody } from "../events-contract.ts";
 import type { ProgramStatusKind } from "../program-status-contract.ts";
 import type { AgentRuntimeState } from "./agent-status.ts";
-import { appendParentNotification, PARENT_INBOX_BOOT_ID } from "./parent-inbox.ts";
+import { ParentInbox, ParentInboxError } from "./parent-inbox.ts";
 import type { ParentSessionIdentity } from "./session-identity.ts";
 
 type PublishEvent = (body: WolfpackEventBody) => void;
@@ -95,6 +95,7 @@ export const CHILD_EXIT_MEMORY = 1024;
 export type ChildEvents = ReturnType<typeof createChildEvents>;
 
 export function createChildEvents() {
+  const inbox = new ParentInbox();
   const children = new Map<string, ChildRecord>();
   /**
    * Child session IDs that exited, oldest first. A session ID names one
@@ -137,36 +138,42 @@ export function createChildEvents() {
     readonly signal?: number;
   }
 
-  function emit(childSessionId: string, child: ChildRecord, derived: DerivedEvent, publish: PublishEvent): ChildEventPayload {
+  function emit(childSessionId: string, child: ChildRecord, derived: DerivedEvent, publish: PublishEvent): ChildEventPayload | undefined {
     const message = derived.message === undefined
       ? undefined
       : boundedChildEventText(derived.message, CHILD_EVENT_LIMITS.MESSAGE_CODE_POINTS);
     const fields = { ...derived, ...(message ? { message } : { message: undefined }) };
-    const { childEvent } = appendParentNotification(
-      child.parentSessionId,
-      { message: childEventSummary(fields), from: boundedChildEventText(child.name, 100) },
-      (seq, at) => Object.freeze({
-        kind: CHILD_EVENT_PAYLOAD_KIND,
-        eventId: `${childSessionId}:${PARENT_INBOX_BOOT_ID}:${seq}`,
-        bootId: PARENT_INBOX_BOOT_ID,
-        seq,
-        childSessionId,
-        childName: child.name,
-        parentSessionId: child.parentSessionId,
-        event: derived.event,
-        state: derived.state,
-        ...(derived.inputKind && { inputKind: derived.inputKind }),
-        ...(message && { message }),
-        ...(derived.lastLines && derived.lastLines.length > 0 && { lastLines: derived.lastLines }),
-        observedAt: at,
-        ...(derived.authority && { authority: derived.authority }),
-        ...(derived.reason && { reason: derived.reason }),
-        ...(derived.exitCode !== undefined && { exitCode: derived.exitCode }),
-        ...(derived.signal !== undefined && { signal: derived.signal }),
-      }),
-    );
-    // The describe callback always runs, so the entry carries the event.
-    const payload = childEvent!;
+    let payload: ChildEventPayload;
+    try {
+      const { childEvent } = inbox.append(
+        child.parentSessionId,
+        { message: childEventSummary(fields), from: boundedChildEventText(child.name, 100) },
+        (seq, at, storeId) => Object.freeze({
+          kind: CHILD_EVENT_PAYLOAD_KIND,
+          eventId: `${childSessionId}:${storeId}:${seq}`,
+          bootId: storeId,
+          seq,
+          childSessionId,
+          childName: child.name,
+          parentSessionId: child.parentSessionId,
+          event: derived.event,
+          state: derived.state,
+          ...(derived.inputKind && { inputKind: derived.inputKind }),
+          ...(message && { message }),
+          ...(derived.lastLines && derived.lastLines.length > 0 && { lastLines: derived.lastLines }),
+          observedAt: at,
+          ...(derived.authority && { authority: derived.authority }),
+          ...(derived.reason && { reason: derived.reason }),
+          ...(derived.exitCode !== undefined && { exitCode: derived.exitCode }),
+          ...(derived.signal !== undefined && { signal: derived.signal }),
+        }),
+      );
+      payload = childEvent!;
+    } catch (error) {
+      // Storage is fenced. Observation and lifecycle must still progress.
+      if (error instanceof ParentInboxError) return undefined;
+      throw error;
+    }
     publish({
       kind: WOLFPACK_EVENT_KIND.CHILD_EVENT,
       session: child.parentName,
@@ -360,5 +367,5 @@ export function createChildEvents() {
     return () => { listeners.delete(listener); };
   }
 
-  return { observeChildSession, noteChildCreated, noteChildInputDelivered, childSessionExited, childMessageEvent, childTrackingMark, reconcileChildEvents, isChildSettled, onChildEvent };
+  return { inbox, observeChildSession, noteChildCreated, noteChildInputDelivered, childSessionExited, childMessageEvent, childTrackingMark, reconcileChildEvents, isChildSettled, onChildEvent };
 }

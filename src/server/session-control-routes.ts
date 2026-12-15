@@ -41,7 +41,7 @@ import {
   json,
   parseObjectBody,
 } from "./http.js";
-import { listParentNotifications, markChildEventsConsumed, PARENT_INBOX_BOOT_ID } from "./parent-inbox.js";
+import { ParentInboxError } from "./parent-inbox.js";
 import { ChildWaitBusyError, waitForChildren, type ChildWaitChild } from "./child-wait.js";
 import { CHILD_WAIT_LIMITS, CHILD_WAIT_MODES, type ChildEventPayload, type ChildWaitMode } from "../child-event-contract.js";
 import { AGENT_STATUS_STATE } from "../agent-status-contract.js";
@@ -373,7 +373,7 @@ async function liveChildren(parentSessionId: string): Promise<Array<ChildWaitChi
 /** The newest child event of each child in the parent inbox. */
 function lastChildEvents(parentSessionId: string): Map<string, ChildEventPayload> {
   const last = new Map<string, ChildEventPayload>();
-  for (const entry of listParentNotifications(parentSessionId)) {
+  for (const entry of ctx.childEvents.inbox.list(parentSessionId)) {
     if (entry.childEvent) last.set(entry.childEvent.childSessionId, entry.childEvent);
   }
   return last;
@@ -407,13 +407,14 @@ async function inspectSessionRoute(req: IncomingMessage, res: ServerResponse, in
       const inspection = await inspectLiveSession(res, selector);
       if (!inspection) return;
       if (inbox) {
-        return json(res, { session: inspection.session, sessionId: inspection.sessionId, bootId: PARENT_INBOX_BOOT_ID, notifications: listParentNotifications(inspection.sessionId, since) });
+        return json(res, { session: inspection.session, sessionId: inspection.sessionId, bootId: ctx.childEvents.inbox.storeId, notifications: ctx.childEvents.inbox.list(inspection.sessionId, since) });
       }
       const relay = await sessionRegistrations([inspection.sessionId]);
       const continuations = await projectSessionContinuations(ctx, [inspection.sessionId]);
       return json(res, { ...inspectedSessionStatusPayload(selector, inspection, relay.registrations.get(inspection.sessionId), relay.taskRelay),
         continuation: continuations.get(inspection.sessionId) });
     } catch (error: unknown) {
+      if (error instanceof ParentInboxError) return json(res, { error: "parent inbox unavailable", code: error.code }, 503);
       log.warn("session status inspection failed", { error: errMsg(error) });
       return json(
         res,
@@ -478,8 +479,9 @@ return {
           ...(lastEvent && { lastEvent }),
         };
       });
-      return json(res, { ok: true, session: parent.session, sessionId: parent.sessionId, bootId: PARENT_INBOX_BOOT_ID, children });
+      return json(res, { ok: true, session: parent.session, sessionId: parent.sessionId, bootId: ctx.childEvents.inbox.storeId, children });
     } catch (error: unknown) {
+      if (error instanceof ParentInboxError) return json(res, { error: "parent inbox unavailable", code: error.code }, 503);
       log.warn("session children read failed", { error: errMsg(error) });
       return json(res, sessionStatusFailure(selector, SESSION_STATUS_ERROR.BACKEND_UNAVAILABLE), 503);
     }
@@ -512,10 +514,11 @@ return {
       // The client can go away after the wait resolved: it receives nothing, so nothing is consumed.
       if (!result || closed.signal.aborted) return;
       // `agent wait` acts for the calling parent: this reply delivers these events to it.
-      markChildEventsConsumed(parent.sessionId, result.events);
+      ctx.childEvents.inbox.consume(parent.sessionId, result.events);
       return json(res, { ok: true, session: parent.session, sessionId: parent.sessionId, children: query.mode, ...result });
     } catch (error: unknown) {
       if (closed.signal.aborted) return;
+      if (error instanceof ParentInboxError) return json(res, { error: "parent inbox unavailable", code: error.code }, 503);
       if (error instanceof ChildWaitBusyError) {
         res.setHeader("Retry-After", "5");
         return json(res, { error: error.message, code: "CHILD_WAIT_BUSY" }, 429);

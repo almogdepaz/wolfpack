@@ -1,7 +1,7 @@
 /**
  * `wolfpack agent wait --children any|all`: wait for the current session's
- * children through the parent inbox and the child-event hook. Memory-only like
- * the inbox: a cursor is scoped to `PARENT_INBOX_BOOT_ID`.
+ * children through the parent inbox and child-event hook. A cursor is scoped
+ * to a parent incarnation and inbox store.
  */
 import {
   CHILD_WAIT_LIMITS,
@@ -12,7 +12,7 @@ import {
   type ChildWaitOutcome,
 } from "../child-event-contract.ts";
 import type { ChildEvents } from "./child-events.ts";
-import { listParentNotifications, PARENT_INBOX_BOOT_ID } from "./parent-inbox.ts";
+import type { ParentInbox } from "./parent-inbox.ts";
 
 /** One live child of the waiting parent, as the caller observes it now. */
 export interface ChildWaitChild {
@@ -23,7 +23,7 @@ export interface ChildWaitChild {
 
 export interface ChildEventsSince {
   readonly bootId: string;
-  /** The cursor this read used: the request `since` for the current boot, otherwise 0. */
+  /** The cursor this read used: the request `since` for the current store, otherwise 0. */
   readonly since: number;
   /** Pass this as the next `since` together with `bootId`. */
   readonly cursor: number;
@@ -62,17 +62,17 @@ export class ChildWaitBusyError extends Error {
 let activeWaits = 0;
 
 /**
- * Child events after `since`. A cursor from another boot, or no boot ID,
- * reads every event of the current boot, never an empty stale result.
+ * Child events after `since`. A cursor from another store, or no store ID,
+ * reads every event of the current store, never an empty stale result.
  */
-export function childEventsSince(parentSessionId: string, since?: number, bootId?: string): ChildEventsSince {
-  const effective = bootId === PARENT_INBOX_BOOT_ID && since !== undefined ? since : 0;
-  const entries = listParentNotifications(parentSessionId, effective);
+export function childEventsSince(inbox: ParentInbox, parentSessionId: string, since?: number, bootId?: string): ChildEventsSince {
+  const effective = bootId === inbox.storeId && since !== undefined ? since : 0;
+  const entries = inbox.list(parentSessionId, effective);
   const events = entries.flatMap(entry => entry.childEvent ? [entry.childEvent] : []);
   const last = entries.at(-1);
   const truncated = entries.length > 0 && entries[0]!.seq > effective + 1;
   return {
-    bootId: PARENT_INBOX_BOOT_ID,
+    bootId: inbox.storeId,
     since: effective,
     cursor: last ? Math.max(effective, last.seq) : effective,
     events,
@@ -114,7 +114,7 @@ export async function waitForChildren(request: ChildWaitRequest, childEvents: Ch
         const pending = request.mode === CHILD_WAIT_MODE.ALL ? pendingChildren(lastChildren) : [];
         return {
           outcome,
-          ...childEventsSince(request.parentSessionId, request.since, request.bootId),
+          ...childEventsSince(childEvents.inbox, request.parentSessionId, request.since, request.bootId),
           ...(pending.length > 0 && { pending }),
         };
       };
@@ -135,13 +135,16 @@ export async function waitForChildren(request: ChildWaitRequest, childEvents: Ch
         stop();
         reject(error);
       };
-      const hasEvents = () => childEventsSince(request.parentSessionId, request.since, request.bootId).events.length > 0;
+      const hasEvents = () => childEventsSince(childEvents.inbox, request.parentSessionId, request.since, request.bootId).events.length > 0;
       // Checks run one at a time; a trigger during a check runs one more.
       const check = async (): Promise<void> => {
         if (done) return;
         // `any` completes from events alone; the children read only decides
         // `no_children`, so it never holds back a retained or new event.
-        if (request.mode === CHILD_WAIT_MODE.ANY && hasEvents()) { finish(result(CHILD_WAIT_OUTCOME.EVENTS)); return; }
+        if (request.mode === CHILD_WAIT_MODE.ANY) {
+          try { if (hasEvents()) { finish(result(CHILD_WAIT_OUTCOME.EVENTS)); return; } }
+          catch (error) { fail(error); return; }
+        }
         if (checking) { again = true; return; }
         checking = true;
         try {
@@ -164,7 +167,7 @@ export async function waitForChildren(request: ChildWaitRequest, childEvents: Ch
               continue;
             }
             // Read the inbox after the await: an event during it is not lost.
-            const read = childEventsSince(request.parentSessionId, request.since, request.bootId);
+            const read = childEventsSince(childEvents.inbox, request.parentSessionId, request.since, request.bootId);
             const outcome = decide(request.mode, children, read.events.length > 0);
             if (outcome !== undefined) { finish(result(outcome)); return; }
           } while (again && !done);
@@ -176,7 +179,8 @@ export async function waitForChildren(request: ChildWaitRequest, childEvents: Ch
       };
       const onAbort = () => finish(undefined);
       function onTimeout(): void {
-        finish(result(request.mode === CHILD_WAIT_MODE.ANY && hasEvents() ? CHILD_WAIT_OUTCOME.EVENTS : CHILD_WAIT_OUTCOME.TIMEOUT));
+        try { finish(result(request.mode === CHILD_WAIT_MODE.ANY && hasEvents() ? CHILD_WAIT_OUTCOME.EVENTS : CHILD_WAIT_OUTCOME.TIMEOUT)); }
+        catch (error) { fail(error); }
       }
       // Subscribe before the first check, so an event during it triggers another.
       const unsubscribe = childEvents.onChildEvent(({ childEvent }) => {

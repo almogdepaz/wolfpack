@@ -32,7 +32,7 @@ import type {
 import { TaskLifecycle } from "./lifecycle.ts";
 import { getMachineId } from "./machine-id.ts";
 import { TASK_LEDGER_ROLE, TaskStore } from "./store.ts";
-import type { TaskLedger } from "./store.ts";
+import type { TaskLedger, TaskLedgerKey } from "./store.ts";
 
 const DEFAULT_TIMEOUT_MS = 30 * 60 * 1000;
 const MIN_TIMEOUT_MS = 1_000;
@@ -486,7 +486,7 @@ export class TaskGateway {
           const delivered = await this.#forwardSenderEvent(taskId, event.id);
           if (!delivered.ok) return delivered;
         } else {
-          await this.#ensureLocalReceiverCleanup(taskId, event);
+          await this.#ensureLocalReceiverCleanup(current.key, event);
         }
         return { ok: true, taskId, eventId: event.id, sequence: event.sequence };
       }
@@ -507,7 +507,7 @@ export class TaskGateway {
     if (ledger.header.assignment.target.machine === this.#machineId) {
       const event = (await this.#senderLedger(taskId)).state.events.find((candidate) => candidate.id === acknowledged.eventId);
       if (!event) return failure(TASK_API_ERROR.STORE_UNAVAILABLE, "canonical acknowledgment disappeared", true);
-      await this.#ensureLocalReceiverCleanup(taskId, event);
+      await this.#ensureLocalReceiverCleanup(ledger.key, event);
     }
     const delivered = await this.#forwardSenderEvent(taskId, acknowledged.eventId);
     return delivered.ok ? acknowledged : delivered;
@@ -518,16 +518,16 @@ export class TaskGateway {
    * from the canonical parent acknowledgment, so a crash after that commit is repaired by
    * idempotent retries and startup reconciliation instead of stranding the receiver payload.
    */
-  async #ensureLocalReceiverCleanup(taskId: string, acknowledged: CanonicalTaskEvent): Promise<void> {
+  async #ensureLocalReceiverCleanup(senderKey: TaskLedgerKey, acknowledged: CanonicalTaskEvent): Promise<void> {
     if (acknowledged.payload.kind !== "parent_ack") return;
     const pendingId = acknowledged.payload.pendingAckEventId;
     const receiverAckId = `receiver-ack:${pendingId}`;
     const cleanupId = `cleanup:${pendingId}`;
-    let receiver = await this.#receiverLedger(taskId);
+    let receiver = await this.#requireLedger({ ...senderKey, role: TASK_LEDGER_ROLE.RECEIVER });
     if (receiver.records.some((record) => record.id === cleanupId)) return;
     if (!receiver.records.some((record) => record.id === receiverAckId)) {
       await this.#store.appendAcknowledgment(receiver, { id: receiverAckId, eventId: pendingId, occurredAt: acknowledged.occurredAt });
-      receiver = await this.#receiverLedger(taskId);
+      receiver = await this.#requireLedger(receiver.key);
     }
     await this.#store.markCleanupEligible(receiver, { id: cleanupId, acknowledgedEventId: receiverAckId, occurredAt: acknowledged.occurredAt });
   }
@@ -684,6 +684,13 @@ export class TaskGateway {
       ?? ledgers.find((ledger) => ledger.key.taskId === taskId && ledger.key.role === TASK_LEDGER_ROLE.RECEIVER);
   }
 
+  /** Refresh a known ledger after an await without scanning unrelated tasks. */
+  async #requireLedger(key: TaskLedgerKey): Promise<TaskLedger> {
+    const ledger = await this.#store.getLedger(key);
+    if (!ledger) throw new Error(`${key.role} ledger disappeared`);
+    return ledger;
+  }
+
   async #senderLedger(taskId: string): Promise<TaskLedger> {
     const ledger = (await this.#store.ledgers()).find((candidate) => candidate.key.role === TASK_LEDGER_ROLE.SENDER && candidate.key.taskId === taskId);
     if (!ledger) throw new Error("sender ledger disappeared");
@@ -700,7 +707,7 @@ export class TaskGateway {
     const sender = await this.#senderLedger(taskId);
     await this.#store.appendEvent(sender, event);
     const receiver = sender.header.assignment.target.machine === this.#machineId
-      ? (await this.#store.ledgers()).find((ledger) => ledger.key.role === TASK_LEDGER_ROLE.RECEIVER && ledger.key.taskId === taskId)
+      ? await this.#store.getLedger({ ...sender.key, role: TASK_LEDGER_ROLE.RECEIVER })
       : undefined;
     if (receiver) await this.#store.appendEvent(receiver, event);
     await this.#appendInboxIfVisible(sender, event);
@@ -718,7 +725,7 @@ export class TaskGateway {
       if (receiver.kind === "conflict" || receiver.kind === "tombstoned") throw new Error("receiver replica conflicts with canonical sender ledger");
       if (receiver.kind !== "created" && receiver.kind !== "reused") throw new Error("receiver replica is unavailable");
 
-      let canonical = await this.#senderLedger(sender.key.taskId);
+      let canonical = await this.#requireLedger(sender.key);
       const received = canonical.state.events.find((event) => event.type === TASK_EVENT_TYPE.RECEIVED);
       const confirmed = canonical.state.events.some((event) => event.type === TASK_EVENT_TYPE.RECEIPT_CONFIRMED);
       if (received && !confirmed && canonical.state.status === TASK_STATUS.RECEIVED) {
@@ -728,14 +735,14 @@ export class TaskGateway {
           payload: { kind: "receipt_confirmation", receiptId: generateUuidV7(this.#now().getTime()), assignmentHash: canonical.header.assignmentHash, createdEventId: canonical.state.events.find((event) => event.type === TASK_EVENT_TYPE.CREATED)?.id ?? generateUuidV7(this.#now().getTime()), receivedEventId: received.id, receivedEventSequence: received.sequence, receivedEventOccurredAt: received.occurredAt }, completion: undefined,
         }, { actor: "sender", address: canonical.header.participants.sender });
         if (acceptance.kind === "rejected") throw new Error("canonical receipt confirmation recovery was rejected");
-        canonical = await this.#senderLedger(sender.key.taskId);
+        canonical = await this.#requireLedger(sender.key);
       }
 
-      const replica = await this.#receiverLedger(sender.key.taskId);
+      const replica = await this.#requireLedger(receiver.ledger.key);
       for (const event of canonical.state.events) await this.#store.appendEvent(replica, event);
       for (const event of canonical.state.events) await this.#appendInboxIfVisible(canonical, event);
       const parentAcknowledged = canonical.state.events.find((event) => event.id === canonical.state.parentAcknowledgedEventId);
-      if (parentAcknowledged) await this.#ensureLocalReceiverCleanup(sender.key.taskId, parentAcknowledged);
+      if (parentAcknowledged) await this.#ensureLocalReceiverCleanup(sender.key, parentAcknowledged);
     }
     for (const sender of await this.#store.ledgers()) {
       if (sender.key.role !== TASK_LEDGER_ROLE.SENDER || sender.header.assignment.target.machine === this.#machineId) continue;
@@ -966,8 +973,8 @@ export class TaskGateway {
       return;
     }
     const recipient = event.destination.sessionId === sender.header.participants.parent.sessionId
-      ? await this.#senderLedger(event.taskId)
-      : (await this.#store.ledgers()).find((ledger) => ledger.key.role === TASK_LEDGER_ROLE.RECEIVER && ledger.key.taskId === event.taskId);
+      ? await this.#requireLedger(sender.key)
+      : await this.#store.getLedger({ ...sender.key, role: TASK_LEDGER_ROLE.RECEIVER });
     if (!recipient) return;
     const inboxId = `inbox:${event.id}`;
     const existing = recipient.records.find((record) => record.id === inboxId);

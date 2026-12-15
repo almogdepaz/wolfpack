@@ -8,7 +8,7 @@ import {
 } from "./http.js";
 import { notifyDelivery } from "../notify-contract.js";
 import { defaultServerContext, type ServerContext } from "./context.js";
-import { appendParentNotification } from "./parent-inbox.js";
+import { ParentInboxError } from "./parent-inbox.js";
 import { childEventSummary } from "../child-event-contract.js";
 import { WOLFPACK_EVENT_KIND } from "../events-contract.js";
 import { createLogger, errMsg } from "../log.js";
@@ -116,11 +116,12 @@ return {
           const notification = childEvent
             ? { message: childEventSummary(childEvent), from: childEvent.childName }
             : { message, ...(from !== undefined && { from }) };
-          const { seq } = childEvent ?? appendParentNotification(sessionId, notification);
+          const { seq } = childEvent ?? ctx.childEvents.inbox.append(sessionId, notification);
           parentInbox = { queued: true, seq };
           ctx.events.publishEvent({ kind: WOLFPACK_EVENT_KIND.PARENT_NOTIFIED, session: inspection.session, sessionId, seq, ...notification });
         }
       } catch (error: unknown) {
+        if (error instanceof ParentInboxError) return json(res, { error: "parent inbox unavailable", code: error.code }, 503);
         // Inbox lookup must not change the existing push delivery contract.
         log.warn("parent inbox target inspection failed", { error: errMsg(error) });
       } finally {

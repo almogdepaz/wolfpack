@@ -853,16 +853,15 @@ export class ExtensionRuntime {
       const registry = this.registry();
       const old = this.getFromRegistry(registry, extensionId);
       const manifest = this.manifest(old.snapshot);
-      const results =
-        (skillsRoot ?? this.skillsRoot)
-          ? removeBundledPiSkills({
-              skillsRoot: skillsRoot ?? this.skillsRoot!,
-              extensionId,
-              names: manifest.wolfpack.skills.map((item) =>
-                item.split("/").at(-1)!,
-              ),
-            })
-          : [];
+      const root = skillsRoot ?? this.skillsRoot;
+      const results = root
+        ? removeBundledPiSkills({
+            skillsRoot: root,
+            extensionId,
+            names: manifest.wolfpack.skills.map((item) => item.split("/").at(-1)!),
+            includePreviouslyOwned: true,
+          })
+        : [];
       this.save({
         version: 1,
         installations: registry.installations.map((entry) =>

@@ -52,7 +52,8 @@ if (typeof module !== "undefined" && module.exports) {
 }
 
 
-const SHELL_CACHE = "wolfpack-shell-v1";
+// The whole build revision changes even when only the offline HTML changed.
+const SHELL_CACHE = "wolfpack-shell-__WOLFPACK_ASSET_VERSION__";
 const SHELL_ASSETS = [
   "/",
   "/styles.css?v=__WOLFPACK_ASSET_VERSION__",
@@ -69,8 +70,9 @@ function shouldBypassAuthorityRequest(requestUrl, method = "GET") {
 }
 
 self.addEventListener("install", (event) => {
-  event.waitUntil(caches.open(SHELL_CACHE).then((cache) => cache.addAll(SHELL_ASSETS)));
-  self.skipWaiting();
+  event.waitUntil(caches.open(SHELL_CACHE)
+    .then((cache) => cache.addAll(SHELL_ASSETS))
+    .then(() => self.skipWaiting()));
 });
 
 self.addEventListener("activate", (event) => {
@@ -84,18 +86,23 @@ self.addEventListener("fetch", (event) => {
   const request = event.request;
   if (shouldBypassAuthorityRequest(request.url, request.method)) return;
   if (request.mode === "navigate") {
-    event.respondWith(fetch(request).catch(() => caches.match("/").then((response) => response || Response.error())));
+    event.respondWith(fetch(request).catch(async () => {
+      const cache = await caches.open(SHELL_CACHE);
+      return (await cache.match("/")) || Response.error();
+    }));
     return;
   }
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
-  event.respondWith(caches.match(request).then((cached) => cached || fetch(request).then((response) => {
+  event.respondWith(caches.open(SHELL_CACHE).then(async (cache) => {
+    const cached = await cache.match(request);
+    if (cached) return cached;
+    const response = await fetch(request);
     if (response.ok && ["script", "style", "image", "font", "manifest"].includes(request.destination)) {
-      const copy = response.clone();
-      void caches.open(SHELL_CACHE).then((cache) => cache.put(request, copy));
+      event.waitUntil(cache.put(request, response.clone()));
     }
     return response;
-  })));
+  }));
 });
 
 self.addEventListener("push", (event) => {

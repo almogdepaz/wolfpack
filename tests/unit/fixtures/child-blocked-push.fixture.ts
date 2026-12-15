@@ -9,7 +9,7 @@ import { assertNotificationFixtureHome } from "./run-notification-test.ts";
 assertNotificationFixtureHome();
 const { MockBackend } = await import("../../../src/server/mock-backend.ts");
 const { createServerContext } = await import("../../../src/server/context.ts");
-const { clearParentInbox, listParentNotifications } = await import("../../../src/server/parent-inbox.ts");
+
 const { PROGRAM_STATUS_STATE } = await import("../../../src/program-status-contract.ts");
 const { QUIET_ALERT_KIND, QUIET_ALERT_MODE } = await import("../../../src/quiet-alert-policy.ts");
 const { invalidateQuietAlertPolicy } = await import("../../../src/quiet-alert-policy-invalidation.ts");
@@ -38,7 +38,7 @@ async function spawnChild(): Promise<{ parentId: string; childId: string }> {
   const parent = await backend.createSession("lead", projectDir, "claude", loadSettings);
   const parentSession = { wolfpackSessionId: parent.wolfpackSessionId, wolfpackSessionName: "lead" };
   const child = await backend.createSession("worker", projectDir, "claude", loadSettings, { parentSession });
-  clearParentInbox(parent.wolfpackSessionId);
+
   return { parentId: parent.wolfpackSessionId, childId: child.wolfpackSessionId };
 }
 
@@ -77,7 +77,7 @@ test("a program child that goes working → blocked with no screen change gets o
   await observeAfter(5);
   setChildStatus(PROGRAM_STATUS_STATE.BLOCKED, "permission");
   await observeAfter(5);
-  expect(listParentNotifications(parentId).map(entry => entry.childEvent?.event)).toEqual(["blocked"]);
+  expect(context.childEvents.inbox.list(parentId).map(entry => entry.childEvent?.event)).toEqual(["blocked"]);
   await observeAfter(20);
   expect(payloads).toEqual([]);
   setChildStatus(PROGRAM_STATUS_STATE.BLOCKED, "permission");
@@ -102,7 +102,7 @@ test("a manifest child that reports needs-input with no screen change gets one p
   await observeAfter(5);
   writeManifest("needs-input");
   await observeAfter(5);
-  expect(listParentNotifications(parentId).map(entry => entry.childEvent?.event)).toEqual(["blocked"]);
+  expect(context.childEvents.inbox.list(parentId).map(entry => entry.childEvent?.event)).toEqual(["blocked"]);
   writeManifest("needs-input");
   await observeAfter(31);
   expect(payloads).toEqual(["Wolfpack: worker: Needs input"]);
@@ -130,7 +130,7 @@ test("the disabled quiet-alert mode sends no push for a blocked child", async ()
   await observeAfter(0);
   setChildStatus(PROGRAM_STATUS_STATE.BLOCKED, "permission");
   await observeAfter(5);
-  expect(listParentNotifications(parentId).map(entry => entry.childEvent?.event)).toEqual(["blocked"]);
+  expect(context.childEvents.inbox.list(parentId).map(entry => entry.childEvent?.event)).toEqual(["blocked"]);
   setChildStatus(PROGRAM_STATUS_STATE.BLOCKED, "permission");
   await observeAfter(31);
   expect(payloads).toEqual([]);
@@ -149,7 +149,7 @@ test("a child that became blocked during a capture gap gets one push after captu
   backend.setOutputSequence("worker", "1");
   setChildStatus(PROGRAM_STATUS_STATE.BLOCKED, "permission");
   await observeAfter(1);
-  expect(listParentNotifications(parentId).map(entry => entry.childEvent?.event)).toEqual(["blocked"]);
+  expect(context.childEvents.inbox.list(parentId).map(entry => entry.childEvent?.event)).toEqual(["blocked"]);
   failCapture = false;
   setChildStatus(PROGRAM_STATUS_STATE.BLOCKED, "permission");
   await observeAfter(1);
@@ -258,7 +258,7 @@ test("the reviewer's blocked-push probe: a redraw after the push while still blo
   backend.setProgramStatus("worker", { id: "", state: PROGRAM_STATUS_STATE.BLOCKED, kind: "permission", message: "approve command?", updatedAtMs: Date.now() });
   await observeAfter(0);
   await observeAfter(60);
-  expect(listParentNotifications(parentId).map(entry => entry.childEvent?.event)).toEqual(["blocked"]);
+  expect(context.childEvents.inbox.list(parentId).map(entry => entry.childEvent?.event)).toEqual(["blocked"]);
   expect(payloads).toHaveLength(1);
   // The status is not refreshed; only the screen changes.
   backend.setCapturePane(async () => "changed permission prompt");

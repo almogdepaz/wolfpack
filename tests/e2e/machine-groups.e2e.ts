@@ -243,6 +243,151 @@ for (const width of [320, 375, 390]) {
   });
 }
 
+test("desktop Settings Back never restores another machine's retired agent form", async ({ page }, info) => {
+  test.skip(info.project.name !== "desktop", "only desktop exposes Settings during selection");
+  await installMachineFixture(page, true);
+  await page.route("**/api/projects", route => route.fulfill({ headers: { "Access-Control-Allow-Origin": "*" }, json: { projects: ["example"] } }));
+  await page.route("**/api/next-session-name**", route => route.fulfill({ json: { name: "local-new" } }));
+  await page.goto(server.baseUrl);
+  await openProjectPickerFromUi(page);
+  await page.getByRole("button", { name: "Open project example" }).click();
+  await expect(page.locator("#agent-list .card").first()).toBeVisible();
+  await page.locator("#sidebar-settings-btn").click();
+  await openProjectPickerFromUi(page, peerIdentity);
+  await expect(page.locator("#create-project-action")).toHaveAttribute("aria-label", "Create project on verified peer");
+  await page.keyboard.press("Escape");
+  await page.locator("#settings-back-btn").click();
+  await expect(page.locator("#sessions-view")).toHaveClass(/visible/);
+});
+
+test("desktop Settings Back resumes a pending picker read without stranding the form", async ({ page }, info) => {
+  test.skip(info.project.name !== "desktop", "only desktop exposes Settings during selection");
+  const release = Promise.withResolvers<void>();
+  await page.route("**/api/projects", route => route.fulfill({ json: { projects: ["resume"] } }));
+  await page.route("**/api/next-session-name**", async route => {
+    await release.promise;
+    await route.fulfill({ json: { name: "resume-new" } });
+  });
+  await page.goto(server.baseUrl);
+  await openProjectPickerFromUi(page);
+  await page.getByRole("button", { name: "Open project resume" }).click();
+  await expect(page.locator("#agent-list")).toContainText("Loading");
+  await page.locator("#sidebar-settings-btn").click();
+  await page.locator("#settings-back-btn").click();
+  await expect(page.locator("#agent-view")).toHaveClass(/visible/);
+  release.resolve();
+  await expect(page.locator("#session-name-input")).toHaveValue("resume-new");
+});
+
+for (const failed of [false, true]) {
+  test(`Settings suspension retires a pending create ${failed ? "failure" : "success"} even after Back`, async ({ page }, info) => {
+    test.skip(info.project.name !== "desktop", "only desktop exposes Settings during selection");
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let created = false;
+    await page.route("**/api/projects", route => route.fulfill({ json: { projects: ["suspended"] } }));
+    await page.route("**/api/settings", route => route.fulfill({ json: { effective: { cmds: ["shell"] } } }));
+    await page.route("**/api/next-session-name**", route => route.fulfill({ json: { name: "suspended-new" } }));
+    await page.route(`${server.baseUrl}/api/sessions`, route => route.fulfill({
+      json: { sessions: created ? [{ name: "suspended-new", triage: "idle" }] : [] },
+    }));
+    await page.route("**/api/create", async route => {
+      started.resolve();
+      await release.promise;
+      created = !failed;
+      return failed
+        ? route.fulfill({ status: 500, json: { error: "retired create error" } })
+        : route.fulfill({ json: { session: "suspended-new" } });
+    });
+    await page.goto(server.baseUrl);
+    await openProjectPickerFromUi(page);
+    await page.getByRole("button", { name: "Open project suspended" }).click();
+    await page.getByRole("button", { name: "Start shell", exact: true }).click();
+    await started.promise;
+    try {
+      await page.locator("#sidebar-settings-btn").click();
+      await page.locator("#settings-back-btn").click();
+      await expect(page.locator("#agent-view")).toHaveClass(/visible/);
+      const finished = page.waitForEvent("requestfinished", request => request.url() === `${server.baseUrl}/api/create`);
+      release.resolve();
+      await finished;
+      await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+      await expect(page.locator("#agent-view")).toHaveClass(/visible/);
+      await expect(page.locator("#session-name-input")).toHaveValue("suspended-new");
+      await expect(page.locator("#agent-create-error")).toBeEmpty();
+      if (created) await expect(page.locator('#session-list [data-session="suspended-new"]').first()).toBeAttached();
+    } finally {
+      release.resolve();
+    }
+  });
+}
+
+for (const pending of ["projects", "settings", "next-session-name", "create"]) for (const failed of [false, true]) {
+  test(`picker ignores late ${pending} ${failed ? "failure" : "success"} after changing machines`, async ({ page }) => {
+    await installMachineFixture(page);
+    const peer = "https://peer.example.ts.net";
+    const headers = { "Access-Control-Allow-Origin": "*" };
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const posts: Array<{ origin: string; body: unknown }> = [];
+    let created = false;
+    await page.route(`${server.baseUrl}/api/sessions`, route => route.fulfill({
+      json: { sessions: created ? [{ name: "local-new", triage: "idle" }] : [] },
+    }));
+    await page.route(/\/api\/(projects|settings|next-session-name|create)(\?|$)/, async route => {
+      const { pathname, origin } = new URL(route.request().url());
+      const local = origin === server.baseUrl;
+      const prefix = local ? "local" : "peer";
+      if (pathname === "/api/create") posts.push({ origin, body: route.request().postDataJSON() });
+      if (local && pathname === `/api/${pending}`) {
+        started.resolve();
+        await release.promise;
+        if (failed) return route.fulfill({ status: 500, json: { error: "late error" } });
+      }
+      if (pathname === "/api/projects") return route.fulfill({ headers, json: { projects: [`${prefix}-project`] } });
+      if (pathname === "/api/settings") return route.fulfill({ headers, json: { effective: { cmds: [`${prefix}-cmd`] } } });
+      if (pathname === "/api/next-session-name") return route.fulfill({ headers, json: { name: `${prefix}-new` } });
+      if (!local) return route.fulfill({ headers, status: 400, json: { error: "peer response" } });
+      created = true;
+      return route.fulfill({ json: { session: "local-new" } });
+    });
+    await page.goto(server.baseUrl);
+    await openProjectPickerFromUi(page);
+    if (pending !== "projects") await page.getByRole("button", { name: "Open project local-project" }).click();
+    if (pending === "create") await page.getByRole("button", { name: "Start local-cmd" }).click();
+    await started.promise;
+    if (pending !== "projects") await page.keyboard.press("Escape");
+    await page.keyboard.press("Escape");
+    await openProjectPickerFromUi(page, peerIdentity);
+    const project = page.getByRole("button", { name: "Open project peer-project" });
+    await expect(project).toBeVisible();
+    if (pending !== "projects") {
+      await project.click();
+      await expect(page.locator("#agent-list")).toHaveText("peer-cmd");
+    }
+    const finished = page.waitForEvent("requestfinished", request => request.url().startsWith(`${server.baseUrl}/api/${pending}`));
+    release.resolve();
+    await finished;
+    // Let the browser consume the released response before checking the current picker.
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    if (pending === "projects") {
+      expect(await page.locator("#project-list .card-name").allTextContents()).toEqual(["peer-project"]);
+      await project.click();
+    }
+    await expect(page.locator("#agent-view")).toHaveClass(/visible/);
+    await expect(page.locator("#agent-list")).toHaveText("peer-cmd");
+    await expect(page.locator("#session-name-input")).toHaveValue("peer-new");
+    await expect(page.locator("#agent-create-error")).toHaveText("");
+    if (created) await expect(page.locator('#session-list [data-session="local-new"]').first()).toBeAttached();
+    await page.getByRole("button", { name: "Start peer-cmd" }).click();
+    await expect(page.locator("#agent-create-error")).toContainText("peer response");
+    expect(posts).toEqual([
+      ...(pending === "create" ? [{ origin: server.baseUrl, body: { project: "local-project", cmd: "local-cmd", sessionName: "local-new" } }] : []),
+      { origin: peer, body: { project: "peer-project", cmd: "peer-cmd", sessionName: "peer-new" } },
+    ]);
+  });
+}
+
 for (const machine of ["", peerIdentity]) {
   test(`R11 empty machine has one create action and preserves scoped creation (${machine ? "peer" : "local"})`, async ({ page }, info) => {
     await installMachineFixture(page);

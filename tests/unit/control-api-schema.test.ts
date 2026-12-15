@@ -120,13 +120,15 @@ describe("control api schema", () => {
   test("publishes bounded parent inbox reads, notify outcomes, and live parent event", () => {
     const inbox = httpOperation("getSessionInbox");
     expect(inbox).toMatchObject({ route: "GET /api/session-control/inbox", stable: true, auth: "jwt-when-configured" });
-    expect(inbox.errors).toEqual(httpOperation("getSessionStatus").errors);
+    const statusErrors = httpOperation("getSessionStatus").errors;
+    if (!Array.isArray(statusErrors)) throw new Error("expected status error list");
+    expect(inbox.errors).toEqual([...statusErrors, "503 ErrorEnvelope"]);
     expect(validate(httpRequest("getSessionInbox"), { session: "parent-id", since: 0 }, artifact)).toEqual([]);
     for (const since of [-1, 0.5, "1", Number.MAX_SAFE_INTEGER + 1]) {
       expect(validate(httpRequest("getSessionInbox"), { session: "parent", since }, artifact)).not.toEqual([]);
     }
     const entry = { seq: 1, at: "2026-10-11T00:00:00.000Z", message: "ready", from: "child" };
-    const body = { session: "parent", sessionId: "parent-id", notifications: [entry] };
+    const body = { session: "parent", sessionId: "parent-id", bootId: "store", notifications: [entry] };
     expect(validate(inbox.response, body, artifact)).toEqual([]);
     expect(validate(inbox.response, { ...body, notifications: Array(101).fill(entry) }, artifact)).not.toEqual([]);
     expect(validate(inbox.response, { ...body, notifications: [{ ...entry, seq: 0 }] }, artifact)).not.toEqual([]);
@@ -731,6 +733,15 @@ describe("control api schema compatibility samples", () => {
       expect(validate(request, { ...worker, harness }, artifact)).not.toEqual([]);
     }
     expect((request.properties as JsonObject).harness).toMatchObject({ $ref: "#/$defs/OpenableHarness" });
+  });
+
+  test("post-launch parent failures include the created identity and cleanup together", () => {
+    const schema = resolveRef({ $ref: "#/$defs/SessionOpenRecoveryError" }, artifact);
+    const error = { error: "parent changed", code: "PARENT_SESSION_CHANGED", createdSession: { session: "kid", sessionId: "kid-id" } };
+    for (const cleanup of ["completed", "unconfirmed", "retained"]) {
+      expect(validate(schema, { ...error, cleanup }, artifact)).toEqual([]);
+    }
+    expect(validate(schema, error, artifact)).not.toEqual([]);
   });
 
   test("session-open publishes a strict ordinary-auth request and deterministic success", () => {

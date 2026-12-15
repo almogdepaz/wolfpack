@@ -40,6 +40,10 @@ describe("session-open shared contract", () => {
       "409 NAME_COLLISION|PARENT_SESSION_CHANGED",
       "503 BACKEND_UNAVAILABLE|PARENT_IDENTITY_UNAVAILABLE|TASK_WORKER_NOT_READY|TASK_WORKER_PREFLIGHT_FAILED",
       "503 TaskWorkerLaunchErrorEnvelope",
+      "400 SessionOpenRecoveryError",
+      "404 SessionOpenRecoveryError",
+      "409 SessionOpenRecoveryError",
+      "503 SessionOpenRecoveryError",
     ]);
 
     for (const code of [

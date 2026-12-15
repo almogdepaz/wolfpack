@@ -14,7 +14,7 @@ import { SHELL } from "./shell.js";
 import { resolveLoginShellPath } from "./login-shell-path.js";
 import { createServerContext, setDefaultServerContext, type ServerContext, type ServerContextOptions } from "./context.js";
 import { createRoutes } from "./routes.js";
-import { isChildEventConsumed } from "./parent-inbox.js";
+import { ParentInboxError } from "./parent-inbox.js";
 import {
   json,
   serveFile,
@@ -326,6 +326,10 @@ export async function startServer(port = PORT, host = "127.0.0.1", overrides: Se
   // Initialize session backend (broker is the only supported backend; the
   // WOLFPACK_BACKEND env var is accepted for back-compat but ignored).
   const ctx = createServerContext({ ...overrides, jwtAuthConfig: authCfg });
+  const taskRelay = ctx.taskRelayGateway;
+  const inbox = ctx.childEvents.inbox;
+  try { inbox.open({ root: taskRelay.root, storage: taskRelay.storage ?? "sqlite" }); }
+  catch (error) { if (!(error instanceof ParentInboxError)) throw error; }
   setDefaultServerContext(ctx);
   const instance = createServerInstance(ctx, { ...overrides, port });
   const { server, wss } = instance;
@@ -355,7 +359,6 @@ export async function startServer(port = PORT, host = "127.0.0.1", overrides: Se
 
   await ctx.continuationRuntime.initialize();
   await ctx.taskGateway.initialize();
-  const taskRelay = ctx.taskRelayGateway;
   try { await taskRelay.initialize(); }
   catch (error) {
     if (!(error instanceof RelayOwnerFailure || error instanceof WorkerUnavailable || error instanceof RelayRecoveryCooldown)) throw error;
@@ -363,7 +366,8 @@ export async function startServer(port = PORT, host = "127.0.0.1", overrides: Se
       relay: taskRelay.health(), recovery: "preserve relay evidence; see docs/task-recovery.md before any explicit loss/reset",
     });
   }
-  void ctx.backend.cleanupOrphans();
+  // Prune restored inboxes against broker truth before accepting requests.
+  await ctx.backend.cleanupOrphans();
   const stopChildEventDelivery = ctx.childEventDelivery.startChildEventDelivery({
     hostEnvelope: input => taskRelay.hostEnvelope(input),
     send: async (sessionId, sessionName, text, writeGuard) => {
@@ -378,7 +382,11 @@ export async function startServer(port = PORT, host = "127.0.0.1", overrides: Se
     },
     typedNotesEnabled: childEventTypedNotesEnabled,
     lastViewerInputAt: ctx.viewerInput.lastViewerInputAt,
-    childEventConsumed: isChildEventConsumed,
+    childEventConsumed: event => {
+      // Suppress queued pushes too if the consumption record is unavailable.
+      try { return inbox.isConsumed(event); }
+      catch (error) { if (error instanceof ParentInboxError) return true; throw error; }
+    },
     now: () => ctx.continuationRuntime.now(),
     quietUntil: ctx.continuationRuntime.quietUntil(""),
     resolveParent: id => ctx.continuationRuntime.parent(id),
@@ -393,6 +401,7 @@ export async function startServer(port = PORT, host = "127.0.0.1", overrides: Se
     stopChildCleanupCascade();
     ctx.continuationRuntime.dispose();
     stopChildEventDelivery();
+    inbox.close();
     void taskRelay.close();
     void ctx.sessionObservation.dispose();
   });

@@ -1198,6 +1198,34 @@ describe("local task gateway", () => {
     expect(await store.ledgers()).toHaveLength(0);
   });
 
+  test("status reconciliation does not enumerate the entire store once per local task", async () => {
+    class MeasuredStore extends TaskStore {
+      enumerations = 0;
+      override async ledgers() {
+        this.enumerations++;
+        return super.ledgers();
+      }
+    }
+    const taskRoot = join(root, "status-scale");
+    const store = new MeasuredStore({ root: taskRoot });
+    const gateway = new TaskGateway({ root: taskRoot, store, inspectSession: selector => context.backend.inspectSession(selector) });
+    const measure = async (count: number) => {
+      let taskId = "";
+      for (let i = 0; i < count; i++) {
+        const result = await gateway.send({ callerSession: "parent", to: { machine: "local", sessionId: "receiver" },
+          task: "status scale", context: undefined, role: undefined, preflight: undefined, metadata: undefined,
+          onCompletePrompt: undefined, timeoutMs: undefined, idempotencyKey: undefined, rawBody: undefined });
+        if (!result.ok) throw new Error(result.error.message);
+        taskId = result.taskId;
+      }
+      store.enumerations = 0;
+      expect(await gateway.status("parent", taskId)).toMatchObject({ ok: true, status: "received" });
+      return store.enumerations;
+    };
+    const small = await measure(2);
+    expect(await measure(10)).toBeLessThanOrEqual(small);
+  });
+
   test("keyed send pins an original ID even when another session has that name", async () => {
     class CollisionBackend extends PiBackend {
       override async listIdentities() {

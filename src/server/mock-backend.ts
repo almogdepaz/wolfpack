@@ -384,6 +384,10 @@ export class MockBackend implements SessionBackend, PtyBackendMethods, SessionPr
   // websocket.ts casts the streaming backend and calls these directly.
   // MockBackend provides no-op/stub versions so WS-attach tests don't crash.
 
+  terminalSessionId(name: string): string | undefined {
+    return this.isSessionAlive(name) ? `mock:${name}` : undefined;
+  }
+
   isSessionAlive(name: string): boolean {
     const override = this._aliveOverride.get(name);
     if (override !== undefined) return override;

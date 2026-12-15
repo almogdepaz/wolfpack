@@ -5596,8 +5596,7 @@ describe("parent inbox", () => {
   beforeEach(async () => {
     inboxBackend = new MockBackend({ sessions: ["wolf-1", "wolf-2"] });
     useBackend(inboxBackend);
-    const { clearParentInbox } = await import("../../src/server/parent-inbox.ts");
-    clearParentInbox("mock:wolf-1");
+    testContext.childEvents.inbox.clear("mock:wolf-1");
   });
   afterEach(() => { useBackend(mockBackend); });
 

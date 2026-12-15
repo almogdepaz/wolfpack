@@ -98,7 +98,7 @@ export class TaskWorkerReadinessError extends Error {
 }
 
 export interface TaskWorkerReadinessBackend {
-  inspectSession?(selector: string): Promise<SessionInspectionResult>;
+  inspectSession?(selector: string, options?: { exactId: true }): Promise<SessionInspectionResult>;
   /** Rollback kill; the disposition is not used. */
   killSessionById?(sessionId: string): Promise<unknown>;
 }
@@ -278,10 +278,10 @@ function cleanupConfirmed(
   return inspection.sessionId === sessionId && !inspection.alive;
 }
 
-async function cleanupCreatedWorker(
+export async function cleanupCreatedSession(
   backend: TaskWorkerReadinessBackend,
   createdSession: TaskWorkerCreatedSession,
-  timeoutMs: number,
+  timeoutMs = TASK_WORKER_CLEANUP_TIMEOUT_MS,
 ): Promise<TaskWorkerCleanup> {
   const killSessionById = backend.killSessionById;
   const inspectSession = backend.inspectSession;
@@ -290,7 +290,7 @@ async function cleanupCreatedWorker(
   try {
     const kill = await boundOperation(() => killSessionById.call(backend, createdSession.sessionId), deadline);
     if (!kill.completed) return "unconfirmed";
-    const inspection = await boundOperation(() => inspectSession.call(backend, createdSession.sessionId), deadline);
+    const inspection = await boundOperation(() => inspectSession.call(backend, createdSession.sessionId, { exactId: true }), deadline);
     return inspection.completed && cleanupConfirmed(inspection.value, createdSession.sessionId)
       ? "completed"
       : "unconfirmed";
@@ -309,7 +309,7 @@ export async function failTaskWorkerReadiness(
   message: string,
   cleanupTimeoutMs = TASK_WORKER_CLEANUP_TIMEOUT_MS,
 ): Promise<never> {
-  const cleanup = await cleanupCreatedWorker(backend, createdSession, cleanupTimeoutMs);
+  const cleanup = await cleanupCreatedSession(backend, createdSession, cleanupTimeoutMs);
   throw new TaskWorkerReadinessError(
     TASK_WORKER_ERROR.NOT_READY,
     message,

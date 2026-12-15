@@ -164,6 +164,22 @@ describe("session list json", () => {
     });
   }
 
+  for (const [report, warning] of [
+    [{ cascadeError: "broker unavailable" }, "incomplete"],
+    [{ cascaded: [{ sessionId: "kid-id", session: "kid", outcome: "failed" }] }, "kid-id"],
+  ] as const) {
+    test(`human kill warns about partial cleanup: ${warning}`, () => {
+      const child = run(`
+        globalThis.fetch = async () => Response.json({ ok: true, session: "parent", sessionId: "id", ...${JSON.stringify(report)} });
+        const { killSession } = await import("./src/cli/sessions.ts");
+        process.exit(await killSession(["parent"]));
+      `);
+      expect(child.exitCode).toBe(0);
+      expect(child.stdout.toString()).toContain("Killed session");
+      expect(child.stderr.toString()).toContain(warning);
+    });
+  }
+
   test("kill accepts an opaque id and returns canonical json", () => {
     const child = run(`
       globalThis.fetch = async (url, init) => {

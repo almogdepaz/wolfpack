@@ -30,6 +30,7 @@ const unavailableBackend: ServerBackend = {
   writeToTerminal: unavailable,
   getSessionPrefill: rejectUnavailable,
   beginSessionAttach: rejectUnavailable,
+  terminalSessionId: unavailable,
   isSessionAlive: unavailable,
   onSessionLifecycle: unavailable,
   promptAndWaitForOutput: rejectUnavailable,

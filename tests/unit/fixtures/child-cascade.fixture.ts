@@ -27,13 +27,13 @@ async function call(handler: Handler, body: unknown, url = "/", method = "POST")
   const req = Object.assign(Readable.from([Buffer.from(JSON.stringify(body))]), { headers: {}, method, url }) as unknown as IncomingMessage;
   let status = 0;
   let text = "";
-  const done = new Promise<void>(resolve => {
+  const done = new Promise<void>((resolve, reject) => {
     const res = {
       writeHead(code: number) { status = code; return res; },
       setHeader() { return res; },
       end(chunk?: string) { text = chunk ?? ""; resolve(); return res; },
     };
-    void handler(req, res as unknown as ServerResponse);
+    Promise.resolve(handler(req, res as unknown as ServerResponse)).catch(reject);
   });
   await done;
   return { status, body: JSON.parse(text) as Record<string, unknown> };
@@ -260,6 +260,42 @@ test("a parent already dead in the first table after a restart does not cascade"
   expect(kills).toEqual([]);
 });
 
+test("a lost kill reply cannot discard an independently observed parent exit", async () => {
+  const { backend, kills, context, sessions } = brokerFixture({
+    onKill(id, broker) {
+      if (id !== LEAD) return;
+      broker.ingestEvent({ event: "session_exited", session_id: id, signal: 1 });
+      throw new Error("reply lost");
+    },
+  });
+  await backend.listSessionFacts();
+  await expect(call(createRoutes(context)["POST /api/kill"] as Handler, { session: "lead" })).rejects.toThrow("reply lost");
+  sessions.delete(LEAD);
+  await backend.listSessionFacts();
+  await settle();
+  expect(kills.sort()).toEqual([LEAD, KID, GRANDKID].sort());
+});
+
+test("an exit during kill survives a failed cascade read until the next good table", async () => {
+  const { backend, kills, context, state, sessions } = brokerFixture({
+    onKill(id, broker) {
+      broker.ingestEvent({ event: "session_exited", session_id: id, signal: 1 });
+      if (id === LEAD) state.listFails = true;
+    },
+  });
+  await backend.listSessionFacts();
+  const response = await call(createRoutes(context)["POST /api/kill"] as Handler, { session: "lead" });
+  expect(response.body.cascadeError).toBe("broker unavailable");
+  expect(kills).toEqual([LEAD]);
+  state.listFails = false;
+  sessions.delete(LEAD);
+  await backend.listSessionFacts();
+  await settle();
+  await backend.listSessionFacts();
+  await settle();
+  expect(kills.sort()).toEqual([LEAD, KID, GRANDKID].sort());
+});
+
 test("an explicit kill whose exit frame arrives during the kill cascades once", async () => {
   const { backend, kills, context } = brokerFixture({
     onKill: (id, broker) => broker.ingestEvent({ event: "session_exited", session_id: id, signal: 1 }),
@@ -293,6 +329,39 @@ for (const code of ["session_not_alive", "unknown_session"]) {
     expect(kills.sort()).toEqual([LEAD, KID, GRANDKID].sort());
   });
 }
+
+test("session-open reports the launched UUID and rollback when the parent disappears", async () => {
+  let childKills = 0;
+  class ParentExits extends MockBackend {
+    override async killSessionById(id: string) {
+      if (id === "mock:kid") {
+        childKills++;
+        await Bun.sleep(20);
+      }
+      return super.killSessionById(id);
+    }
+    override async createSession(...args: Parameters<Backend["createSession"]>) {
+      const created = await super.createSession(...args);
+      if (created.wolfpackSessionName === "kid") {
+        await this.killSessionById("mock:lead");
+        context.sessionDeath.noteSessionExit("mock:lead");
+      }
+      return created;
+    }
+  }
+  const backend = new ParentExits();
+  await backend.createSession("lead", "/tmp", "claude", loadSettings);
+  const context = createServerContext({ backend, events: new EventBus() });
+  context.sessionCascade.startChildCleanupCascade();
+  context.sessionDeath.noteSessionAlive("mock:lead");
+  const open = createRoutes(context)["POST /api/session-open"] as Handler;
+  const response = await call(open, { projectDir: process.cwd(), parentSession: "lead", sessionName: "kid", harness: "claude" });
+  expect(response.status).toBe(404);
+  expect(response.body).toMatchObject({ code: "PARENT_SESSION_NOT_FOUND", createdSession: { session: "kid", sessionId: "mock:kid" }, cleanup: "completed" });
+  expect(await backend.list()).toEqual([]);
+  expect(childKills).toBe(1);
+  await context.close();
+});
 
 test("agent spawn --outlive-parent through POST /api/session-open records outlive, lists it, and survives the parent kill", async () => {
   const backend = new MockBackend();
