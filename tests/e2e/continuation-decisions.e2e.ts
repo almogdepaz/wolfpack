@@ -28,6 +28,8 @@ test("sidebar gives session names and continuation controls separate space", asy
   const states = ["needs_decision", "unavailable", "paused", "active", "none"];
   const sessions = states.map((state, i) => ({
     name: `assignment-continuation-${state}`, lastLine: "Checking the latest changes",
+    // Failed child sessions have the least space: indented, with a text Close button.
+    runtimeState: { state: i === 1 ? "failed" : "working", authority: "manifest", source: "local-manifest", freshness: "fresh", stale: false },
     identity: { wolfpackSessionId: state, agentKind: "pi", ...(i === 1 && {
       parentSession: { wolfpackSessionId: states[0], wolfpackSessionName: "assignment-continuation-needs_decision" },
     }) },
@@ -53,20 +55,32 @@ test("sidebar gives session names and continuation controls separate space", asy
     const actions = await card.locator(".session-card-actions").boundingBox();
     const preview = await card.locator(".card-preview").boundingBox();
     const runtime = await card.locator(".triage-badge").boundingBox();
+    // A single footer keeps the plan visible even when all actions appear on hover.
     expect.soft(box!.height, state).toBeGreaterThanOrEqual(32);
-    expect.soft(box!.width, state).toBeCloseTo(preview!.width, 0);
-    expect.soft(box!.y - (preview!.y + preview!.height), state).toBeGreaterThanOrEqual(6);
-    expect.soft(Math.min(runtime!.y, actions!.y) - (box!.y + box!.height), state).toBeGreaterThanOrEqual(6);
+    expect.soft(box!.x + box!.width, state).toBeLessThan(actions!.x);
+    expect.soft(box!.y + box!.height / 2, state).toBeCloseTo(actions!.y + actions!.height / 2, 0);
+    expect.soft(runtime!.x + runtime!.width, state).toBeLessThan(preview!.x);
+    expect.soft(preview!.y + preview!.height, state).toBeLessThan(box!.y);
     expect.soft(await badge.evaluate(el => el.scrollWidth <= el.clientWidth), state).toBe(true);
     await badge.click({ trial: true });
   }
-  const paused = sidebar.getByRole("button", { name: "Open continuation details: continuation paused" });
+  const paused = sidebar.getByRole("button", { name: "Plan paused. View details" });
   await paused.focus();
   await page.keyboard.press("Enter");
   await expect(page.getByRole("dialog")).toContainText("Review the release");
   await page.keyboard.press("Escape");
   await expect(paused).toBeFocused();
 
+  await page.addStyleTag({ content: "#desktop-sidebar { width: 220px !important; }" });
+  const search = page.locator(".sidebar-search");
+  const filter = page.locator("#sidebar-session-filter .seg");
+  expect((await filter.boundingBox())!.width).toBeCloseTo((await search.boundingBox())!.width, 0);
+  for (const badge of await sidebar.locator(".continuation-badge").all()) {
+    await badge.click({ trial: true });
+    expect(await badge.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    expect((await badge.boundingBox())!.height).toBeLessThanOrEqual(44);
+  }
+  expect(await sidebar.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
   await page.locator("#sidebar-search").fill("assignment-continuation-paused");
   await expect(sidebar.locator(".card:visible")).toHaveCount(1);
   await expect(paused).toBeVisible();
@@ -87,8 +101,8 @@ test("the goal appears once in the dialog title, not on either session pill", as
       await page.addStyleTag({ content: "#desktop-sidebar { width: 220px !important; }" });
     }
     const pill = page.locator(list).locator(".continuation-badge");
-    await expect(pill).toHaveText("continuation");
-    await expect(pill).toHaveAccessibleName("Open continuation details: continuation");
+    await expect(pill).toHaveText("View plan");
+    await expect(pill).toHaveAccessibleName("View plan");
     await pill.click();
     const dialog = page.getByRole("dialog", { name: goal, exact: true });
     await expect(dialog.getByRole("heading", { level: 2 })).toHaveText(goal);
@@ -218,7 +232,7 @@ test("decision ownership: reload retains keyboard focus after Tab into progress 
   await resume("a").click();
   await confirm.click();
   await expect.poll(() => posts.length).toBe(1);
-  const close = dialog.getByRole("button", { name: "Close continuation details" });
+  const close = dialog.getByRole("button", { name: "Close plan details" });
   await expect(close).toBeFocused();
   const list = dialog.getByRole("list", { name: "Step progress" });
   await tabTo(page, list);
@@ -324,7 +338,7 @@ test("destructive confirmation names the affected branch or whole continuation",
   await expect(list).toHaveAttribute("tabindex", "0");
   await expect(dialog.getByRole("heading", { level: 2 })).toHaveText(goal);
   expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
-  await dialog.getByRole("button", { name: "Close continuation details" }).focus();
+  await dialog.getByRole("button", { name: "Close plan details" }).focus();
   await tabTo(page, list);
   await page.keyboard.press("End");
   await expect.poll(() => list.evaluate(el => el.scrollTop + el.clientHeight >= el.scrollHeight - 1)).toBe(true);
@@ -333,7 +347,7 @@ test("destructive confirmation names the affected branch or whole continuation",
     await dialog.getByRole("button", { name: action, exact: true }).click();
     const confirmation = page.locator("#app-dialog");
     if (action === "Abandon") {
-      expect.soft(await confirmation.innerText()).toContain("ends the whole continuation");
+      expect.soft(await confirmation.innerText()).toContain("ends the whole plan");
       expect.soft(await confirmation.innerText()).toContain(goal);
     } else {
       const message = await confirmation.innerText();
@@ -365,7 +379,7 @@ test("owner-request approval availability follows the scoped step gate and recor
   } } }));
   await page.goto(server.baseUrl);
   await page.locator("#session-list .continuation-badge").first().click();
-  const dialog = page.getByRole("dialog", { name: "Continuation details", exact: true });
+  const dialog = page.getByRole("dialog", { name: "Plan details", exact: true });
   await expect(dialog.getByRole("heading", { name: "Agent asks for a decision" })).toHaveCount(4);
   const section = (scope: string) => dialog.getByRole("article").filter({ has: page.getByText(new RegExp(` · ${scope} · owner_request$`)) });
   await expect(section("step: safe").locator(".continuation-subject")).toHaveText("Use <b>staging</b>?");
@@ -495,7 +509,7 @@ test("session badge supports keyboard decisions, confirmation, human identity an
   await page.getByRole("dialog", { name: "Approve decision?" }).getByRole("button", { name: "Approve", exact: true }).click();
   await expect(dialog.getByRole("status")).toHaveText("No open decisions.");
   await expect(dialog.getByRole("heading", { level: 2 })).toHaveText("Release update");
-  await expect(dialog.getByRole("button", { name: "Close continuation details" })).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Close plan details" })).toBeVisible();
   preview = "owner refreshed";
   await expect(page.locator("#session-list .needs-you .card-preview")).toHaveText(preview, { timeout: 12_000 });
   await page.keyboard.press("Escape");
@@ -533,7 +547,7 @@ test("the next decision is in view on open even after long progress-only records
   const [box, bounds] = [await approve.boundingBox(), await dialog.boundingBox()];
   expect(box && bounds && box.y >= bounds.y && box.y + box.height <= bounds.y + bounds.height).toBe(true);
   // The decision comes first in reading and focus order, not only visually.
-  await expect(dialog).toHaveAccessibleName("3 continuations");
+  await expect(dialog).toHaveAccessibleName("3 plans");
   await expect(dialog.locator("section h3").first()).toHaveText(waiting.goal);
   const card = dialog.getByRole("article");
   expect(await card.evaluate(el => !!(el.compareDocumentPosition(el.parentElement!.querySelector("ol")!) & Node.DOCUMENT_POSITION_FOLLOWING))).toBe(true);

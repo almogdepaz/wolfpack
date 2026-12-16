@@ -42,7 +42,7 @@ test("Needs you includes an open continuation decision on a peer machine", async
   await expect(filter.locator(".n")).toHaveAttribute("data-count", "2");
   await filter.click();
   const peerGroup = page.locator("#session-list .machine-group").filter({ has: page.getByRole("button", { name: "Collapse Summary peer" }) });
-  await expect(peerGroup.getByRole("button", { name: "Open continuation details: 1 decision" })).toBeVisible();
+  await expect(peerGroup.getByRole("button", { name: "View plan: 1 decision" })).toBeVisible();
 });
 
 for (const [sessions, machines, expected] of [
@@ -124,7 +124,7 @@ for (const width of [320, 390]) for (const sessionCount of [0, 2]) {
       await need.tap();
       await expect(need).toHaveAttribute("aria-pressed", "true");
       await expect(page.locator("#session-list .card:visible")).toHaveCount(0);
-      await expect(page.locator("#session-list .idle-session-empty")).toContainText("awaiting input or an open continuation decision");
+      await expect(page.locator("#session-list .idle-session-empty")).toContainText("awaiting input or a decision on a plan");
       return;
     }
     await search.fill("another");

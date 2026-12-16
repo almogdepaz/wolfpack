@@ -1920,7 +1920,7 @@ function idleSessionEmptyHtml(): string {
   const label = { all: "available", idle: "idle", need: "waiting for you", work: "working", fail: "failed" }[state.sessionCardView];
   return `<section class="idle-session-empty" aria-label="No ${label} sessions">
     <h2>No sessions are currently ${label}</h2>
-    <p>${state.sessionCardView === SESSION_CARD_VIEW.NEED ? "Matches: awaiting input or an open continuation decision." : "Sessions will appear here when their runtime status matches this view."}</p>
+    <p>${state.sessionCardView === SESSION_CARD_VIEW.NEED ? "Matches: awaiting input or a decision on a plan." : "Sessions will appear here when their runtime status matches this view."}</p>
   </section>`;
 }
 

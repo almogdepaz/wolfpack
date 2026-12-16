@@ -65,8 +65,8 @@ test("badge exposes decision state as an accessible details button", () => {
   expect(html).toContain('aria-haspopup="dialog"');
   expect(html).toContain('data-continuation-records=');
   expect(html).toContain(">1 decision<");
-  expect(html).toContain('aria-label="Open continuation details: 1 decision"');
-  expect(html).toContain('title="Open continuation details: 1 decision"');
+  expect(html).toContain('aria-label="View plan: 1 decision"');
+  expect(html).toContain('title="View plan: 1 decision"');
   expect(html).not.toContain("onclick=");
   expect(continuationBadgeHtml(projectContinuationOwner([], owner, false))).toBe("");
 });
@@ -75,10 +75,10 @@ test("badge tooltip names what clicking opens for every state, without CLI noise
   const summary = (state: "active" | "paused" | "unavailable", unavailable = false) =>
     ({ state, records: [], active: 0, paused: 0, openDecisions: 0, unavailable });
   for (const [state, unavailable, expected] of [
-    ["active", false, "Open continuation details: continuation"],
-    ["paused", false, "Open continuation details: continuation paused"],
-    ["unavailable", true, "Open continuation details: continuation unavailable"],
-    ["active", true, "Open continuation details: continuation. Some records could not be read."],
+    ["active", false, "View plan"],
+    ["paused", false, "Plan paused. View details"],
+    ["unavailable", true, "Plan unavailable. View details"],
+    ["active", true, "View plan. Some plans could not be read."],
   ] as const) {
     const html = continuationBadgeHtml(summary(state, unavailable));
     expect(/aria-label="([^"]*)"/.exec(html)?.[1], state).toBe(expected);
