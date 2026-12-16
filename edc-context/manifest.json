@@ -28,6 +28,7 @@
         ],
         "prefixes": [
           "src/",
+          "src/continuation/",
           "public/",
           "bin/",
           "sdk/",

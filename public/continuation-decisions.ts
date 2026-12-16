@@ -1,0 +1,259 @@
+import { continuationBranch } from "../src/continuation/branch";
+import type { Continuation, Decision, StepStatus } from "../src/continuation/domain";
+import { continuationApprovalTarget, DECISION_ACTIONS } from "../src/continuation-actions";
+import { captureSessionActionFocus } from "./session-organization";
+import { showAppDialog } from "./app-dialog";
+
+type Request = (path: string, options: RequestInit | undefined, machine: string) => Promise<unknown>;
+export const reasonLabels: Readonly<Record<string, string>> = {
+  human_gate: "Approval needed", no_progress_after_wake: "Agent did not respond after wake",
+  wake_undelivered: "Wake could not be delivered", owner_gone: "Owner session is gone",
+  ambiguous_side_effect: "Step outcome unknown", conflicting_outcome: "Conflicting reports",
+  owner_request: "Agent asks for a decision",
+};
+export const actionLabels: Readonly<Record<string, string>> = {
+  approve: "Approve", reject: "Reject", retry_wake: "Wake again", pause: "Pause", resume: "Resume",
+  abandon: "Abandon", skip: "Skip step", retry: "Retry step", mark_succeeded: "Mark succeeded",
+  mark_failed: "Mark failed", accept: "Accept report", clear: "Clear outcome", replace_owner: "Replace owner",
+};
+const detailHints: Readonly<Record<string, string>> = { not_writable: "The owner session is not accepting input.", no_program_status: "The owner session is not reporting its status." };
+const destructiveActions = new Set(["reject", "abandon", "skip", "mark_failed"]);
+const stepDisplay: Record<StepStatus | "waiting", [string, string]> = {
+  pending: ["○", "Pending"], started: ["▷", "In progress"], succeeded: ["✓", "Done"],
+  failed: ["×", "Failed"], skipped: ["–", "Skipped"], unknown: ["?", "Unknown"], waiting: ["!", "Needs decision"],
+};
+
+function element<K extends keyof HTMLElementTagNameMap>(tag: K, className = "", text?: string): HTMLElementTagNameMap[K] {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+function button(className: string, label: string): HTMLButtonElement {
+  const control = element("button", className, label);
+  control.type = "button";
+  return control;
+}
+function errorMessage(error: unknown): string {
+  const message = (error as { data?: { error?: { message?: unknown } } } | null)?.data?.error?.message;
+  return typeof message === "string" ? message : error instanceof Error ? error.message : String(error);
+}
+
+// Decisions come before progress so the next action is never below a long step list.
+function recordSection(record: Continuation, open: Decision[], cards: HTMLElement[], multiple: boolean): HTMLElement {
+  const group = element("section", "continuation-record");
+  const { steps } = record;
+  const finished = steps.filter(step => step.status === "succeeded" || step.status === "skipped").length;
+  const skipped = steps.filter(step => step.status === "skipped").length;
+  const state = open.length ? "needs_decision" : record.state;
+  group.dataset.state = state;
+  const count = element("p", "continuation-count");
+  // A paused record is never woken, so keep saying so beside an open decision.
+  count.append(element("span", "continuation-state", open.length ? `${record.state === "paused" ? "Paused · needs" : "Needs"} you` : state[0]!.toUpperCase() + state.slice(1)), " ",
+    steps.length ? `${finished} of ${steps.length} done${skipped ? ` · ${skipped} skipped` : ""}`
+      : "No steps yet");
+  if (multiple) group.append(element("h3", "", record.goal || record.id));
+  group.append(count);
+  if (steps.length) {
+    const bar = element("div", "continuation-bar");
+    bar.setAttribute("aria-hidden", "true");
+    bar.style.setProperty("--done", `${finished / steps.length * 100}%`);
+    group.append(bar);
+  }
+  group.append(...cards);
+  if (!steps.length) return group;
+  const list = element("ol", "continuation-steps");
+  list.setAttribute("aria-label", "Step progress");
+  const waiting = new Set(open.filter(d => d.scope.kind === "step").map(d => d.scope.id));
+  for (const step of steps) {
+    const state = waiting.has(step.id) ? "waiting" : step.status;
+    const [symbol, label] = stepDisplay[state] ?? stepDisplay.unknown;
+    const row = element("li"); row.dataset.state = state;
+    const icon = element("span", "continuation-step-icon", symbol);
+    icon.setAttribute("aria-hidden", "true");
+    row.append(icon, element("span", "", step.title), element("small", "", label));
+    list.append(row);
+  }
+  group.append(list);
+  return group;
+}
+
+// Normal record IDs need no quoting. Never interpolate shell syntax from a peer into a copied command.
+function cliArgument(id: string): string {
+  return /^[a-z0-9-]+$/.test(id) ? id : "'" + id.replaceAll("'", "'\\''") + "'";
+}
+
+type BeginStatus = () => (message: string) => void;
+function cliAction(command: string, label: string, primary: boolean, beginStatus: BeginStatus): HTMLElement {
+  const block = element("div", "continuation-cli");
+  const header = element("div", "continuation-cli-header");
+  const copy = button(`organization-secondary${primary ? " continuation-primary" : ""}`, "Copy");
+  copy.setAttribute("aria-label", `Copy ${label.toLowerCase()} command`);
+  copy.onclick = async () => {
+    const publish = beginStatus();
+    let message = "Command copied. Replace the placeholder before running it.";
+    try {
+      await navigator.clipboard.writeText(command);
+    } catch {
+      message = "Could not copy. Select and copy the command below.";
+    }
+    publish(message);
+  };
+  header.append(element("strong", "", `${label} on the owning machine`), copy);
+  block.append(header, element("code", "", command));
+  return block;
+}
+
+type Decide = (action: string, context: string, control: HTMLButtonElement) => Promise<void>;
+function decisionCard(record: Continuation, decision: Decision, decide: Decide, beginStatus: BeginStatus, multiple: boolean): HTMLElement {
+  const card = element("article", "continuation-card");
+  const title = reasonLabels[decision.reason] ?? "Decision needed";
+  const step = record.steps.find(s => s.id === decision.scope.id);
+  const scope = decision.scope.kind + (decision.scope.id ? `: ${decision.scope.id}` : "");
+  const subject = decision.scope.kind === "step" && step ? step.title : decision.scope.kind === "item" ? `Item: ${decision.scope.id}` : record.goal || "This plan";
+  const wholeRecord = decision.scope.kind === "record";
+  card.append(element(multiple ? "h4" : "h3", "", title));
+  // Most prominent: the agent's own question, else what is decided. The record heading already names a whole-record subject.
+  if (decision.question || !wholeRecord) card.append(element("p", "continuation-subject", decision.question ?? subject));
+  if (decision.question && !wholeRecord) card.append(element("p", "continuation-about", step ? `Step: ${subject}` : subject));
+  if (decision.detail) card.append(element("p", "continuation-hint", detailHints[decision.detail] ?? ""));
+  if (decision.reports?.length) {
+    // Numbered from 0 to match the CLI's --report-index.
+    const reports = element("ol", "continuation-reports");
+    reports.start = 0;
+    reports.setAttribute("aria-label", "Reports");
+    for (const report of decision.reports) reports.append(element("li", "", `${report.status} · reported by ${report.by}`));
+    card.append(reports);
+  }
+  const actions = element("div", "continuation-actions");
+  const controls: HTMLElement[] = [];
+  // Authority and order come from the shared matrix. The first eligible action is primary.
+  for (const action of DECISION_ACTIONS[decision.reason] ?? []) {
+    if (decision.reason === "no_progress_after_wake" && ["retry", "skip"].includes(action) && !step) continue;
+    const approval = action === "approve" ? continuationApprovalTarget(record.steps, decision.scope) : undefined;
+    if (approval?.kind === "unavailable") continue;
+    const extra = action === "replace_owner" ? "--new-owner <uuid>" : action === "accept" ? "--report-index <n>" : approval?.kind === "requires_step" ? "--step <id>" : "";
+    const label = actionLabels[action];
+    const primary = controls.length === 0;
+    if (extra) {
+      const command = `env -u WOLFPACK_SESSION_ID wolfpack continuation decide ${cliArgument(record.id)} --decision ${cliArgument(decision.id)} --action ${action} ${extra}`;
+      controls.push(cliAction(command, label, primary, beginStatus));
+    } else {
+      const tone = destructiveActions.has(action) ? " continuation-destructive" : primary ? " continuation-primary" : "";
+      const control = button(`organization-secondary${tone}`, label);
+      control.onclick = () => {
+        let context = `${title}: ${subject} (${scope}).`;
+        if (action === "abandon") context += ` This ends the whole plan: ${record.goal || record.id}.`;
+        if ((action === "reject" || action === "skip") && step) {
+          const dependents = continuationBranch(record.steps, step.id).filter(node => node.id !== step.id);
+          const titles = dependents.slice(0, 4).map(node => node.title);
+          if (titles.length < dependents.length) titles.push(`${dependents.length - titles.length} more`);
+          context += " Skips this step." + (titles.length ? ` Also skips dependent steps: ${titles.join(", ")}.` : "");
+        }
+        return decide(action, context, control);
+      };
+      controls.push(control);
+    }
+  }
+  if (controls.length > 3) {
+    const more = element("details", "continuation-more");
+    const rest = element("div", "continuation-actions");
+    rest.append(...controls.splice(2));
+    more.append(element("summary", "", "More actions"), rest);
+    controls.push(more);
+  }
+  actions.append(...controls);
+  const ids = element("details", "continuation-ids");
+  ids.append(element("summary", "", "Details"), element("code", "", `record ${record.id} · decision ${decision.id} · ${scope} · ${decision.reason}`));
+  card.append(actions, ids);
+  return card;
+}
+
+/** Uses the selected machine's authenticated transport, without a session identity. */
+export function bindContinuationDecisions(request: Request): void {
+  let active = false;
+  document.addEventListener("click", event => {
+    const invoker = event.target instanceof Element ? event.target.closest<HTMLButtonElement>("[data-continuation-records]") : null;
+    if (!invoker || active) return;
+    event.stopPropagation();
+    active = true;
+    const machine = invoker.dataset.machine ?? "";
+    const ids = (invoker.dataset.continuationRecords ?? "").split(",").filter(Boolean);
+    const dialog = element("dialog", "app-dialog continuation-dialog");
+    dialog.setAttribute("aria-labelledby", "continuation-heading");
+    const multiple = ids.length > 1;
+    const heading = element("h2", "", multiple ? `${ids.length} plans` : "Plan details");
+    heading.id = "continuation-heading";
+    const header = element("header", "continuation-header");
+    const close = button("continuation-close", "×");
+    close.setAttribute("aria-label", "Close plan details");
+    close.onclick = () => dialog.close();
+    const status = element("p", "continuation-status"); status.setAttribute("role", "status");
+    const records = element("fieldset", "continuation-records");
+    header.append(heading, close, status); dialog.append(header, records); document.body.append(dialog);
+    const returnFocus = captureSessionActionFocus(invoker);
+    const updateScrollFocus = () => {
+      for (const list of records.querySelectorAll("ol")) list.tabIndex = list.scrollHeight > list.clientHeight ? 0 : -1;
+    };
+    const progressSize = new ResizeObserver(updateScrollFocus);
+    progressSize.observe(records);
+    dialog.addEventListener("close", () => { active = false; progressSize.disconnect(); dialog.remove(); returnFocus?.(); }, { once: true });
+    dialog.showModal();
+    // Status ownership is per operation, not per string: consecutive requests can return identical errors.
+    let statusGeneration = 0;
+    const beginStatus: BeginStatus = () => {
+      const token = ++statusGeneration;
+      return message => { if (token === statusGeneration) status.textContent = message; };
+    };
+    const setStatus = (message: string) => beginStatus()(message);
+    const reportError = (error: unknown) => setStatus(errorMessage(error));
+    let actionPending = false;
+    let generation = 0;
+    const load = async () => {
+      const current = ++generation;
+      const isCurrent = () => dialog.open && current === generation;
+      try {
+        setStatus("Loading decisions…");
+        if (records.contains(document.activeElement)) close.focus();
+        records.replaceChildren();
+        const snapshot: HTMLElement[] = [];
+        const quiet: HTMLElement[] = [];
+        let count = 0;
+        for (const id of ids) {
+          const { record } = await request(`/continuations/v1/get?id=${encodeURIComponent(id)}`, undefined, machine) as { record: Continuation };
+          if (!isCurrent()) return;
+          const open = record.decisions.filter(d => !d.resolution);
+          count += open.length;
+          const cards = open.map(decision => decisionCard(record, decision, async (action, context, control) => {
+            // Native close releases modal input before showAppDialog's close event settles.
+            if (actionPending) return;
+            actionPending = true;
+            try {
+              const label = actionLabels[action];
+              const confirmed = await showAppDialog({ title: `${label} decision?`, message: context, confirmLabel: label, destructive: destructiveActions.has(action) });
+              if (!dialog.open) return;
+              if (!confirmed) {
+                if (control.isConnected) control.focus();
+                return;
+              }
+              records.disabled = true;
+              close.focus();
+              setStatus("Saving decision…");
+              await request("/continuations/v1/decide", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: record.id, decisionId: decision.id, action, opId: crypto.randomUUID(), expectRevision: record.revision }) }, machine);
+              if (dialog.open) await load();
+            } catch (error) { reportError(error); }
+            finally { records.disabled = false; actionPending = false; }
+          }, beginStatus, multiple));
+          (open.length ? snapshot : quiet).push(recordSection(record, open, cards, multiple));
+          if (!multiple) heading.textContent = record.goal?.trim() || "Plan details";
+        }
+        // Records with an open decision first, each group in badge order.
+        records.replaceChildren(...snapshot, ...quiet);
+        updateScrollFocus();
+        setStatus(count ? `${count} open decision${count === 1 ? "" : "s"}` :
+          !ids.length && invoker.dataset.state === "unavailable" ? "Plan details unavailable." : "No open decisions.");
+      } catch (error) { if (isCurrent()) reportError(error); }
+    };
+    void load();
+  });
+}
