@@ -2923,6 +2923,9 @@ body > header { height: 52px; min-height: 52px; }
     #desktop-sidebar .machine-session-count, #desktop-sidebar .continuation-badge::before { display: none; }
     #desktop-sidebar .continuation-badge { font-size: 11px; padding-inline: 4px; }
   }
+  @media (pointer: fine) {
+    #desktop-sidebar .continuation-badge[data-state="active"] { min-height: 28px; }
+  }
   @media (pointer: coarse) {
     #desktop-sidebar .continuation-badge { min-height: 44px; }
   }

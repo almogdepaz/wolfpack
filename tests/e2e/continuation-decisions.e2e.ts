@@ -56,7 +56,8 @@ test("sidebar gives session names and continuation controls separate space", asy
     const preview = await card.locator(".card-preview").boundingBox();
     const runtime = await card.locator(".triage-badge").boundingBox();
     // A single footer keeps the plan visible even when all actions appear on hover.
-    expect.soft(box!.height, state).toBeGreaterThanOrEqual(32);
+    if (state === "active") expect.soft(box!.height, state).toBe(28);
+    else expect.soft(box!.height, state).toBeGreaterThanOrEqual(32);
     expect.soft(box!.x + box!.width, state).toBeLessThan(actions!.x);
     expect.soft(box!.y + box!.height / 2, state).toBeCloseTo(actions!.y + actions!.height / 2, 0);
     expect.soft(runtime!.x + runtime!.width, state).toBeLessThan(preview!.x);
