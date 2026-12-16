@@ -45,6 +45,7 @@ export type SessionKillDisposition = (typeof SESSION_KILL_DISPOSITION)[keyof typ
 
 export interface SessionLaunchOptions {
   readonly agentKind?: AgentKind | string;
+  readonly restricted?: true;
   readonly externalAgent?: CaptureSessionIdentityInput["externalAgent"];
   readonly parentSession?: ParentSessionIdentity;
   readonly model?: string;

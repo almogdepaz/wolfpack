@@ -10,6 +10,7 @@ interface PickerSelection {
 
 interface PickerAgents {
   readonly suggestedName: string;
+  readonly restrictedPi?: true;
   readonly cmds: readonly string[];
   readonly defaultCmd: string | undefined;
 }
@@ -74,9 +75,9 @@ export function createPickerLaunchFlow(deps: PickerLaunchDependencies) {
         value => ({ status: "fulfilled" as const, value }),
         () => ({ status: "rejected" as const }),
       );
-      let nameData: { readonly name?: string };
+      let nameData: { readonly name?: string; readonly restrictedPi?: boolean };
       try {
-        nameData = await deps.api<{ readonly name?: string }>(
+        nameData = await deps.api<typeof nameData>(
           "/next-session-name?" + projectQuery, undefined, machine,
         );
       } catch (error) {
@@ -95,6 +96,7 @@ export function createPickerLaunchFlow(deps: PickerLaunchDependencies) {
       const effective = settingsResult.value.effective;
       ui.loaded({
         suggestedName: nameData.name || project,
+        ...(!isNewProject && nameData.restrictedPi === true && effective?.cmds?.includes(AGENT_KIND.PI.id) && { restrictedPi: true as const }),
         cmds: effective?.cmds || [AGENT_KIND.SHELL.id],
         defaultCmd: effective?.agentCmd,
       });
@@ -122,7 +124,8 @@ export function createPickerLaunchFlow(deps: PickerLaunchDependencies) {
     },
 
     async createSession(selection: PickerSelection, cmd: string, sessionName: string, ui: {
-      created: (session: string) => void;
+      readonly restricted?: boolean;
+      created: (session: string, sessionId?: string) => void;
       failed: (error: unknown) => void;
     }): Promise<void> {
       // A repeated Start in this view must not supersede an in-flight create.
@@ -136,9 +139,10 @@ export function createPickerLaunchFlow(deps: PickerLaunchDependencies) {
             ? { newProject: project, ...(newProjectParent && { newProjectParent }) }
             : projectDir ? { projectDir } : { project }),
           cmd,
+          ...(ui.restricted && { restricted: true }),
           sessionName: sessionName || undefined,
         };
-        const data = await deps.api<{ readonly session?: string }>("/create", {
+        const data = await deps.api<{ readonly session?: string; readonly sessionId?: string }>("/create", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(body),
@@ -148,7 +152,10 @@ export function createPickerLaunchFlow(deps: PickerLaunchDependencies) {
           deps.refreshMachineSessions(machine);
           return;
         }
-        ui.created(data.session);
+        if (ui.restricted && (typeof data.sessionId !== "string" || !data.sessionId.trim())) {
+          throw new Error("Missing restricted session ID. Check the session list before retrying.");
+        }
+        ui.created(data.session, data.sessionId);
       } catch (error) {
         if (pendingCreate !== request) return;
         ui.failed(error);

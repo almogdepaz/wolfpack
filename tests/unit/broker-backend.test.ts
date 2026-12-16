@@ -825,6 +825,57 @@ describe("BrokerBackend.inspectSession", () => {
 });
 
 describe("BrokerBackend.createSession", () => {
+  test("restricted Pi cannot fall through to the host shell when configuration is absent", async () => {
+    const previous = process.env.WOLFPACK_RESTRICTED_PI_CONFIG;
+    delete process.env.WOLFPACK_RESTRICTED_PI_CONFIG;
+    try {
+      client.setHandler("create_session", () => okResp({ session: sessionInfo() }));
+      await expect(backend.createSession("test", "/tmp/work", "pi", loadSettings, { restricted: true })).rejects.toThrow();
+      expect(client.requests.some(r => r.method === "create_session")).toBe(false);
+    } finally {
+      if (previous !== undefined) process.env.WOLFPACK_RESTRICTED_PI_CONFIG = previous;
+    }
+  });
+
+  test.each(["exit", "table", "disconnect", "kill"])("model trial loses authority on %s, never on an unrelated UUID", async reason => {
+    let closed = false;
+    const trial = {
+      sessionId: SESSION_UUID_1,
+      claim(): never { throw Error("already active"); },
+      activate(): never { throw Error("already active"); },
+      close() { closed = true; },
+    };
+    const bound = new BrokerBackend(client, undefined, { restrictedPlanTrial: trial });
+    bound.ingestEvent({ event: "session_exited", session_id: SESSION_UUID_2 });
+    await bound.killSessionById(SESSION_UUID_2);
+    client.setHandler("list_sessions", () => okResp({ sessions: [sessionInfo()] }));
+    await bound.list();
+    expect(closed).toBe(false);
+    if (reason === "table") {
+      client.setHandler("list_sessions", () => okResp({ sessions: [sessionInfo({ id: SESSION_UUID_2 })] }));
+      await bound.list();
+    } else if (reason === "disconnect") {
+      bound.handleBrokerDisconnected();
+      bound.handleBrokerConnected();
+    } else if (reason === "exit") {
+      bound.ingestEvent({ event: "session_exited", session_id: SESSION_UUID_1 });
+    } else {
+      client.requestError = new Error("lost kill response");
+      await expect(bound.killSessionById(SESSION_UUID_1)).rejects.toThrow("lost kill response");
+    }
+    expect(closed).toBe(true);
+  });
+
+  test("restricted Pi identity follows broker UUIDs across server recovery and name reuse", async () => {
+    const env: Array<[string, string]> = [["WOLFPACK_AGENT_KIND", "pi"], ["WOLFPACK_RESTRICTED_PI", "1"]];
+    client.setHandler("list_sessions", () => okResp({ sessions: [sessionInfo({ env })] }));
+    expect((await backend.listSessionFacts())[0]?.identity).toMatchObject({ restricted: true, agentKind: "pi" });
+    expect((await backend.listIdentities()).agent?.restricted).toBe(true);
+    expect(await backend.inspectSession(SESSION_UUID_1)).toMatchObject({ restricted: true, harness: "pi" });
+    client.setHandler("list_sessions", () => okResp({ sessions: [sessionInfo({ id: SESSION_UUID_2 })] }));
+    expect((await backend.listSessionFacts())[0]?.identity?.restricted).toBeUndefined();
+  });
+
   test("issues create_session with shell command for 'shell' agent and caches id", async () => {
     client.setHandler("create_session", () => okResp({
       session: sessionInfo({ name: "newone", id: SESSION_UUID_1 }),

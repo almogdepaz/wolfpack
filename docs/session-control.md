@@ -73,6 +73,90 @@ the name again. Self-send is rejected. The session that originates a task must
 verify its outcome and call `agent_task_ack` before teardown. Sending a task
 does not give the sender control over the target session's lifetime.
 
+## Local ChatGPT account setup (experimental, macOS and Linux)
+
+This host-only trial supports sign-in, model discovery and an optional **single inference request**. It does not connect Pi to ChatGPT, send project files or fall back to API billing. It is separate from the Linux-only sandbox below. Use the source checkout; an older installed Wolfpack may not have these commands.
+
+From a prepared source checkout with generated assets, run the offline checks first. They use synthetic tokens, a real HTTP loopback callback and simulated provider endpoints. The first command uses an in-memory credential store. The second, optional check creates and deletes a randomly named **test** item in the OS keyring and may prompt for permission. Neither requires signing in.
+
+```sh
+bun test tests/unit/chatgpt-authorization.test.ts tests/unit/chatgpt-models.test.ts tests/integration/chatgpt-host.test.ts
+WOLFPACK_TEST_NATIVE_KEYRING=1 bun test tests/integration/chatgpt-host.test.ts
+```
+
+For a **real** sign-in, use a trusted local terminal on the same desktop as your browser, not a Wolfpack session or SSH. This requires macOS Keychain or an unlocked Linux Secret Service and `/usr/bin/xdg-open`. Use one unique profile per account or workspace: start with a lowercase letter and use up to 32 lowercase letters, digits, underscores or hyphens. Use the same profile when signing in again.
+
+```sh
+bun src/cli/index.ts chatgpt login personal
+bun src/cli/index.ts chatgpt status personal
+bun src/cli/index.ts chatgpt models personal
+```
+
+`login` opens **Continue with ChatGPT** for a separate Wolfpack grant. Complete it within three minutes. No native Pi or Codex sign-in is imported. If the account is verified but plan use is disabled, signing in again explicitly requests consent for the same registration. `status` reports local state, not provider entitlement. `models` fetches the selected account’s visible model slugs and names without running inference. Model operations can renew a near-expiry grant. If renewal is uncertain, disconnect the app in ChatGPT settings before signing in again. Even a successful revocation of the previous token cannot prove an unknown replacement was revoked.
+
+**Optional, consumes plan usage:** replace `MODEL_SLUG` with a listed slug. Only run this if you want to send `Reply with exactly OK.` to that model:
+
+```sh
+bun src/cli/index.ts chatgpt probe personal MODEL_SLUG --confirm-plan-usage
+```
+
+The probe rechecks the catalog and sends at most one streamed Responses request with `store: false` and no tools. Success requires the expected text and a completion event. It does not prove billing attribution; check [ChatGPT usage](https://chatgpt.com/settings/usage). Cancellation or a failed stream can still consume usage. No automatic retries.
+
+When finished, `bun src/cli/index.ts chatgpt logout personal` clears tokens locally and attempts remote revocation when a refresh token exists. If unconfirmed, disconnect the app in [ChatGPT settings](https://chatgpt.com/settings/usage). Sign out before uninstalling Wolfpack or removing its state directory.
+
+The OS keyring holds tokens and retains the verified account/client mapping after sign-out. There is no file fallback. The opaque host identifier lives in `$WOLFPACK_DIR/chatgpt/host.json` (default `~/.wolfpack/chatgpt/host.json`); do not copy it to other hosts. Operations are serialized. If a hard crash leaves `chatgpt/account.lock`, verify that no account operation is running before removing that empty directory with `rmdir`. The host and same-user processes are trusted; the local-terminal check is not an access-control boundary.
+
+## Restricted Pi on Linux (experimental)
+
+Use this when Pi should edit the files open in your IDE without inheriting your home, login shell, credentials or host network. **The checkout is live, not a copy.** Pi can read, overwrite or delete its contents, including uncommitted work. Start with a dedicated, backed-up project. Normal sessions still run on the host with your permissions.
+
+```bash
+wolfpack session create --project-dir /home/me/dev/example --harness pi --restricted --json
+wolfpack session status <returned-session-id> --json
+```
+
+In the browser, select that existing project and choose **Pi · Restricted (experimental)**, not **pi · Host**. The option appears when Pi is enabled and the server recognizes the configuration. The CLI also accepts a project name. `restricted: true` on status/list identifies the broker launch, not a claim made by terminal output. Creation means the broker spawned the command, not that Pi or inference is ready. Check the terminal. Closing the browser does not stop work; quit Pi or use `wolfpack kill <session-id>`. There is no shell after Pi exits.
+
+### Try it offline from a source checkout
+
+With the Linux prerequisites below, generated assets and a locally built debug or release broker, point the opt-in test at a trusted Pi 1.10.0 **package directory** (the directory containing `dist/bundle/cli.js`, not your Pi settings):
+
+```bash
+WOLFPACK_TEST_PI_PACKAGE_DIR=/absolute/path/to/pi-coding-agent \
+  bun test tests/integration/restricted-pi.test.ts
+```
+
+The two opt-in trials run real Pi with a private broker and disposable checkout. Each exercises a file write and another turn after a fresh viewer connects. One uses the operator-provided Chat Completions protocol. The other runs the Responses bridge against a synthetic account, in-memory keyring and scripted provider. It also checks Escape cancellation and stopping an active turn when the session is killed. Without the variable, both installed-Pi trials are skipped.
+
+The Responses trial requires an explicit host capability that the normal server never creates. Neither the configuration file nor `chatgpt login` enables it. Each trial binds one socket to one checkout, broker session ID, login and model. It permits one active request and up to eight attempts in 15 minutes. Tool round trips count as attempts. The full conversation must fit within 256 KiB and 128 input items on each request. Changes to the tool set or system instructions mid-conversation are not supported.
+
+These limits are not a spending cap. The workload can use the whole granted inference capability. The host sends only text and local function calls, checks the account catalog for each request, and stops access on control-connection loss. Viewer disconnects are separate. Other processes running as the host user are trusted. No real entitlement, billing, browser or macOS behavior is tested.
+
+### Operator setup
+
+1. Use a Linux host with working unprivileged Bubblewrap namespaces (`/usr/bin/bwrap` with `--disable-userns`), merged `/usr` including `/usr/lib64` and `/usr/share/terminfo`, `/usr/bin/python3` 3.11+ and `/usr/bin/node` 22.19+. Use a trusted, self-contained Pi package with `dist/bundle/cli.js` and the offline/discovery flags supported by Pi 1.10.0. No personal Pi directory is needed.
+2. Provide a **dedicated inference-only Unix stream socket** that accepts HTTP streaming `POST /v1/chat/completions` for the selected model. Wolfpack does not install a model server or forward to a host TCP port. The workload gets **the entire socket**, not just that route. The service must enforce model, request, usage and access limits itself, keep any upstream secrets private, and expose no admin, filesystem, tool, descriptor-passing or general proxy capabilities. Pi sends a placeholder key, not authentication. Never use a general model-management, Docker, SSH or Wolfpack socket. Project data can reach this service and consume quota.
+3. Set `WOLFPACK_RESTRICTED_PI_CONFIG` in the **server** environment to an absolute path outside the checkout, e.g. `/home/me/.config/wolfpack/restricted-pi.json`. Use a private regular file (mode `0600`) with exactly these fields. Paths must be canonical, not symlinks. The server user must own the project, file, socket and the latter two's parent directories; use private directories (`0700`). Keep the package, configuration, project and socket separate and their paths under trusted control.
+
+```json
+{
+  "projectDir": "/home/me/dev/example",
+  "piPackageDir": "/home/me/tools/pi-coding-agent",
+  "modelSocket": "/home/me/.local/run/inference/chat.sock",
+  "model": "local-code"
+}
+```
+
+Only this one project is eligible. Do not select a home, development root, agent state or system tree. Use a checkout without nested mounts, hardlinked files, sockets or special files. Keep secrets (including `.env`), service sockets and sensitive links out **throughout** the session. Disable trusted host automation that could run changed files. An existing root `.git` is masked, not nested repositories or other metadata. Review changes before running, committing or opening the project in a trusted automation context.
+
+Launch rechecks policy, sandbox setup and socket connectivity. `RESTRICTED_PI_UNAVAILABLE` means check the prerequisites, file permissions, checkout and listener on the selected server. A changed mount or incompatible Pi may also cause immediate terminal exit. The picker and CLI never retry as a host session. Updating the config affects future launches; stop existing sessions separately.
+
+### Scope
+
+This is interactive, top-level Pi only: no launch prompt, plan, model override, task worker, child delegation or subscription sign-in. The two create APIs require `restricted: true` with explicit `harness: "pi"` (`/api/session-create`) or `cmd: "pi"` (`/api/create`). The browser pins attach and reconnect to the returned session ID. Tools run inside the same namespaces, with `/project` writable, temporary home and `/tmp`, read-only system tools and Pi, and private loopback bridged to the socket. Project manifest status is ignored for restricted sessions. Tools requiring network, Git metadata or unmounted host files may not work.
+
+This is not a VM, a resource quota, protection from hostile host-side changes, or a change to Wolfpack access control. A person with Wolfpack access can still create unrestricted sessions. No filesystem rollback, inference cancellation guarantee or protection against a compromised host, kernel, runtime or inference service is provided.
+
 ## Opt into task-worker readiness
 
 `--task-worker` selects prompt-free launch and endpoint readiness, not a tool

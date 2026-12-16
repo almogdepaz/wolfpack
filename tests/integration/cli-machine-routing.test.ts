@@ -131,6 +131,29 @@ describe("remote machine cli network boundary", () => {
       expect(paths).toEqual(["GET /api/machine", "GET /api/extensions", `PUT /api/extensions/blobs/stage/${digest}`, "GET /api/machine", `DELETE /api/extensions/blobs/stage/${digest}`]);
     } finally { server.stop(true); }
   });
+  test("restricted Pi forwards the explicit restriction once and never retries as a host launch", async () => {
+    const launches: unknown[] = [];
+    const server = Bun.serve({
+      hostname: "127.0.0.1", port: 0,
+      async fetch(request) {
+        if (new URL(request.url).pathname === "/api/machine") return Response.json(handshake());
+        launches.push(await request.json());
+        return Response.json({ error: "unavailable", code: "RESTRICTED_PI_UNAVAILABLE" }, { status: 503 });
+      },
+    });
+    try {
+      const child = spawnCli([
+        "--machine", "peer", "session", "create", "project", "--harness", "pi", "--restricted", "--json",
+      ], `http://127.0.0.1:${server.port}`);
+      const [code, stdout] = await Promise.all([child.exited, new Response(child.stdout).text()]);
+      expect(launches).toEqual([{ project: "project", harness: "pi", restricted: true }]);
+      expect(code).not.toBe(0);
+      expect(JSON.parse(stdout)).toMatchObject({ ok: false, error: { code: "RESTRICTED_PI_UNAVAILABLE" } });
+    } finally {
+      server.stop(true);
+    }
+  });
+
   test("authenticates the handshake and mutation, preserves sessionId, and emits canonical machine identity", async () => {
     const requests: Array<{ readonly path: string; readonly authorization: string | null }> = [];
     const server = Bun.serve({

@@ -79,6 +79,19 @@ test("missing effective settings and suggested name retain the shell/project fal
   expect(agents).toEqual([{ suggestedName: "example", cmds: ["shell"], defaultCmd: undefined }]);
 });
 
+test("a restricted creation without a stable ID never opens by name", async () => {
+  const { flow, requests } = fixture();
+  const outcomes: string[] = [];
+  const pending = flow.createSession(selection, "pi", "example", {
+    restricted: true,
+    created: () => { outcomes.push("opened"); },
+    failed: () => { outcomes.push("failed"); },
+  });
+  requests[0]!.response.resolve({ session: "example" });
+  await pending;
+  expect(outcomes).toEqual(["failed"]);
+});
+
 test("a superseded POST refreshes its captured machine without opening its terminal", async () => {
   const { flow, requests, refreshed } = fixture();
   const opened: string[] = [];

@@ -41,6 +41,7 @@ interface CreateTopLevelSessionInput extends TaskWorkerTransportLookup {
   readonly project: string;
   readonly projectDir: string;
   readonly command?: string;
+  readonly restricted?: true;
   readonly initialPrompt?: string;
   readonly taskWorker?: TaskWorkerLaunch;
   readonly readinessTimeoutMs?: number;
@@ -78,6 +79,7 @@ export async function createTopLevelSession(
         loadSettings,
         {
           agentKind: harness,
+          ...(input.restricted && { restricted: input.restricted }),
           initialPrompt: input.initialPrompt,
           ...(input.taskWorker !== undefined && { taskWorker: input.taskWorker }),
         },

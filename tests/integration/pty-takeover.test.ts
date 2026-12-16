@@ -64,6 +64,18 @@ describe("pty takeover: viewer conflict", () => {
     await wait(50);
   });
 
+  test("a pinned reconnect cannot reset or attach to a same-name replacement", async () => {
+    injectFakeEntry("takeover-test");
+    const owner = ctx.activePtySessions.get("takeover-test");
+    const ws = new WebSocket(`${ctx.baseWsUrl}/ws/pty?session=takeover-test&sessionId=retired&reset=1`);
+    try {
+      expect((await waitForClose(ws, 1000)).code).toBe(4001);
+      expect(ctx.activePtySessions.get("takeover-test")).toBe(owner);
+    } finally {
+      ws.close();
+    }
+  });
+
   test("second connection to occupied session gets viewer_conflict", async () => {
     injectFakeEntry("takeover-test");
     const ws1 = await connectPty("takeover-test");

@@ -14,6 +14,7 @@ interface SessionRow {
   readonly triage?: string;
   readonly identity?: {
     readonly wolfpackSessionId: string;
+    readonly restricted?: true;
   };
 }
 
@@ -111,7 +112,7 @@ export async function lsSessions(
     const triage = session.triage ?? "idle";
     const activity = triage === "running" ? "output" : triage === "idle" ? "quiet" : triage;
     const colored = triage === "running" ? green(activity) : triage === "idle" ? yellow(activity) : dim(activity);
-    print(`    ${bold(session.name)}  ${colored}`);
+    print(`    ${bold(session.name)}${session.identity?.restricted ? " (restricted)" : ""}  ${colored}`);
     if (session.lastLine) print(`      ${dim(session.lastLine)}`);
   }
   print("");

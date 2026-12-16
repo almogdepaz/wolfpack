@@ -64,6 +64,7 @@ import {
 import { inferAgentKind } from "./session-identity.js";
 import type { ParentSessionIdentity } from "./session-identity.js";
 import { createTopLevelSession } from "./session-create.js";
+import { restrictedPiConfigured, RestrictedPiError } from "./restricted-pi.js";
 import { openSubSession, resolveSubSessionHarness, SessionOpenError } from "./session-open.js";
 import type { SessionOpenBackend } from "./session-open.js";
 import {
@@ -116,7 +117,7 @@ const CREATE_BODY_STRING_KEYS = [
   "parentSession",
   "initialPrompt",
 ] as const;
-const CREATE_BODY_KEYS = new Set<string>(CREATE_BODY_STRING_KEYS);
+const CREATE_BODY_KEYS = new Set<string>([...CREATE_BODY_STRING_KEYS, "restricted"]);
 function validTaskWorkerReadinessTimeout(value: number | undefined): boolean {
   return value === undefined || (
     Number.isInteger(value)
@@ -205,6 +206,7 @@ interface CreateBody extends Record<string, unknown> {
   projectDir?: string;
   newProject?: string;
   newProjectParent?: string;
+  restricted?: true;
   cmd?: string;
   sessionName?: string;
   parentSession?: string;
@@ -213,10 +215,12 @@ interface CreateBody extends Record<string, unknown> {
 
 function isCreateBody(body: Record<string, unknown>): body is CreateBody {
   return hasOnlyKeys(body, CREATE_BODY_KEYS)
+    && (body.restricted === undefined || body.restricted === true)
     && CREATE_BODY_STRING_KEYS.every(key => hasOptionalType(body, key, "string"));
 }
 
 interface SessionCreateBody extends Record<string, unknown> {
+  restricted?: true;
   project?: string;
   projectDir?: string;
   harness?: string;
@@ -229,8 +233,9 @@ interface SessionCreateBody extends Record<string, unknown> {
 }
 
 function isSessionCreateBody(body: Record<string, unknown>): body is SessionCreateBody {
-  const allowedKeys = new Set(["project", "projectDir", "harness", "initialPrompt", "plan", "taskWorker", "readinessTimeoutMs", "taskWorkerPolicy", "taskWorkerDryRun"]);
+  const allowedKeys = new Set(["project", "projectDir", "harness", "initialPrompt", "plan", "taskWorker", "readinessTimeoutMs", "taskWorkerPolicy", "taskWorkerDryRun", "restricted"]);
   return Object.keys(body).every(key => allowedKeys.has(key))
+    && (body.restricted === undefined || body.restricted === true)
     && hasOptionalType(body, "project", "string")
     && hasOptionalType(body, "projectDir", "string")
     && hasOptionalType(body, "harness", "string")
@@ -523,7 +528,8 @@ export function createProjectSettingsRoutes(ctx: ServerContext): Record<string, 
       return;
     }
     const name = await uniqueSessionName(selection.value.project, ctx.backend);
-    json(res, { name });
+    const restrictedPi = await restrictedPiConfigured(selection.value.projectDir);
+    json(res, { name, ...(restrictedPi && { restrictedPi }) });
   },
 
   "POST /api/create": async (req, res) => {
@@ -563,6 +569,9 @@ export function createProjectSettingsRoutes(ctx: ServerContext): Record<string, 
         error: `initial prompt must be 1..${MAX_INITIAL_PROMPT_LENGTH} characters`,
       }, 400);
     }
+    if (body.restricted && (cmd !== AGENT_KIND.PI.id || newProject !== undefined || parentSession !== undefined || initialPrompt !== undefined)) {
+      return json(res, { error: "Restricted Pi requires an existing project and an interactive top-level Pi session" }, 400);
+    }
     const parentName = parentSession?.trim();
     let parentIdentity: ParentSessionIdentity | undefined;
     if (parentSession !== undefined) {
@@ -581,6 +590,9 @@ export function createProjectSettingsRoutes(ctx: ServerContext): Record<string, 
           error: "parent session identity unavailable",
           code: SESSION_OPEN_ERROR.PARENT_IDENTITY_UNAVAILABLE,
         }, 503);
+      }
+      if (activeParentIdentity.restricted) {
+        return json(res, { error: "Restricted Pi sessions cannot launch children", code: SESSION_OPEN_ERROR.UNSUPPORTED_HARNESS }, 400);
       }
       parentIdentity = {
         wolfpackSessionId: activeParentIdentity.wolfpackSessionId,
@@ -636,6 +648,7 @@ export function createProjectSettingsRoutes(ctx: ServerContext): Record<string, 
     }
     const { project: projectLabel, projectDir } = projectSelection;
     const finalName = customName || await uniqueSessionName(projectLabel, ctx.backend);
+    let sessionId: string;
     try {
       // Backends accept a `loadSettings` thunk that returns the agent to spawn.
       // Resolve the effective agent (respecting enabled-state + fallbacks) here
@@ -645,19 +658,24 @@ export function createProjectSettingsRoutes(ctx: ServerContext): Record<string, 
       if (initialPrompt !== undefined && agentKind === AGENT_KIND.SHELL.id) {
         return json(res, { error: "initial prompt requires an agent harness" }, 400);
       }
-      await ctx.backend.createSession(finalName, projectDir, cmd, settingsResolver, {
+      const created = await ctx.backend.createSession(finalName, projectDir, cmd, settingsResolver, {
         agentKind,
+        ...(body.restricted && { restricted: body.restricted }),
         parentSession: parentIdentity,
         initialPrompt,
       });
+      sessionId = created.wolfpackSessionId;
     } catch (e: unknown) {
+      if (e instanceof RestrictedPiError) {
+        return json(res, { error: e.message, code: SESSION_CREATE_ERROR.RESTRICTED_PI_UNAVAILABLE }, 503);
+      }
       if (e instanceof DuplicateSessionError) {
         return json(res, { error: "session exists", session: finalName, hint: "reconnect or choose a different name" }, 409);
       }
       throw e;
     }
     if (parentName) ctx.terminals.notifySubSessionOpened(parentName, finalName);
-    json(res, { ok: true, session: finalName });
+    json(res, { ok: true, session: finalName, ...(body.restricted && { sessionId }) });
   },
 
   "POST /api/session-create": async (req, res) => {
@@ -665,6 +683,8 @@ export function createProjectSettingsRoutes(ctx: ServerContext): Record<string, 
     if (
       !body
       || !isSessionCreateBody(body)
+      || (body.restricted && (body.harness !== AGENT_KIND.PI.id || body.taskWorker !== undefined
+        || body.initialPrompt !== undefined || body.plan !== undefined))
       || (body.harness !== undefined && !isCreatableHarness(body.harness))
       || (
         body.initialPrompt !== undefined
@@ -768,6 +788,7 @@ export function createProjectSettingsRoutes(ctx: ServerContext): Record<string, 
         project,
         projectDir,
         command: configuredCommand,
+        ...(body.restricted && { restricted: body.restricted }),
         initialPrompt,
         ...(taskWorker !== undefined && {
           taskWorker,
@@ -781,6 +802,9 @@ export function createProjectSettingsRoutes(ctx: ServerContext): Record<string, 
     } catch (error: unknown) {
       if (error instanceof TaskWorkerReadinessError) {
         return json(res, launchFailureBody(error), 503);
+      }
+      if (error instanceof RestrictedPiError) {
+        return json(res, { error: error.message, code: SESSION_CREATE_ERROR.RESTRICTED_PI_UNAVAILABLE }, 503);
       }
       if (error instanceof DuplicateSessionError) {
         return json(res, {

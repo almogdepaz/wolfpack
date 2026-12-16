@@ -221,6 +221,10 @@ Uninstall removes Wolfpack-managed files and the installer-created `/usr/local/b
 
 Wolfpack has no inter-session authorization layer. Anyone who can access its Tailnet/global endpoint can list and control visible sessions, and those sessions execute commands as the local user in selected project directories. Treat Wolfpack access as shell access to that machine.
 
+[Local ChatGPT account setup](session-control.md#local-chatgpt-account-setup-experimental-macos-and-linux) covers experimental sign-in, model listing and an optional plan-consuming probe for macOS and Linux. It is not required to install Wolfpack and does not yet supply inference to Pi.
+
+[Restricted Pi on Linux](session-control.md#restricted-pi-on-linux-experimental) is an experimental, opt-in boundary for one agent process tree, not for a person or device. It edits the approved checkout directly and does not disable host sessions.
+
 Keep Wolfpack private to a trusted Tailnet. If other people share the Tailnet, use Tailscale device/user ACLs and consider optional JWT authentication. Wolfpack has no hosted relay or managed account; Tailscale normally provides remote HTTPS access.
 
 For architecture and terminal ownership details, see the [README](../README.md). For failures after installation, use [troubleshooting](troubleshooting.md).

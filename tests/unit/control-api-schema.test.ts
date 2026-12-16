@@ -553,6 +553,19 @@ describe("control api schema compatibility samples", () => {
     }, artifact)).not.toEqual([]);
   });
 
+  test("restricted launches require an existing project and interactive Pi on both creation APIs", () => {
+    for (const [operation, field] of [["createSession", "cmd"], ["createTopLevelSession", "harness"]] as const) {
+      const request = httpRequest(operation);
+      const body = { project: "wolfpack", [field]: "pi", restricted: true };
+      expect(validate(request, body, artifact)).toEqual([]);
+      expect(validate(request, { projectDir: "/work", [field]: "pi", restricted: true }, artifact)).toEqual([]);
+      for (const extra of [{ [field]: "shell" }, { restricted: false }, { newProject: "new" }, { initialPrompt: "hello" }, { parentSession: "parent" }, { taskWorker: true }]) {
+        expect(validate(request, { ...body, ...extra }, artifact)).not.toEqual([]);
+      }
+      expect(validate(request, { project: "wolfpack", restricted: true }, artifact)).not.toEqual([]);
+    }
+  });
+
   test("create-session request requires project or newProject", () => {
     const request = httpRequest("createSession");
 

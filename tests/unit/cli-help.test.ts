@@ -328,6 +328,31 @@ describe("cli help dispatch", () => {
     expect(child.stderr).toBe("");
   });
 
+  test("ChatGPT account management is local-only and refuses unattended access", () => {
+    const help = runCli(["chatgpt", "--help"]);
+    expect(help.exitCode).toBe(0);
+    expect(help.stdout).toContain("wolfpack chatgpt login <profile>");
+    expect(help.stdout).toContain("not connected to Pi");
+    const remote = runCli(["--machine", "other", "chatgpt", "login", "lab"]);
+    expect(remote.exitCode).toBe(2);
+    expect(remote.stderr).toContain("--machine is not supported");
+    const unattended = runCli(["chatgpt", "login", "lab"]);
+    expect(unattended.exitCode).not.toBe(0);
+    expect(unattended.stderr).toContain("local terminal");
+    expect(runCli(["chatgpt", "logout", "../invalid"]).exitCode).toBe(2);
+  });
+
+  test("ChatGPT model check requires explicit plan usage and accepts no custom prompt", () => {
+    const help = runCli(["chatgpt", "--help"]);
+    expect(help.stdout).toContain("wolfpack chatgpt models <profile>");
+    expect(help.stdout).toContain("wolfpack chatgpt probe <profile> <model> --confirm-plan-usage");
+    expect(runCli(["chatgpt", "probe", "lab", "model"]).exitCode).toBe(2);
+    expect(runCli(["chatgpt", "probe", "lab", "model", "--confirm-plan-usage", "prompt"]).exitCode).toBe(2);
+    expect(runCli(["chatgpt", "probe", "lab", "model", "--confirm-plan-usage"]).stderr).toContain("local terminal");
+    expect(runCli(["chatgpt", "models", "lab"]).stderr).toContain("local terminal");
+    expect(runCli(["--machine", "other", "chatgpt", "models", "lab"]).exitCode).toBe(2);
+  });
+
   test("unknown top-level commands fail on stderr without starting the dashboard", () => {
     const child = runCli(["definitely-not-a-command"]);
 

@@ -234,6 +234,8 @@ const sessionPlanPathSchema: JsonSchema = {
   description: "Plan file path; relative paths resolve against the selected project directory.",
 };
 
+const restrictedPi = { const: true, description: "Experimental Linux restricted Pi launch; edits the host-configured project directly." };
+
 function sessionCreateRequestSchema(): JsonSchema {
   const ordinaryProperties = {
     harness: ref("CreatableHarness"),
@@ -264,6 +266,7 @@ function sessionCreateRequestSchema(): JsonSchema {
     properties: {
       project: ref("ProjectName"),
       ...ordinaryProperties,
+      restricted: restrictedPi,
       projectDir: ref("ProjectDirectory"),
       taskWorker: boolean("Opt into task endpoint readiness (Pi Tasks, or the Claude wolfpack-tasks plugin) before success is returned"),
       readinessTimeoutMs: taskWorkerProperties.readinessTimeoutMs,
@@ -274,6 +277,7 @@ function sessionCreateRequestSchema(): JsonSchema {
     not: { required: ["plan", "initialPrompt"] },
     oneOf: [
       existingProjectSelectorSchema(ordinaryProperties),
+      existingProjectSelectorSchema({ harness: { const: AGENT_KIND.PI.id }, restricted: restrictedPi }, ["harness", "restricted"]),
       object(taskWorkerProperties, ["projectDir", "taskWorker"]),
     ],
   };
@@ -742,6 +746,7 @@ export const controlApiSource: ControlApiSource = {
       wolfpackSessionName: ref("SessionName"),
       projectPath: string(),
       agentKind: string(),
+      restricted: { const: true, description: "Launched using the restricted Pi boundary" },
       createdAt: string(),
       restoredAt: string(),
       updatedAt: string(),
@@ -928,6 +933,7 @@ export const controlApiSource: ControlApiSource = {
       projectPath: string(),
       projectDir: string(),
       harness: string(),
+      restricted: restrictedPi,
       terminal: ref("SessionTerminalLiveness"),
       runtimeState: {
         ...ref("AgentRuntimeState"),
@@ -1500,7 +1506,7 @@ export const controlApiSource: ControlApiSource = {
       stable: true,
       auth: "jwt-when-configured",
       request: nextSessionNameSelectorSchema(),
-      response: object({ name: ref("SessionName") }, ["name"]),
+      response: object({ name: ref("SessionName"), restrictedPi: { const: true, description: "Host offers restricted Pi for this project; launch rechecks configuration" } }, ["name"]),
       errors: ["400 ErrorEnvelope", "404 ErrorEnvelope", "503 ErrorEnvelope"],
     },
     "POST /api/create": {
@@ -1512,6 +1518,7 @@ export const controlApiSource: ControlApiSource = {
           newProject: ref("ProjectName"),
           newProjectParent: ref("ProjectDirectory"),
           cmd: ref("Command"),
+          restricted: restrictedPi,
           sessionName: ref("SessionName"),
           parentSession: ref("SessionName"),
           initialPrompt: {
@@ -1526,10 +1533,16 @@ export const controlApiSource: ControlApiSource = {
           ],
         }),
         dependentRequired: { newProjectParent: ["newProject"] },
+        dependentSchemas: {
+          restricted: existingProjectSelectorSchema({
+            cmd: { const: AGENT_KIND.PI.id }, restricted: restrictedPi, sessionName: ref("SessionName"),
+          }, ["cmd"]),
+        },
       },
       response: object({
         ok: boolean(),
         session: ref("SessionName"),
+        sessionId: ref("SessionId"),
       }, ["ok", "session"]),
       errors: ["400 ErrorEnvelope", "404 ErrorEnvelope", "409 ErrorEnvelope", "503 ErrorEnvelope"],
     },
@@ -2093,6 +2106,7 @@ export const controlApiSource: ControlApiSource = {
       auth: "jwt-when-configured",
       query: object({
         session: ref("SessionName"),
+        sessionId: ref("SessionId"),
         reset: boolean(),
         token: string(),
       }, ["session"]),

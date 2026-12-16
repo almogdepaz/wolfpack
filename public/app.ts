@@ -1338,9 +1338,8 @@ function teardownTerminalForViewChange(previousView: string, nextView: string): 
   } else if (isGridActive()) {
     suspendGridMode();
   } else {
-    // Full-menu expansion suspends the viewer but can return to this exact session.
-    // Retain its UUID as for Settings; never reconstruct widget scope from a name.
-    destroyTerminal(nextView === "settings" || (nextView === "sessions" && state.sessionsExpanded));
+    // A suspended viewer must return to its UUID, not a replacement with the same name.
+    destroyTerminal(nextView === "settings" || isPickerView(nextView) || (nextView === "sessions" && state.sessionsExpanded));
   }
 }
 
@@ -1918,6 +1917,10 @@ function zeroSessionOnboardingHtml(machineUrl: string): string {
   </section>`;
 }
 
+function restrictedLabel(session: DelegationSessionLike): string {
+  return session.identity?.restricted === true ? '<span class="machine-chip">Restricted</span>' : "";
+}
+
 function renderDashboardSessionCardHtml(
   row: DelegationSessionRow<DelegationSessionLike>,
   machineUrl: string,
@@ -1936,7 +1939,7 @@ function renderDashboardSessionCardHtml(
     <button type="button" class="card-open" data-action="open-session" data-session="${escAttr(s.name)}" data-machine="${escAttr(machineUrl)}" aria-label="Open ${escAttr(s.name)}"${ordering.openAttributes}></button>
     ${harnessIconHtml(s.identity?.agentKind)}
     <div class="card-info">
-      <div class="card-name"><span class="card-name-text">${esc(s.name)}</span>${chip}${collapsible ? sidebarDelegationToggleHtml(row, machineUrl) : ""}</div>
+      <div class="card-name"><span class="card-name-text">${esc(s.name)}</span>${restrictedLabel(s)}${chip}${collapsible ? sidebarDelegationToggleHtml(row, machineUrl) : ""}</div>
       ${pinned ? "" : delegationParentMissingHtml(row)}
       <div class="card-preview">${esc(s.lastLine || "")}</div>
       <div class="card-meta"><span class="status st-${tier}" title="${escAttr(ui.title)}">${sessionStatusContent(s, machineUrl)}</span>${activityHtml(s)}</div>
@@ -2694,6 +2697,10 @@ function returnFromProjectPicker(): void {
   }
   if (state.viewBeforePicker === "terminal") {
     if (isDesktop() && hasPreservedGrid() && returnToTerminalView()) return;
+    if (state.termTarget && state.termTarget.session === state.currentSession && state.termTarget.machine === state.currentMachine) {
+      returnToTerminalView();
+      return;
+    }
     if (state.currentSession) {
       void openSession(state.currentSession, state.currentMachine || undefined);
       return;
@@ -3041,14 +3048,21 @@ async function showAgentPicker(): Promise<void> {
   nameInput.classList.remove("invalid");
   nameError.classList.remove("visible");
   await pickerLaunch.loadAgents(selectedPickerProject(), {
-    loaded: ({ suggestedName, cmds, defaultCmd }) => {
+    loaded: ({ suggestedName, cmds, defaultCmd, restrictedPi }) => {
       if (!nameInput.value.trim()) nameInput.value = suggestedName;
       el.innerHTML = cmds.map(cmd => `
     <button type="button" class="card" data-action="create-agent-session" data-command="${escAttr(cmd)}" aria-label="Start ${escAttr(cmd)}">
       <div class="dot ${cmd === defaultCmd ? "brand" : "green"}" title="${cmd === defaultCmd ? "default" : "agent"}"></div>
-      <div class="card-name">${esc(cmd)}</div>
+      <div class="card-name">${esc(cmd)}${restrictedPi && cmd === AGENT_KIND.PI.id ? " · Host" : ""}</div>
     </button>
-  `).join("");
+  `).join("") + (restrictedPi ? `
+    <button type="button" class="card" data-action="create-agent-session" data-command="pi" data-restricted aria-label="Start restricted Pi" aria-describedby="restricted-pi-scope">
+      <div class="dot green"></div>
+      <div class="card-info">
+        <div class="card-name">Pi · Restricted (experimental)</div>
+        <div class="card-meta" id="restricted-pi-scope">Edits live files. Private home, model socket only.</div>
+      </div>
+    </button>` : "");
     },
     failed: error => { el.innerHTML = `<div class="empty">${esc(errorMessage(error))}</div>`; },
   });
@@ -3343,7 +3357,7 @@ function showAgentAddError(msg: string): void {
   if (taskWorkerExtensionPolicy) taskWorkerExtensionPolicy.addEventListener("change", () => void saveTaskWorkerExtensionPolicySettings());
 })();
 
-async function createSessionWithAgent(cmd) {
+async function createSessionWithAgent(cmd: string, restricted: boolean) {
   const nameInput = document.getElementById("session-name-input") as HTMLInputElement;
   const sessionName = (nameInput.value || "").trim();
   if (sessionName && !/^[a-zA-Z0-9_-]+$/.test(sessionName)) return;
@@ -3353,17 +3367,18 @@ async function createSessionWithAgent(cmd) {
   createError.textContent = "";
   createError.classList.remove("visible");
   await pickerLaunch.createSession(selection, cmd, sessionName, {
-    created: session => {
+    restricted,
+    created: (session, sessionId) => {
       showTerminalLoading(sessionName || project);
       setState({ currentSession: session, currentMachine: machine });
       // Refresh session list in background so it doesn't block terminal init
       loadSessions(true).then(() => { loadSessionSwitcher(); renderSidebar(); });
       if (isGridActive()) {
         // Grid is active — add new session to grid instead of single-terminal
-        addToGrid(session, machine);
+        addToGrid(session, machine, sessionId);
       } else {
         destroyTerminal();
-        initTerminal();
+        initTerminal(undefined, sessionId ? { session, machine, sessionId } : null);
       }
     },
     failed: error => {
@@ -3395,6 +3410,7 @@ type TerminalTakeControlState = { displaced: boolean; autoTakeControl: boolean }
 
 interface SingleTerminalEntry {
   readonly key: TerminalPoolKey;
+  readonly sessionId?: string;
   readonly element: HTMLElement;
   readonly slowLoad: TerminalSlowLoadIndicator;
   readonly liveGate: TerminalLiveGate;
@@ -3745,6 +3761,7 @@ function createTerminalBootstrapController(
   let acknowledgementAttempted = false;
   return createPtyTerminalController({
     session,
+    sessionId: entry.sessionId,
     machine,
     scrollback: DESKTOP_TERMINAL_SCROLLBACK,
     prefillMode,
@@ -3873,6 +3890,8 @@ async function initTerminal(
   if (state.terminalController) return;
   if (inspectionTargetOverride !== undefined) state.termTarget = inspectionTargetOverride;
   const key = singleTerminalKey(state.currentSession, state.currentMachine);
+  const pooled = singleTerminalPool.get(key);
+  if (pooled && state.termTarget && pooled.sessionId !== state.termTarget.sessionId) singleTerminalPool.evictEntry(pooled);
   // Also releases a stale visible entry (grid paths clear
   // state.terminalController without the pool) before the hit lookup.
   if (showPooledTerminal(key)) return;
@@ -3885,6 +3904,7 @@ async function initTerminal(
   const { entry } = singleTerminalPool.open(key, () => {
     const created: SingleTerminalEntry = {
       key,
+      sessionId: inspectionTarget?.sessionId,
       element: container,
       slowLoad,
       liveGate: createTerminalLiveGate({
@@ -4240,7 +4260,12 @@ function renderDrawerList() {
   const focused = list.contains(document.activeElement) && document.activeElement instanceof HTMLElement
     ? Object.entries(document.activeElement.dataset) : null;
   const chipLabel = document.getElementById("chip-label");
-  if (chipLabel) chipLabel.textContent = state.currentSession || "";
+  if (chipLabel) {
+    const target = state.termTarget;
+    const current = target && groups.find(group => (group.machine.url || "") === target.machine)
+      ?.sessions.find(session => sessionIdentityId(session) === target.sessionId);
+    chipLabel.textContent = (state.currentSession || "") + (current?.identity?.restricted ? " · Restricted" : "");
+  }
   if (list.innerHTML === html) return;
   list.innerHTML = html;
   if (restoreOrganizationFocus) restoreOrganizationFocus();
@@ -4269,7 +4294,7 @@ function drawerItemHtml(row: DelegationSessionRow<DelegationSessionLike>, machin
   return `<div class="drawer-item-row" role="listitem">
     <button type="button" class="drawer-item${hierarchyClass}${isCurrent ? " current" : ""}" data-val="${escAttr(val)}"${isCurrent ? ' aria-current="page"' : ""}>
       <span class="dot ${isCurrent ? "active" : "inactive"}" title="${isCurrent ? "current session" : "other session"}"></span>
-      ${harnessIconHtml(session.identity?.agentKind)}<span class="drawer-item-name">${esc(session.name)}${stoppingSessions.has(stoppingSessionKey(machineUrl, sessionIdentityId(session))) ? " · Stopping…" : ""}</span>
+      ${harnessIconHtml(session.identity?.agentKind)}${restrictedLabel(session)}<span class="drawer-item-name">${esc(session.name)}${stoppingSessions.has(stoppingSessionKey(machineUrl, sessionIdentityId(session))) ? " · Stopping…" : ""}</span>
     </button>
     ${sidebarDelegationToggleHtml(row, machineUrl)}
     ${organizationHtml(session, machineUrl)}
@@ -5559,7 +5584,7 @@ function sidebarCardHtml(row: DelegationSessionRow<DelegationSessionLike>, machi
     <button type="button" class="card-open" data-action="open-session" data-session="${escAttr(s.name)}" data-machine="${machineUrlAttr}" aria-label="Open ${escAttr(s.name)}"${isActive ? ' aria-current="page"' : ''}${ordering.openAttributes}></button>
     <div class="dot ${ui.dot}" title="${ui.title}"></div>
     <div class="card-info">
-      <div class="card-name"><span class="card-name-text">${esc(s.name)}</span>${harnessIconHtml(s.identity?.agentKind)}${sidebarDelegationToggleHtml(row, machineUrl)}</div>
+      <div class="card-name"><span class="card-name-text">${esc(s.name)}</span>${restrictedLabel(s)}${harnessIconHtml(s.identity?.agentKind)}${sidebarDelegationToggleHtml(row, machineUrl)}</div>
       <div class="card-status"><span class="triage-badge ${ui.badge}">${ui.label}</span></div>
       ${delegationParentMissingHtml(row)}
       <div class="card-preview">${esc(lastLine)}</div>
@@ -5950,7 +5975,7 @@ function bindHtmlEventListeners(): void {
     retryMachine,
     selectProject,
     agentRemove: command => { void removeAgent(command); },
-    createAgentSession: command => { void createSessionWithAgent(command); },
+    createAgentSession: createSessionWithAgent,
     agentToggle: (command, enabled) => { void toggleAgentEnabled(command, enabled); },
     toggleGrid: (session, machine, event) => {
       const adding = !isSessionInGrid(session, machine);

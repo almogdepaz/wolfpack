@@ -153,6 +153,18 @@ function runTaskWorkerPolicyFile(policyPath: string): ReturnType<typeof Bun.spaw
 }
 
 describe("session control cli parsing", () => {
+  test("--restricted is explicit top-level interactive Pi only", () => {
+    const args = ["create", "wolfpack", "--harness", "pi", "--restricted"];
+    expect(parseSessionCommand(args)).toMatchObject({ ok: true, action: "create", harness: "pi", restricted: true });
+    for (const invalid of [
+      ["create", "wolfpack", "--restricted"],
+      ["create", "wolfpack", "--harness", "claude", "--restricted"],
+      ["open", "wolfpack", "--harness", "pi", "--restricted"],
+      ["create", "--project-dir", "/tmp/project", "--harness", "pi", "--task-worker", "--restricted"],
+      [...args, "--prompt", "hello"], [...args, "--plan", "plan.md"], [...args, "--restricted"],
+    ]) expect(parseSessionCommand(invalid).ok).toBe(false);
+  });
+
   test("parses open with project and json output", () => {
     expect(parseSessionCommand(["open", "wolfpack", "--json"])).toEqual({
       ok: true,
