@@ -900,6 +900,32 @@ test("restricted Pi creation pins the new terminal to the returned ID before ref
   await expect.poll(() => sockets.find(url => url.searchParams.get("session") === "alpha")?.searchParams.get("sessionId")).toBe("restricted-id");
 });
 
+test("project picker sends the displayed ChatGPT approval only for the plan button", async ({ page }) => {
+  const requests: unknown[] = [];
+  const id = "321afaae-5741-474a-864c-b972fb3b0459";
+  await page.route("**/api/projects", route => route.fulfill({ json: { projects: ["alpha"] } }));
+  await page.route("**/api/settings", route => route.fulfill({ json: { effective: { cmds: ["pi"], agentCmd: "pi" } } }));
+  await page.route(/\/api\/next-session-name\?project=/, route => route.fulfill({ json: {
+    name: "alpha", restrictedPi: true, chatgptApproval: { id, model: "test-model" },
+  } }));
+  await page.route("**/api/create", route => {
+    requests.push(route.request().postDataJSON());
+    return route.fulfill({ status: 503, json: { error: "Approval expired" } });
+  });
+  await page.goto(srv.baseUrl);
+  await openProjectPickerFromUi(page);
+  await page.locator("#project-list .card", { hasText: "alpha" }).click();
+  const plan = page.getByRole("button", { name: "Start restricted Pi with ChatGPT" });
+  await expect(plan).toContainText("test-model");
+  await expect(plan).toContainText("plan usage");
+  await plan.click();
+  await expect(page.locator("#agent-create-error")).toContainText("Approval expired");
+  const request = { project: "alpha", cmd: "pi", sessionName: "alpha", restricted: true };
+  expect(requests).toEqual([{ ...request, chatgptApproval: id }]);
+  await page.getByRole("button", { name: "Start restricted Pi", exact: true }).click();
+  await expect.poll(() => requests).toEqual([{ ...request, chatgptApproval: id }, request]);
+});
+
 test("project picker keeps restricted Pi separate from host Pi after a launch failure", async ({ page }) => {
   const requests: unknown[] = [];
   await page.route("**/api/projects", route => route.fulfill({ json: { projects: ["alpha"] } }));

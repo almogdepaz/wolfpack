@@ -153,6 +153,16 @@ function runTaskWorkerPolicyFile(policyPath: string): ReturnType<typeof Bun.spaw
 }
 
 describe("session control cli parsing", () => {
+  test("--chatgpt-approval requires a single explicit restricted launch and a complete approval ID", () => {
+    const id = "321afaae-5741-474a-864c-b972fb3b0459";
+    const args = ["create", "wolfpack", "--harness", "pi", "--restricted"];
+    expect(parseSessionCommand([...args, "--chatgpt-approval", id])).toMatchObject({ ok: true, restricted: true, chatgptApproval: id });
+    for (const invalid of [args.slice(0, -1).concat("--chatgpt-approval", id), [...args, "--chatgpt-approval"],
+      [...args, "--chatgpt-approval", "invalid"], [...args, "--chatgpt-approval", id, "--chatgpt-approval", id]]) {
+      expect(parseSessionCommand(invalid).ok).toBe(false);
+    }
+  });
+
   test("--restricted is explicit top-level interactive Pi only", () => {
     const args = ["create", "wolfpack", "--harness", "pi", "--restricted"];
     expect(parseSessionCommand(args)).toMatchObject({ ok: true, action: "create", harness: "pi", restricted: true });

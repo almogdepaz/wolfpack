@@ -74,7 +74,7 @@ import {
 } from "../agent-kind.js";
 import { SHELL } from "./shell.js";
 import { RestrictedPiError, restrictedPiCommand, type RestrictedPlanBinding } from "./restricted-pi.js";
-import type { RestrictedPlanTrial } from "./restricted-plan.js";
+import { openApprovedPlan, type RestrictedPlanHost, type RestrictedPlanTrial } from "./restricted-plan.js";
 import { CLAUDE_INTEGRATION } from "../claude-integration.js";
 import { claudeTaskIntegrationState } from "../config.js";
 import { cleanupCreatedSession, taskWorkerHarness } from "./task-worker-readiness.js";
@@ -141,8 +141,9 @@ const DEFAULT_COLS = 120;
 const DEFAULT_ROWS = 40;
 
 export interface BrokerBackendOptions {
-  /** One explicitly provisioned offline trial. No automatic sign-in or server default. */
+  /** Synthetic pre-provisioned trials are separate from operator-approved launches. */
   readonly restrictedPlanTrial?: RestrictedPlanTrial;
+  readonly restrictedPlanHost?: RestrictedPlanHost;
   readonly claudeManagedSettingsDropIn?: ClaudeManagedSettingsDropIn;
   readonly childEvents?: ReturnType<typeof createChildEvents>;
   readonly sessionDeath?: ReturnType<typeof createSessionDeath>;
@@ -652,6 +653,8 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
   private killSequence = 0;
   private brokerUnavailableTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly claudeTaskIntegration: () => boolean;
+  private planTrial?: RestrictedPlanTrial;
+  private pendingPlan?: AbortController;
   private identityStore?: SessionIdentityStore;
   readonly childEvents: ReturnType<typeof createChildEvents>;
   readonly sessionDeath: ReturnType<typeof createSessionDeath>;
@@ -666,6 +669,7 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
     private readonly emitEvent: typeof publishEvent = publishEvent,
     private readonly options: BrokerBackendOptions = {},
   ) {
+    this.planTrial = options.restrictedPlanTrial;
     this.claudeTaskIntegration = options.claudeTaskIntegration ?? (() => claudeTaskIntegrationState(options.claudeManagedSettingsDropIn).on);
     this.client = client;
     this.childEvents = options.childEvents ?? createChildEvents();
@@ -689,7 +693,7 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
     const inboxParents = this.childEvents.inbox.parents();
     const tableMark = this.sessionDeath.sessionTableMark();
     const killsBeforeRead = this.killSequence;
-    const trial = this.options.restrictedPlanTrial;
+    const trial = this.planTrial;
     const trialIdBeforeRead = trial?.sessionId;
     const sessions = await this.brokerSessions();
     const identitySessions: Array<{
@@ -916,6 +920,29 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
     };
   }
 
+  revokeRestrictedPlan(): void {
+    this.pendingPlan?.abort();
+    this.planTrial?.close();
+  }
+
+  private async claimPlan(cwd: string, id: string) {
+    const host = this.options.restrictedPlanHost;
+    if (!host || process.platform !== "linux") throw new RestrictedPiError("ChatGPT launches are unavailable on this server.");
+    if (this.pendingPlan || (this.planTrial && !this.planTrial.closed)) {
+      throw new RestrictedPiError("A restricted ChatGPT session is already active. Stop it before starting another.");
+    }
+    // Reserve before the first await; a disconnect also cancels a launch waiting on the keyring.
+    const pending = this.pendingPlan = new AbortController();
+    try {
+      const opened = await openApprovedPlan(cwd, id, host, pending.signal);
+      if (opened.trial.closed) throw new RestrictedPiError("ChatGPT launch cancelled.");
+      this.planTrial = opened.trial;
+      return opened;
+    } finally {
+      this.pendingPlan = undefined;
+    }
+  }
+
   async createSession(
     name: string,
     cwd: string,
@@ -923,9 +950,17 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
     loadSettings: () => { agentCmd: string },
     options?: SessionLaunchOptions,
   ): Promise<PublicSessionIdentity> {
-    const trial = options?.restricted ? this.options.restrictedPlanTrial : undefined;
+    if (options?.chatgptApproval !== undefined && !options.restricted) {
+      throw new RestrictedPiError("ChatGPT approval requires restricted Pi.");
+    }
+    if (options?.restricted && (cmd !== AGENT_KIND.PI.id || (options.agentKind ?? cmd) !== AGENT_KIND.PI.id
+      || options.parentSession || options.taskWorker || options.model !== undefined || options.initialPrompt !== undefined)) {
+      throw new RestrictedPiError("Restricted sessions require interactive top-level Pi.");
+    }
     // Only the caller that claimed this capability can revoke it on a failed launch.
-    const binding = trial?.claim();
+    const approved = options?.chatgptApproval !== undefined ? await this.claimPlan(cwd, options.chatgptApproval) : undefined;
+    const trial = approved?.trial ?? (options?.restricted ? this.options.restrictedPlanTrial : undefined);
+    const binding = approved?.binding ?? trial?.claim();
     let created: BrokerSessionInfo | undefined;
     try {
       const { session, agentCmd, agentKind } = await this.launchSession(name, cwd, cmd, loadSettings, options, binding);
@@ -960,10 +995,6 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
     const agentKind = options?.agentKind ?? inferAgentKind(agentCmd);
     let launch: { command: string[]; env: Array<[string, string]> };
     if (options?.restricted) {
-      if (cmd !== AGENT_KIND.PI.id || agentKind !== AGENT_KIND.PI.id || options.parentSession || options.taskWorker
-        || options.model !== undefined || options.initialPrompt !== undefined) {
-        throw new Error("restricted sessions require interactive top-level Pi");
-      }
       // The broker must exec the boundary itself, never a host login shell or fallback.
       launch = {
         command: await restrictedPiCommand(cwd, binding),
@@ -1025,7 +1056,7 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
   }
 
   async killSessionById(id: string): Promise<SessionKillDisposition> {
-    const trial = this.options.restrictedPlanTrial;
+    const trial = this.planTrial;
     if (trial?.sessionId === id) trial.close();
     // SIGHUP (1) - interactive bash ignores SIGTERM, but SIGHUP propagates to
     // the foreground process group via the controlling PTY and reliably tears
@@ -1864,7 +1895,7 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
       case "session_exited": {
         const id = typeof event.session_id === "string" ? event.session_id : undefined;
         if (!id) return;
-        const trial = this.options.restrictedPlanTrial;
+        const trial = this.planTrial;
         if (trial?.sessionId === id) trial.close();
         const info = this.idToInfo.get(id);
         if (info) info.alive = false;
@@ -1977,7 +2008,7 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
   /** Wired to the broker client's onDisconnect; starts the grace window. */
   handleBrokerDisconnected(): void {
     // Unlike viewers, model authority cannot survive loss of the control connection.
-    this.options.restrictedPlanTrial?.close();
+    this.revokeRestrictedPlan();
     if (this.brokerUnavailableTimer) return;
     this.brokerUnavailableTimer = setTimeout(() => {
       this.brokerUnavailableTimer = null;

@@ -1,12 +1,13 @@
 import { expect, test } from "bun:test";
 import { once } from "node:events";
-import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { resolve } from "node:path";
 import { BrokerClient } from "../../src/broker/client";
 import { BrokerBackend } from "../../src/server/broker-backend";
 import { RestrictedPiError, restrictedPiCommand } from "../../src/server/restricted-pi";
-import { openRestrictedPlanTrial } from "../../src/server/restricted-plan";
+import { openRestrictedPlanTrial, type RestrictedPlanHost } from "../../src/server/restricted-plan";
+import { createPlanApproval } from "../../src/chatgpt/approval";
 import { createTopLevelSession } from "../../src/server/session-create";
 import { SessionIdentityStore } from "../../src/server/session-identity";
 
@@ -225,6 +226,17 @@ test.skipIf(!supported)("a Responses policy requires a matching private launch b
     const command = await restrictedPiCommand(projectDir, binding);
     expect(command.slice(-3)).toEqual(["run", binding.model, "openai-responses"]);
     expect(command).not.toContain(binding.profile);
+    const identity = (path: string) => {
+      const stat = statSync(path, { bigint: true });
+      return `${stat.dev}:${stat.ino}`;
+    };
+    const approved = { ...binding, piPackageDir, projectIdentity: identity(projectDir), packageIdentity: identity(piPackageDir) };
+    delete process.env.WOLFPACK_RESTRICTED_PI_CONFIG;
+    expect((await restrictedPiCommand(projectDir, approved)).slice(-1)).toEqual(["openai-responses"]);
+    for (const changed of [{ projectIdentity: "old" }, { packageIdentity: "old" }]) {
+      await expect(restrictedPiCommand(projectDir, { ...approved, ...changed })).rejects.toThrow(RestrictedPiError);
+    }
+    process.env.WOLFPACK_RESTRICTED_PI_CONFIG = config;
     writeFileSync(config, JSON.stringify({ ...policy, modelSocket }));
     await expect(restrictedPiCommand(projectDir, binding)).rejects.toThrow(RestrictedPiError);
   } finally {
@@ -236,14 +248,12 @@ test.skipIf(!supported)("a Responses policy requires a matching private launch b
 });
 
 // The provider and keyring are the only simulated parts of the Responses trial.
-async function offlinePlan(root: string, projectDir: string, model: string, calls: string[]) {
+function offlinePlan(root: string, model: string, calls: string[]) {
   const directory = `${root}/account`;
-  mkdirSync(directory);
+  mkdirSync(directory, { mode: 0o700 });
   writeFileSync(`${directory}/host.json`, JSON.stringify(`urn:uuid:${crypto.randomUUID()}`));
   const stalled: AbortSignal[] = [];
-  const trial = await openRestrictedPlanTrial({
-    projectDir, model, profile: "trial", signal: new AbortController().signal,
-    host: {
+  const host: RestrictedPlanHost = {
       directory,
       secrets: {
         async get() { return JSON.stringify({
@@ -279,10 +289,57 @@ async function offlinePlan(root: string, projectDir: string, model: string, call
         ];
         return new Response(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join(""), { headers: { "content-type": "text/event-stream" } });
       },
-    },
-  });
-  return { trial, stalled };
+  };
+  return { host, stalled };
 }
+
+test.skipIf(process.platform !== "linux")("a disconnect during plan admission burns only that approval and cannot start Pi", async () => {
+  const root = mkdtempSync("/tmp/wp-plan-admit-");
+  const projectDir = `${root}/checkout`;
+  const piPackageDir = `${root}/pi`;
+  const { host } = offlinePlan(root, "fixture", []);
+  const client = new BrokerClient({ socketPath: `${root}/unused.sock` });
+  const backend = new BrokerBackend(client, undefined, { restrictedPlanHost: host });
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const approve = () => createPlanApproval({ projectDir, piPackageDir, profile: "trial", model: "fixture" }, {
+    ...host, async open() { throw Error("unexpected login"); },
+  });
+  try {
+    mkdirSync(projectDir);
+    mkdirSync(`${piPackageDir}/dist/bundle`, { recursive: true });
+    writeFileSync(`${piPackageDir}/dist/bundle/cli.js`, "");
+    const approval = await approve();
+    const get = host.secrets.get;
+    host.secrets = { ...host.secrets, async get(key) {
+      entered.resolve();
+      await release.promise;
+      return get(key);
+    } };
+    const launch = () => backend.createSession("trial", projectDir, "pi", () => ({ agentCmd: "pi" }), {
+      restricted: true, chatgptApproval: approval.id,
+    });
+    await expect(backend.createSession("bad", projectDir, "pi", () => ({ agentCmd: "pi" }), {
+      restricted: true, chatgptApproval: approval.id, initialPrompt: "not permitted",
+    })).rejects.toThrow("interactive top-level Pi");
+    const first = launch();
+    await entered.promise;
+    await expect(launch()).rejects.toThrow("already active");
+    backend.handleBrokerDisconnected();
+    // The OS read can remain pending after disconnect. Do not wait for an unlock dialog.
+    await expect(Promise.race([first, Bun.sleep(300).then(() => "still pending")])).rejects.toThrow("ChatGPT approval unavailable");
+    expect(existsSync(`${host.directory}/account.lock`)).toBe(false);
+    release.resolve();
+    backend.handleBrokerConnected();
+    await expect(launch()).rejects.toThrow("ChatGPT approval unavailable");
+    expect((await approve()).id).not.toBe(approval.id);
+  } finally {
+    release.resolve();
+    backend.revokeRestrictedPlan();
+    client.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 for (const failure of ["activation", "identity"]) test.skipIf(!supported)(`an interrupted trial ${failure} rolls back the exact broker session`, async () => {
   const root = mkdtempSync("/tmp/wp-plan-launch-");
@@ -292,7 +349,8 @@ for (const failure of ["activation", "identity"]) test.skipIf(!supported)(`an in
   const config = `${root}/config.json`;
   const original = process.env.WOLFPACK_RESTRICTED_PI_CONFIG;
   const model = "fixture";
-  const { trial } = await offlinePlan(root, projectDir, model, []);
+  const { host } = offlinePlan(root, model, []);
+  const trial = await openRestrictedPlanTrial({ projectDir, model, profile: "trial", signal: new AbortController().signal, host });
   const proc = privateBroker(root, socketPath);
   const client = new BrokerClient({ socketPath });
   try {
@@ -346,7 +404,7 @@ for (const protocol of ["completions", "responses"]) test.skipIf(!installedPi)(`
   const model = "offline-fixture";
   const original = process.env.WOLFPACK_RESTRICTED_PI_CONFIG;
   const calls: string[] = [];
-  const plan = protocol === "responses" ? await offlinePlan(root, projectDir, model, calls) : undefined;
+  const plan = protocol === "responses" ? offlinePlan(root, model, calls) : undefined;
   const endpoint = plan ? undefined : Bun.serve({ unix: modelSocket, async fetch(request) {
     const { model: requested, stream, messages } = await request.json();
     if (request.method !== "POST" || new URL(request.url).pathname !== "/v1/chat/completions" || requested !== model || !stream) {
@@ -369,12 +427,13 @@ for (const protocol of ["completions", "responses"]) test.skipIf(!installedPi)(`
   const proc = privateBroker(root, socketPath);
   let client = new BrokerClient({ socketPath });
   const owner = client;
+  let ownerBackend: BrokerBackend | undefined;
   async function connect() {
     client.start();
     await until(() => client.isConnected());
     const identities = new SessionIdentityStore(undefined, "memory");
     return new BrokerBackend(client, undefined, {
-      sessionIdentityStore: () => identities, restrictedPlanTrial: client === owner ? plan?.trial : undefined,
+      sessionIdentityStore: () => identities, restrictedPlanHost: client === owner ? plan?.host : undefined,
     });
   }
   async function turn(id: string, prompt: string, reply: string) {
@@ -391,13 +450,21 @@ for (const protocol of ["completions", "responses"]) test.skipIf(!installedPi)(`
   }
   try {
     mkdirSync(projectDir);
-    const route = plan ? { chatgptProfile: "trial" } : { modelSocket };
-    writeFileSync(config, JSON.stringify({ projectDir, piPackageDir: installedPi, ...route, model }), { mode: 0o600 });
-    process.env.WOLFPACK_RESTRICTED_PI_CONFIG = config;
+    let chatgptApproval: string | undefined;
+    if (plan) {
+      delete process.env.WOLFPACK_RESTRICTED_PI_CONFIG;
+      chatgptApproval = (await createPlanApproval({ profile: "trial", model, projectDir, piPackageDir: installedPi! }, {
+        ...plan.host, async open() { throw Error("unexpected login"); },
+      })).id;
+    } else {
+      writeFileSync(config, JSON.stringify({ projectDir, piPackageDir: installedPi, modelSocket, model }), { mode: 0o600 });
+      process.env.WOLFPACK_RESTRICTED_PI_CONFIG = config;
+    }
     await until(() => existsSync(socketPath));
     const backend = await connect();
+    ownerBackend = backend;
     const { sessionId } = await createTopLevelSession({
-      backend, project: "checkout", projectDir, command: "pi", restricted: true, loadSettings: () => ({ agentCmd: "shell" }),
+      backend, project: "checkout", projectDir, command: "pi", restricted: true, chatgptApproval, loadSettings: () => ({ agentCmd: "shell" }),
     });
     await turn(sessionId, "Edit the fixture", "OfflineReply2");
     expect(readFileSync(`${projectDir}/edited.txt`, "utf8")).toBe("written by restricted Pi");
@@ -410,7 +477,9 @@ for (const protocol of ["completions", "responses"]) test.skipIf(!installedPi)(`
     await turn(sessionId, "Continue", "OfflineReply3");
     expect(calls).toEqual(["user", "tool", "user"]);
     if (plan) {
-      expect(plan.trial.sessionId).toBe(sessionId);
+      await expect(backend.createSession("replay", projectDir, "pi", () => ({ agentCmd: "pi" }), {
+        restricted: true, chatgptApproval,
+      })).rejects.toThrow(RestrictedPiError);
       client.writeInput(sessionId, Buffer.from("Cancel this turn\r"));
       await until(() => plan.stalled.length === 1);
       client.writeInput(sessionId, Buffer.from("\x1b"));
@@ -423,7 +492,7 @@ for (const protocol of ["completions", "responses"]) test.skipIf(!installedPi)(`
     } else await recovered.killSessionById(sessionId);
     await until(async () => !(await recovered.list()).length);
   } finally {
-    plan?.trial.close();
+    ownerBackend?.handleBrokerDisconnected();
     if (owner !== client) owner.close();
     client.close();
     proc.kill();

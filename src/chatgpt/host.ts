@@ -21,6 +21,7 @@ const CALLBACK = "/auth/callback";
 const SERVICE = "io.github.almogdepaz.wolfpack.chatgpt";
 /** Refresh before use when less than this remains, so one bounded listing or probe cannot outlive the token. */
 const REFRESH_MARGIN_MS = 5 * 60_000;
+const PLAN_KEYRING_READ_TIMEOUT_MS = 15_000;
 const PLAN_DISABLED = "ChatGPT plan access is not enabled for this profile. Run login again to request it.";
 const REFRESH_UNCERTAIN = "ChatGPT renewal could not be confirmed. Disconnect the app in ChatGPT settings, then sign in again.";
 
@@ -170,6 +171,23 @@ async function rotate(key: AccountKey, account: Grant & { refreshToken: string }
   return grant;
 }
 
+/** A stalled unlock prompt must not hold the server's launch slot or account lock.
+ * Only race the read, never a rotation or write that may still commit after cancellation. */
+async function readPlanAccount(key: AccountKey, { secrets, signal, timeoutMs }: HostOptions) {
+  signal?.throwIfAborted();
+  const stop = Promise.withResolvers<never>();
+  const cancel = () => stop.reject(signal?.reason);
+  signal?.addEventListener("abort", cancel, { once: true });
+  const timer = setTimeout(() => stop.reject(new AccountError("OS keyring timed out. Check that it is unlocked.")),
+    timeoutMs ?? PLAN_KEYRING_READ_TIMEOUT_MS);
+  try {
+    return readAccount(await Promise.race([secrets.get(key), stop.promise]));
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", cancel);
+  }
+}
+
 /**
  * Trusted host-only plan use for one bounded operation, such as listing models or one short probe.
  * Requires a saved, verified plan grant; never signs in or falls back to another credential. The account
@@ -187,7 +205,7 @@ export async function withPlanAccess<T>(
     const hostId = readHostId(options.directory);
     if (!hostId) throw new AccountError(signedOut);
     const key = { service: SERVICE, name: `${hostId}:${profile}` };
-    const account = readAccount(await options.secrets.get(key));
+    const account = await readPlanAccount(key, options);
     if (!account || !("idToken" in account)) throw new AccountError(signedOut);
     // Refresh retains the verified ID token; a new interactive login has a fresh nonce.
     const login = createHash("sha256").update(account.idToken).digest("base64url");

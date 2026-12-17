@@ -59,12 +59,17 @@ export interface RestrictedPlanBinding {
   readonly modelSocket: string;
 }
 
-async function loadPolicy(projectDir: string, binding?: RestrictedPlanBinding) {
+type ApprovedBinding = RestrictedPlanBinding & {
+  readonly piPackageDir: string;
+  readonly projectIdentity: string;
+  readonly packageIdentity: string;
+};
+
+type LaunchBinding = RestrictedPlanBinding | ApprovedBinding;
+
+async function configuredPolicy(projectDir: string, owner: bigint, binding?: RestrictedPlanBinding) {
   const file = process.env.WOLFPACK_RESTRICTED_PI_CONFIG;
   if (!file) throw new RestrictedPiError("Restricted Pi is not configured on this server.");
-  if (process.platform !== "linux") throw new RestrictedPiError("Restricted Pi requires Linux.");
-
-  const owner = BigInt(process.geteuid!());
   const config = await source(file);
   requireSafe(config.isFile() && config.uid === owner && config.nlink === 1n && (config.mode & 0o077n) === 0n && config.size <= 16384n);
   await checkParent(file, owner);
@@ -76,7 +81,18 @@ async function loadPolicy(projectDir: string, binding?: RestrictedPlanBinding) {
       && binding.profile === data.chatgptProfile && !Object.hasOwn(data, "modelSocket"));
   }
   const modelSocket = binding ? binding.modelSocket : data.modelSocket;
-  requireSafe(typeof piPackageDir === "string" && typeof modelSocket === "string");
+  requireSafe(typeof piPackageDir === "string" && typeof modelSocket === "string" && typeof model === "string");
+  return { piPackageDir, modelSocket, model, file };
+}
+
+async function loadPolicy(projectDir: string, binding?: LaunchBinding) {
+  if (process.platform !== "linux") throw new RestrictedPiError("Restricted Pi requires Linux.");
+  const owner = BigInt(process.geteuid!());
+  // An approval supplies its own pinned runtime, never a mix of two policies.
+  const approval = binding && "piPackageDir" in binding ? binding : undefined;
+  if (approval) requireSafe(approval.projectDir === projectDir);
+  const { piPackageDir, modelSocket, model, file } = approval
+    ? { ...approval, file: undefined } : await configuredPolicy(projectDir, owner, binding);
   requireSafe(typeof model === "string" && /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}$/.test(model));
 
   const project = await source(projectDir);
@@ -92,7 +108,7 @@ async function loadPolicy(projectDir: string, binding?: RestrictedPlanBinding) {
   const devDir = process.env.WOLFPACK_DEV_DIR || DEV_DIR;
   const controls = await hostPaths([defaultBrokerSocketPath(), process.env.WOLFPACK_BROKER_SOCKET, process.env.SSH_AUTH_SOCK]);
   requireSafe(!controls.includes(modelSocket) && !contains(state, modelSocket));
-  requireSafe(!systemDirs.some(dir => contains(dir, file) || contains(dir, modelSocket)));
+  requireSafe(!systemDirs.some(dir => (file && contains(dir, file)) || contains(dir, modelSocket)));
   const privatePaths = await hostPaths([
     state, join(home, ".wolfpack"), join(devDir, ".wolfpack"), join(home, ".pi"), join(home, ".ssh"), process.env.PI_CODING_AGENT_DIR,
     process.env.WOLFPACK_SESSION_IDENTITY_PATH, process.env.WOLFPACK_SETTINGS_PATH, process.env.WOLFPACK_TASK_RELAY_ROOT,
@@ -100,12 +116,12 @@ async function loadPolicy(projectDir: string, binding?: RestrictedPlanBinding) {
   const roots = [projectDir, piPackageDir];
   for (const dir of roots) {
     requireSafe(dir.split("/").length >= 4 && !/^\/(usr|etc|proc|sys|dev|boot|run|var|root)(\/|$)/.test(dir));
-    requireSafe(![home, file, modelSocket, devDir, ...controls].some(p => contains(dir, resolve(p))));
+    requireSafe(![home, file ?? process.env.WOLFPACK_RESTRICTED_PI_CONFIG, modelSocket, devDir, ...controls].some(p => p && contains(dir, resolve(p))));
     requireSafe(!privatePaths.some(p => contains(dir, p) || contains(p, dir)));
   }
   requireSafe(!contains(projectDir, piPackageDir) && !contains(piPackageDir, projectDir));
   requireSafe(!contains(home, projectDir) || !relative(home, projectDir).startsWith("."));
-  await checkMounts([...roots, file, modelSocket]);
+  await checkMounts([...roots, ...(file ? [file] : []), modelSocket]);
 
   // Never give bwrap a project-controlled host path as the source of another bind.
   const git = await lstat(join(projectDir, ".git")).catch((err: NodeJS.ErrnoException) => {
@@ -117,6 +133,7 @@ async function loadPolicy(projectDir: string, binding?: RestrictedPlanBinding) {
 
   // Pin what the broker must actually mount, not just the names we checked here.
   const identity = [project, pkg, socket].map(s => `${s.dev}:${s.ino}`);
+  if (approval) requireSafe(approval.projectIdentity === identity[0] && approval.packageIdentity === identity[1]);
   return { piPackageDir, modelSocket, model, mask, identity };
 }
 
@@ -130,7 +147,7 @@ export async function restrictedPiConfigured(projectDir: string): Promise<boolea
   }
 }
 
-async function command(projectDir: string, binding?: RestrictedPlanBinding): Promise<string[]> {
+async function command(projectDir: string, binding?: LaunchBinding): Promise<string[]> {
   const { piPackageDir, modelSocket, model, mask, identity } = await loadPolicy(projectDir, binding);
   const base = [
     // --clearenv alone leaks the broker's original environment in /proc/1/environ.
@@ -153,7 +170,7 @@ async function command(projectDir: string, binding?: RestrictedPlanBinding): Pro
   return [...base, "run", model, binding ? "openai-responses" : "openai-completions"];
 }
 
-export async function restrictedPiCommand(projectDir: string, binding?: RestrictedPlanBinding): Promise<string[]> {
+export async function restrictedPiCommand(projectDir: string, binding?: LaunchBinding): Promise<string[]> {
   try {
     return await command(projectDir, binding);
   } catch (error) {

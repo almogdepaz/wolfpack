@@ -1,4 +1,5 @@
 import { AGENT_KIND } from "../src/agent-kind";
+import { CHATGPT_APPROVAL_ID } from "../src/session-create-contract";
 
 interface PickerSelection {
   readonly machine: string;
@@ -11,6 +12,7 @@ interface PickerSelection {
 interface PickerAgents {
   readonly suggestedName: string;
   readonly restrictedPi?: true;
+  readonly chatgptApproval?: { readonly id: string; readonly model: string };
   readonly cmds: readonly string[];
   readonly defaultCmd: string | undefined;
 }
@@ -75,7 +77,7 @@ export function createPickerLaunchFlow(deps: PickerLaunchDependencies) {
         value => ({ status: "fulfilled" as const, value }),
         () => ({ status: "rejected" as const }),
       );
-      let nameData: { readonly name?: string; readonly restrictedPi?: boolean };
+      let nameData: { readonly name?: string; readonly restrictedPi?: boolean; readonly chatgptApproval?: PickerAgents["chatgptApproval"] };
       try {
         nameData = await deps.api<typeof nameData>(
           "/next-session-name?" + projectQuery, undefined, machine,
@@ -94,9 +96,13 @@ export function createPickerLaunchFlow(deps: PickerLaunchDependencies) {
       }
       // Effective commands are already filtered to enabled agents by the host.
       const effective = settingsResult.value.effective;
+      const offerPi = !isNewProject && effective?.cmds?.includes(AGENT_KIND.PI.id);
+      const approval = nameData.chatgptApproval;
       ui.loaded({
         suggestedName: nameData.name || project,
-        ...(!isNewProject && nameData.restrictedPi === true && effective?.cmds?.includes(AGENT_KIND.PI.id) && { restrictedPi: true as const }),
+        ...(offerPi && nameData.restrictedPi === true && { restrictedPi: true as const }),
+        ...(offerPi && approval && typeof approval.id === "string" && CHATGPT_APPROVAL_ID.test(approval.id)
+          && typeof approval.model === "string" && approval.model && { chatgptApproval: approval }),
         cmds: effective?.cmds || [AGENT_KIND.SHELL.id],
         defaultCmd: effective?.agentCmd,
       });
@@ -125,6 +131,7 @@ export function createPickerLaunchFlow(deps: PickerLaunchDependencies) {
 
     async createSession(selection: PickerSelection, cmd: string, sessionName: string, ui: {
       readonly restricted?: boolean;
+      readonly chatgptApproval?: string;
       created: (session: string, sessionId?: string) => void;
       failed: (error: unknown) => void;
     }): Promise<void> {
@@ -140,6 +147,7 @@ export function createPickerLaunchFlow(deps: PickerLaunchDependencies) {
             : projectDir ? { projectDir } : { project }),
           cmd,
           ...(ui.restricted && { restricted: true }),
+          ...(ui.chatgptApproval !== undefined && { chatgptApproval: ui.chatgptApproval }),
           sessionName: sessionName || undefined,
         };
         const data = await deps.api<{ readonly session?: string; readonly sessionId?: string }>("/create", {

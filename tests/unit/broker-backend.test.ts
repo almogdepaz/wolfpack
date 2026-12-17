@@ -825,6 +825,14 @@ describe("BrokerBackend.inspectSession", () => {
 });
 
 describe("BrokerBackend.createSession", () => {
+  test("a ChatGPT approval cannot be attached to a host session", async () => {
+    client.setHandler("create_session", () => okResp({ session: sessionInfo() }));
+    await expect(backend.createSession("test", "/tmp/work", "pi", loadSettings, {
+      chatgptApproval: "321afaae-5741-474a-864c-b972fb3b0459",
+    })).rejects.toThrow();
+    expect(client.requests.some(r => r.method === "create_session")).toBe(false);
+  });
+
   test("restricted Pi cannot fall through to the host shell when configuration is absent", async () => {
     const previous = process.env.WOLFPACK_RESTRICTED_PI_CONFIG;
     delete process.env.WOLFPACK_RESTRICTED_PI_CONFIG;
@@ -841,6 +849,7 @@ describe("BrokerBackend.createSession", () => {
     let closed = false;
     const trial = {
       sessionId: SESSION_UUID_1,
+      get closed() { return closed; },
       claim(): never { throw Error("already active"); },
       activate(): never { throw Error("already active"); },
       close() { closed = true; },

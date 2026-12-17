@@ -1,19 +1,25 @@
 import { mkdtempSync, rmSync } from "node:fs";
+import { consumePlanApproval } from "../chatgpt/approval";
 import { PROFILE_NAME, withPlanAccess, type HostOptions } from "../chatgpt/host";
+import { PLAN_MAX_REQUESTS, PLAN_MINUTES } from "../session-create-contract";
 import { MODEL_SLUG, runPlanResponse } from "../chatgpt/models";
 import { RestrictedPiError, type RestrictedPlanBinding } from "./restricted-pi";
 
 const MAX_REQUEST_BYTES = 256 * 1024;
 const MAX_INPUT_ITEMS = 128;
-const MAX_REQUESTS = 8;
-const TRIAL_LIFETIME_MS = 15 * 60_000;
+const TRIAL_LIFETIME_MS = PLAN_MINUTES * 60_000;
 const LOCAL_TOOLS = new Set(["read", "write", "edit", "bash"]);
 const ID = /^[A-Za-z0-9_.:-]{1,256}$/;
 const encoder = new TextEncoder();
 
 type TrialOptions = Omit<RestrictedPlanBinding, "modelSocket"> & {
   signal: AbortSignal;
-  host: Pick<HostOptions, "secrets" | "directory"> & { request: NonNullable<HostOptions["request"]> };
+  expectedLogin?: string;
+  host: RestrictedPlanHost;
+};
+
+export type RestrictedPlanHost = Pick<HostOptions, "secrets" | "directory"> & {
+  request: NonNullable<HostOptions["request"]>;
 };
 
 function object(value: unknown): value is Record<string, unknown> {
@@ -78,15 +84,14 @@ function inputForPlan(body: unknown, model: string) {
 
 const denied = (status: number) => Response.json({ error: { message: "Restricted inference unavailable." } }, { status });
 
-/** One short-lived launch, not a general proxy. Only the offline trial supplies this capability.
- * No environment/CLI fallback to a real provider, browser or personal keyring. */
-export async function openRestrictedPlanTrial({ projectDir, model, profile, signal, host }: TrialOptions) {
+/** One short-lived launch. Only the trusted host supplies the provider and login binding. */
+export async function openRestrictedPlanTrial({ projectDir, model, profile, signal, host, expectedLogin: approvedLogin }: TrialOptions) {
   const { request, directory, secrets } = host;
   if (!PROFILE_NAME.test(profile) || !MODEL_SLUG.test(model) || typeof request !== "function" || signal.aborted) {
     throw new RestrictedPiError("Invalid restricted model trial.");
   }
   const account = { request, directory, secrets, async open() { throw new RestrictedPiError("Interactive sign-in is unavailable."); } };
-  const expectedLogin = await withPlanAccess(profile, { ...account, signal }, async (_, login) => login);
+  const expectedLogin = await withPlanAccess(profile, { ...account, signal, expectedLogin: approvedLogin }, async (_, login) => login);
   signal.throwIfAborted();
   const root = mkdtempSync("/tmp/wp-plan-socket-");
   const modelSocket = `${root}/inference.sock`;
@@ -94,7 +99,7 @@ export async function openRestrictedPlanTrial({ projectDir, model, profile, sign
   let claimed = false;
   let active: { id: string; live: () => Promise<boolean> } | undefined;
   let busy = false;
-  let remaining = MAX_REQUESTS;
+  let remaining = PLAN_MAX_REQUESTS;
 
   async function handle(req: Request): Promise<Response> {
     const url = new URL(req.url);
@@ -180,8 +185,22 @@ export async function openRestrictedPlanTrial({ projectDir, model, profile, sign
       active = { id, live };
     },
     get sessionId() { return active?.id; },
+    get closed() { return lifetime.signal.aborted; },
     close,
   };
 }
 
 export type RestrictedPlanTrial = Awaited<ReturnType<typeof openRestrictedPlanTrial>>;
+
+/** Burn the approval before keyring access. Never retry it or substitute the configured socket. */
+export async function openApprovedPlan(projectDir: string, id: string, host: RestrictedPlanHost, signal: AbortSignal) {
+  try {
+    const approval = await consumePlanApproval(host.directory, projectDir, id);
+    const { profile, model, expectedLogin, piPackageDir, projectIdentity, packageIdentity } = approval;
+    const trial = await openRestrictedPlanTrial({ projectDir, model, profile, expectedLogin, signal, host });
+    const binding = { ...trial.claim(), piPackageDir, projectIdentity, packageIdentity };
+    return { trial, binding };
+  } catch {
+    throw new RestrictedPiError("ChatGPT approval unavailable. Check the local login and approve this project again.");
+  }
+}

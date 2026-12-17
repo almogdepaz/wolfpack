@@ -18,7 +18,8 @@ import {
   isValidProjectName,
   isValidSessionName,
 } from "../validation.js";
-import { SESSION_CREATE_ERROR } from "../session-create-contract.js";
+import { CHATGPT_APPROVAL_ID, SESSION_CREATE_ERROR } from "../session-create-contract.js";
+import { peekPlanApproval } from "../chatgpt/approval.js";
 import { CHILD_CLEANUP } from "../session-cascade-contract.js";
 import {
   SESSION_OPEN_ERROR,
@@ -73,7 +74,7 @@ import {
   prepareTaskWorkerLaunch,
 } from "./task-worker-readiness.js";
 import type { PreparedTaskWorkerLaunch, TaskWorkerLaunch } from "./task-worker-readiness.js";
-import { claudeTaskIntegrationState } from "../config.js";
+import { claudeTaskIntegrationState, WOLFPACK_DIR } from "../config.js";
 import { CLAUDE_INTEGRATION } from "../claude-integration.js";
 import {
   readTaskWorkerHostPolicy,
@@ -117,7 +118,7 @@ const CREATE_BODY_STRING_KEYS = [
   "parentSession",
   "initialPrompt",
 ] as const;
-const CREATE_BODY_KEYS = new Set<string>([...CREATE_BODY_STRING_KEYS, "restricted"]);
+const CREATE_BODY_KEYS = new Set<string>([...CREATE_BODY_STRING_KEYS, "restricted", "chatgptApproval"]);
 function validTaskWorkerReadinessTimeout(value: number | undefined): boolean {
   return value === undefined || (
     Number.isInteger(value)
@@ -201,12 +202,22 @@ const TASK_WORKER_SETTINGS_UNAVAILABLE_RESPONSE = {
   code: "TASK_WORKER_SETTINGS_UNAVAILABLE",
 } as const;
 
-interface CreateBody extends Record<string, unknown> {
+interface RestrictedLaunch {
+  restricted?: true;
+  chatgptApproval?: string;
+}
+
+function validRestrictedLaunch(body: Record<string, unknown>): boolean {
+  return (body.restricted === undefined || body.restricted === true)
+    && (body.chatgptApproval === undefined || (body.restricted === true
+      && typeof body.chatgptApproval === "string" && CHATGPT_APPROVAL_ID.test(body.chatgptApproval)));
+}
+
+interface CreateBody extends Record<string, unknown>, RestrictedLaunch {
   project?: string;
   projectDir?: string;
   newProject?: string;
   newProjectParent?: string;
-  restricted?: true;
   cmd?: string;
   sessionName?: string;
   parentSession?: string;
@@ -215,12 +226,11 @@ interface CreateBody extends Record<string, unknown> {
 
 function isCreateBody(body: Record<string, unknown>): body is CreateBody {
   return hasOnlyKeys(body, CREATE_BODY_KEYS)
-    && (body.restricted === undefined || body.restricted === true)
+    && validRestrictedLaunch(body)
     && CREATE_BODY_STRING_KEYS.every(key => hasOptionalType(body, key, "string"));
 }
 
-interface SessionCreateBody extends Record<string, unknown> {
-  restricted?: true;
+interface SessionCreateBody extends Record<string, unknown>, RestrictedLaunch {
   project?: string;
   projectDir?: string;
   harness?: string;
@@ -233,9 +243,9 @@ interface SessionCreateBody extends Record<string, unknown> {
 }
 
 function isSessionCreateBody(body: Record<string, unknown>): body is SessionCreateBody {
-  const allowedKeys = new Set(["project", "projectDir", "harness", "initialPrompt", "plan", "taskWorker", "readinessTimeoutMs", "taskWorkerPolicy", "taskWorkerDryRun", "restricted"]);
+  const allowedKeys = new Set(["project", "projectDir", "harness", "initialPrompt", "plan", "taskWorker", "readinessTimeoutMs", "taskWorkerPolicy", "taskWorkerDryRun", "restricted", "chatgptApproval"]);
   return Object.keys(body).every(key => allowedKeys.has(key))
-    && (body.restricted === undefined || body.restricted === true)
+    && validRestrictedLaunch(body)
     && hasOptionalType(body, "project", "string")
     && hasOptionalType(body, "projectDir", "string")
     && hasOptionalType(body, "harness", "string")
@@ -529,7 +539,11 @@ export function createProjectSettingsRoutes(ctx: ServerContext): Record<string, 
     }
     const name = await uniqueSessionName(selection.value.project, ctx.backend);
     const restrictedPi = await restrictedPiConfigured(selection.value.projectDir);
-    json(res, { name, ...(restrictedPi && { restrictedPi }) });
+    const approval = process.platform === "linux"
+      ? await peekPlanApproval(join(WOLFPACK_DIR, "chatgpt"), selection.value.projectDir) : undefined;
+    json(res, { name, ...(restrictedPi && { restrictedPi }),
+      ...(approval && { chatgptApproval: { id: approval.id, model: approval.model } }),
+    });
   },
 
   "POST /api/create": async (req, res) => {
@@ -661,6 +675,7 @@ export function createProjectSettingsRoutes(ctx: ServerContext): Record<string, 
       const created = await ctx.backend.createSession(finalName, projectDir, cmd, settingsResolver, {
         agentKind,
         ...(body.restricted && { restricted: body.restricted }),
+        ...(body.chatgptApproval && { chatgptApproval: body.chatgptApproval }),
         parentSession: parentIdentity,
         initialPrompt,
       });
@@ -789,6 +804,7 @@ export function createProjectSettingsRoutes(ctx: ServerContext): Record<string, 
         projectDir,
         command: configuredCommand,
         ...(body.restricted && { restricted: body.restricted }),
+        ...(body.chatgptApproval && { chatgptApproval: body.chatgptApproval }),
         initialPrompt,
         ...(taskWorker !== undefined && {
           taskWorker,

@@ -2718,6 +2718,15 @@ describe("agent-native top-level session control", () => {
   });
 
   for (const [route, field] of [["/api/session-create", "harness"], ["/api/create", "cmd"]] as const) {
+    test(`${route} passes an approval ID only for explicitly restricted Pi`, async () => {
+      const chatgptApproval = "321afaae-5741-474a-864c-b972fb3b0459";
+      const body = { project: "my-app", [field]: "pi", chatgptApproval };
+      expect((await post(route, body)).status).toBe(400);
+      expect((await post(route, { ...body, restricted: true, chatgptApproval: "" })).status).toBe(400);
+      expect((await post(route, { ...body, restricted: true, model: "another" })).status).toBe(400);
+      expect((await post(route, { ...body, restricted: true })).status).toBe(200);
+      expect(mockBackend.lastCreateArgs).toMatchObject({ cmd: "pi", restricted: true, chatgptApproval });
+    });
     test(`${route} preserves restricted Pi intent and refuses host children`, async () => {
       const response = await post(route, { project: "my-app", [field]: "pi", restricted: true });
       expect(response.status).toBe(200);

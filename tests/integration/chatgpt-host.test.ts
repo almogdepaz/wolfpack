@@ -254,6 +254,24 @@ async function refused(promise: Promise<unknown>) {
 
 const unused = async (): Promise<never> => { throw Error("plan access must not be used"); };
 
+test("a stalled plan keyring read times out, releases the account and ignores its late result", async () => {
+  const { options, refreshes, writes } = await planFixture(60 * 60_000);
+  const pending = Promise.withResolvers<string | null>();
+  let used = false;
+  const operation = withPlanAccess("test", {
+    ...options, timeoutMs: 20, secrets: { ...options.secrets, get: () => pending.promise },
+  }, async () => { used = true; });
+  try {
+    await expect(Promise.race([operation, Bun.sleep(500)])).rejects.toThrow("keyring timed out");
+    expect(await manageChatGPT("status", "test", options)).toBe("saved");
+  } finally {
+    pending.resolve(null);
+  }
+  expect(used).toBe(false);
+  expect(refreshes).toEqual([]);
+  expect(writes()).toBe(0);
+});
+
 test("plan access uses a fresh saved token under the account lock without contacting the provider", async () => {
   const { options, refreshes } = await planFixture(60 * 60_000);
   expect(await withPlanAccess("test", options, async token => {

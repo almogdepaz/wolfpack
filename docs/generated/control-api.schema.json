@@ -1797,6 +1797,24 @@
           "restrictedPi": {
             "const": true,
             "description": "Host offers restricted Pi for this project; launch rechecks configuration"
+          },
+          "chatgptApproval": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                "description": "Select one pending local ChatGPT approval for this project; uses plan quota."
+              },
+              "model": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "model"
+            ],
+            "additionalProperties": false
           }
         },
         "required": [
@@ -1838,6 +1856,11 @@
           "restricted": {
             "const": true,
             "description": "Experimental Linux restricted Pi launch; edits the host-configured project directly."
+          },
+          "chatgptApproval": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            "description": "Select one pending local ChatGPT approval for this project; uses plan quota."
           },
           "sessionName": {
             "$ref": "#/$defs/SessionName"
@@ -1890,6 +1913,9 @@
         "dependentRequired": {
           "newProjectParent": [
             "newProject"
+          ],
+          "chatgptApproval": [
+            "restricted"
           ]
         },
         "dependentSchemas": {
@@ -1908,6 +1934,11 @@
               "restricted": {
                 "const": true,
                 "description": "Experimental Linux restricted Pi launch; edits the host-configured project directly."
+              },
+              "chatgptApproval": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                "description": "Select one pending local ChatGPT approval for this project; uses plan quota."
               },
               "sessionName": {
                 "$ref": "#/$defs/SessionName"
@@ -1999,6 +2030,11 @@
             "const": true,
             "description": "Experimental Linux restricted Pi launch; edits the host-configured project directly."
           },
+          "chatgptApproval": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            "description": "Select one pending local ChatGPT approval for this project; uses plan quota."
+          },
           "projectDir": {
             "$ref": "#/$defs/ProjectDirectory"
           },
@@ -2087,6 +2123,11 @@
               "restricted": {
                 "const": true,
                 "description": "Experimental Linux restricted Pi launch; edits the host-configured project directly."
+              },
+              "chatgptApproval": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                "description": "Select one pending local ChatGPT approval for this project; uses plan quota."
               }
             },
             "required": [

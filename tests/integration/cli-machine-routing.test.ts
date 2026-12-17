@@ -131,7 +131,7 @@ describe("remote machine cli network boundary", () => {
       expect(paths).toEqual(["GET /api/machine", "GET /api/extensions", `PUT /api/extensions/blobs/stage/${digest}`, "GET /api/machine", `DELETE /api/extensions/blobs/stage/${digest}`]);
     } finally { server.stop(true); }
   });
-  test("restricted Pi forwards the explicit restriction once and never retries as a host launch", async () => {
+  test.each([undefined, "321afaae-5741-474a-864c-b972fb3b0459"])("restricted Pi forwards the explicit restriction once without fallback (approval: %s)", async chatgptApproval => {
     const launches: unknown[] = [];
     const server = Bun.serve({
       hostname: "127.0.0.1", port: 0,
@@ -144,9 +144,10 @@ describe("remote machine cli network boundary", () => {
     try {
       const child = spawnCli([
         "--machine", "peer", "session", "create", "project", "--harness", "pi", "--restricted", "--json",
+        ...(chatgptApproval ? ["--chatgpt-approval", chatgptApproval] : []),
       ], `http://127.0.0.1:${server.port}`);
       const [code, stdout] = await Promise.all([child.exited, new Response(child.stdout).text()]);
-      expect(launches).toEqual([{ project: "project", harness: "pi", restricted: true }]);
+      expect(launches).toEqual([{ project: "project", harness: "pi", restricted: true, ...(chatgptApproval && { chatgptApproval }) }]);
       expect(code).not.toBe(0);
       expect(JSON.parse(stdout)).toMatchObject({ ok: false, error: { code: "RESTRICTED_PI_UNAVAILABLE" } });
     } finally {

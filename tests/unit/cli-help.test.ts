@@ -332,7 +332,7 @@ describe("cli help dispatch", () => {
     const help = runCli(["chatgpt", "--help"]);
     expect(help.exitCode).toBe(0);
     expect(help.stdout).toContain("wolfpack chatgpt login <profile>");
-    expect(help.stdout).toContain("not connected to Pi");
+    expect(help.stdout).toContain("Only approve connects an account to Pi");
     const remote = runCli(["--machine", "other", "chatgpt", "login", "lab"]);
     expect(remote.exitCode).toBe(2);
     expect(remote.stderr).toContain("--machine is not supported");
@@ -351,6 +351,33 @@ describe("cli help dispatch", () => {
     expect(runCli(["chatgpt", "probe", "lab", "model", "--confirm-plan-usage"]).stderr).toContain("local terminal");
     expect(runCli(["chatgpt", "models", "lab"]).stderr).toContain("local terminal");
     expect(runCli(["--machine", "other", "chatgpt", "models", "lab"]).exitCode).toBe(2);
+  });
+
+  test("ChatGPT restricted Pi approval is explicit, project-bound, local-only and cancellable", () => {
+    const help = runCli(["chatgpt", "--help"]);
+    expect(help.stdout).toContain(
+      "wolfpack chatgpt approve <profile> <model> --project-dir <dir> [--pi-package-dir <dir>] --confirm-plan-usage");
+    expect(help.stdout).toContain("wolfpack chatgpt cancel");
+    expect(runCli(["--help"]).stdout).toContain("approve one restricted Pi session");
+    const base = ["chatgpt", "approve", "lab", "model"];
+    for (const invalid of [
+      [...base, "--project-dir", "/tmp"],
+      [...base, "--confirm-plan-usage"],
+      [...base, "--project-dir", "--confirm-plan-usage"],
+      [...base, "--project-dir", "/tmp", "--project-dir", "/tmp", "--confirm-plan-usage"],
+      [...base, "--project-dir", "/tmp", "--pi-package-dir", "--confirm-plan-usage"],
+      [...base, "--project-dir", "/tmp", "--confirm-plan-usage", "extra"],
+      ["chatgpt", "approve", "../x", "model", "--project-dir", "/tmp", "--confirm-plan-usage"],
+      ["chatgpt", "approve", "lab", "bad model", "--project-dir", "/tmp", "--confirm-plan-usage"],
+      ["chatgpt", "cancel", "lab"],
+    ]) {
+      expect(runCli(invalid).exitCode).toBe(2);
+    }
+    const valid = runCli([...base, "--pi-package-dir", "/tmp", "--project-dir", "/tmp", "--confirm-plan-usage"]);
+    expect(valid.exitCode).toBe(1);
+    expect(valid.stderr).toContain("local terminal");
+    expect(runCli(["chatgpt", "cancel"]).stderr).toContain("local terminal");
+    expect(runCli(["--machine", "other", "chatgpt", "cancel"]).exitCode).toBe(2);
   });
 
   test("unknown top-level commands fail on stderr without starting the dashboard", () => {

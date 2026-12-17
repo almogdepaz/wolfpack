@@ -3048,12 +3048,12 @@ async function showAgentPicker(): Promise<void> {
   nameInput.classList.remove("invalid");
   nameError.classList.remove("visible");
   await pickerLaunch.loadAgents(selectedPickerProject(), {
-    loaded: ({ suggestedName, cmds, defaultCmd, restrictedPi }) => {
+    loaded: ({ suggestedName, cmds, defaultCmd, restrictedPi, chatgptApproval }) => {
       if (!nameInput.value.trim()) nameInput.value = suggestedName;
       el.innerHTML = cmds.map(cmd => `
     <button type="button" class="card" data-action="create-agent-session" data-command="${escAttr(cmd)}" aria-label="Start ${escAttr(cmd)}">
       <div class="dot ${cmd === defaultCmd ? "brand" : "green"}" title="${cmd === defaultCmd ? "default" : "agent"}"></div>
-      <div class="card-name">${esc(cmd)}${restrictedPi && cmd === AGENT_KIND.PI.id ? " · Host" : ""}</div>
+      <div class="card-name">${esc(cmd)}${(restrictedPi || chatgptApproval) && cmd === AGENT_KIND.PI.id ? " · Host" : ""}</div>
     </button>
   `).join("") + (restrictedPi ? `
     <button type="button" class="card" data-action="create-agent-session" data-command="pi" data-restricted aria-label="Start restricted Pi" aria-describedby="restricted-pi-scope">
@@ -3061,6 +3061,13 @@ async function showAgentPicker(): Promise<void> {
       <div class="card-info">
         <div class="card-name">Pi · Restricted (experimental)</div>
         <div class="card-meta" id="restricted-pi-scope">Edits live files. Private home, model socket only.</div>
+      </div>
+    </button>` : "") + (chatgptApproval ? `
+    <button type="button" class="card" data-action="create-agent-session" data-command="pi" data-restricted data-chatgpt-approval="${escAttr(chatgptApproval.id)}" aria-label="Start restricted Pi with ChatGPT" aria-describedby="chatgpt-pi-scope">
+      <div class="dot green"></div>
+      <div class="card-info">
+        <div class="card-name">Pi · Restricted · ChatGPT</div>
+        <div class="card-meta" id="chatgpt-pi-scope">Edits live files. Sends data to ChatGPT and counts toward plan usage. Model: ${esc(chatgptApproval.model)}</div>
       </div>
     </button>` : "");
     },
@@ -3357,7 +3364,7 @@ function showAgentAddError(msg: string): void {
   if (taskWorkerExtensionPolicy) taskWorkerExtensionPolicy.addEventListener("change", () => void saveTaskWorkerExtensionPolicySettings());
 })();
 
-async function createSessionWithAgent(cmd: string, restricted: boolean) {
+async function createSessionWithAgent(cmd: string, restricted: boolean, chatgptApproval?: string) {
   const nameInput = document.getElementById("session-name-input") as HTMLInputElement;
   const sessionName = (nameInput.value || "").trim();
   if (sessionName && !/^[a-zA-Z0-9_-]+$/.test(sessionName)) return;
@@ -3368,6 +3375,7 @@ async function createSessionWithAgent(cmd: string, restricted: boolean) {
   createError.classList.remove("visible");
   await pickerLaunch.createSession(selection, cmd, sessionName, {
     restricted,
+    chatgptApproval,
     created: (session, sessionId) => {
       showTerminalLoading(sessionName || project);
       setState({ currentSession: session, currentMachine: machine });

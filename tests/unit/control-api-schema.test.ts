@@ -557,6 +557,10 @@ describe("control api schema compatibility samples", () => {
     for (const [operation, field] of [["createSession", "cmd"], ["createTopLevelSession", "harness"]] as const) {
       const request = httpRequest(operation);
       const body = { project: "wolfpack", [field]: "pi", restricted: true };
+      const chatgptApproval = "321afaae-5741-474a-864c-b972fb3b0459";
+      expect(validate(request, { ...body, chatgptApproval }, artifact)).toEqual([]);
+      expect(validate(request, { ...body, chatgptApproval: "bad" }, artifact)).not.toEqual([]);
+      expect(validate(request, { project: "wolfpack", [field]: "pi", chatgptApproval }, artifact)).not.toEqual([]);
       expect(validate(request, body, artifact)).toEqual([]);
       expect(validate(request, { projectDir: "/work", [field]: "pi", restricted: true }, artifact)).toEqual([]);
       for (const extra of [{ [field]: "shell" }, { restricted: false }, { newProject: "new" }, { initialPrompt: "hello" }, { parentSession: "parent" }, { taskWorker: true }]) {
@@ -590,6 +594,7 @@ describe("control api schema compatibility samples", () => {
       newProjectParent: "/srv/worktrees",
     }, artifact)).toEqual([]);
     expect((request as { readonly dependentRequired?: unknown }).dependentRequired).toEqual({
+      chatgptApproval: ["restricted"],
       newProjectParent: ["newProject"],
     });
     expect(validate(request, {

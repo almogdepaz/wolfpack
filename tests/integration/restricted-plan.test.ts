@@ -11,14 +11,14 @@ const id = "550e8400-e29b-41d4-a716-446655440000";
 const cleanups: (() => void)[] = [];
 afterEach(() => { for (const cleanup of cleanups.splice(0)) cleanup(); });
 
-async function fixture(reply?: (init: RequestInit) => Response) {
+async function fixture(reply?: (init: RequestInit) => Response, expectedLogin?: string) {
   const directory = mkdtempSync("/tmp/wp-trial-");
   const calls: { url: string; init: RequestInit }[] = [];
   writeFileSync(`${directory}/host.json`, JSON.stringify(`urn:uuid:${crypto.randomUUID()}`));
   let login = "verified";
   const signal = new AbortController();
   const trial = await openRestrictedPlanTrial({
-    projectDir: "/tmp/projects/fixture", model, profile: "test", signal: signal.signal,
+    projectDir: "/tmp/projects/fixture", model, profile: "test", signal: signal.signal, expectedLogin,
     host: {
       directory,
       secrets: {
@@ -46,6 +46,10 @@ async function fixture(reply?: (init: RequestInit) => Response) {
   });
   return { trial, send, calls, socket, signal, changeLogin() { login = "changed"; } };
 }
+
+test("a new sign-in between local approval and launch cannot inherit the old approval", async () => {
+  await expect(fixture(undefined, "previous-login")).rejects.toThrow("ChatGPT login changed");
+});
 
 test("one socket, one broker incarnation, one login: no model before activation or after revocation", async () => {
   const { trial, send, calls, signal, socket } = await fixture();

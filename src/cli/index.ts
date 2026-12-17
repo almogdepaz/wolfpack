@@ -90,7 +90,7 @@ Commands:
   wolfpack setup                   Run the setup wizard
   wolfpack service <action>        Manage the Wolfpack service
   wolfpack doctor                  Diagnose the installation (--storage for read-only capacity)
-  wolfpack chatgpt <action>        Manage local ChatGPT sign-in and test plan access (experimental)
+  wolfpack chatgpt <action>        Manage local ChatGPT sign-in, test plan access and approve one restricted Pi session (experimental)
   wolfpack list [--json]           List active sessions (alias: ls)
   wolfpack session create <project> Create a top-level session
   wolfpack session <action>        Inspect or control sessions

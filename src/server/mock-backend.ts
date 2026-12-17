@@ -67,6 +67,7 @@ export class MockBackend implements SessionBackend, PtyBackendMethods, SessionPr
     cmd: string | undefined;
     agentKind?: string;
     restricted?: true;
+    chatgptApproval?: string;
     parentSession?: ParentSessionIdentity;
     model?: string;
     initialPrompt?: string;
@@ -205,6 +206,7 @@ export class MockBackend implements SessionBackend, PtyBackendMethods, SessionPr
       agentKind: options?.agentKind ?? inferAgentKind(cmd),
       parentSession: options?.parentSession,
       ...(options?.restricted && { restricted: options.restricted }),
+      ...(options?.chatgptApproval && { chatgptApproval: options.chatgptApproval }),
       ...(options?.model !== undefined && { model: options.model }),
       initialPrompt: options?.initialPrompt,
       ...(options?.taskWorker !== undefined && { taskWorker: options.taskWorker }),

@@ -42,6 +42,7 @@ interface CreateTopLevelSessionInput extends TaskWorkerTransportLookup {
   readonly projectDir: string;
   readonly command?: string;
   readonly restricted?: true;
+  readonly chatgptApproval?: string;
   readonly initialPrompt?: string;
   readonly taskWorker?: TaskWorkerLaunch;
   readonly readinessTimeoutMs?: number;
@@ -80,6 +81,7 @@ export async function createTopLevelSession(
         {
           agentKind: harness,
           ...(input.restricted && { restricted: input.restricted }),
+          ...(input.chatgptApproval !== undefined && { chatgptApproval: input.chatgptApproval }),
           initialPrompt: input.initialPrompt,
           ...(input.taskWorker !== undefined && { taskWorker: input.taskWorker }),
         },

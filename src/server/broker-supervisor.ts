@@ -1,5 +1,7 @@
 /** Owns broker connection startup, handshake, recovery and teardown; no session routing. */
 import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { WOLFPACK_DIR } from "../config.js";
 import { createLogger, errMsg } from "../log.js";
 import { defaultEventBus, type EventBus } from "../event-bus.js";
 import { BrokerClient, defaultBrokerSocketPath, type BrokerClientOptions } from "../broker/client.js";
@@ -33,7 +35,7 @@ export function checkBrokerSocketExists(socketPath: string = defaultBrokerSocket
 }
 
 type SupervisedBroker = SessionBackend & PtyBackendMethods & SessionPromptBackendMethods & Pick<BrokerBackend,
-  "ingestEvent" | "handleBrokerConnected" | "handleBrokerDisconnected" | "handleReplayTruncated" | "handleResubscribeError">;
+  "ingestEvent" | "revokeRestrictedPlan" | "handleBrokerConnected" | "handleBrokerDisconnected" | "handleReplayTruncated" | "handleResubscribeError">;
 type SupervisorClient = BrokerClientApi & Pick<BrokerClient, "close" | "isConnected" | "start">;
 
 export interface BrokerSupervisorOptions extends Pick<BrokerBackendOptions, "childEvents" | "sessionDeath" | "viewerInput" | "claudeManagedSettingsDropIn"> {
@@ -145,6 +147,9 @@ export class BrokerSupervisor {
     const events = this.options.events ?? defaultEventBus;
     backend = (this.options.createBackend ?? createBrokerBackend)(client, events.publishEvent.bind(events), {
       childEvents: this.childEvents,
+      restrictedPlanHost: process.platform === "linux" ? {
+        directory: join(WOLFPACK_DIR, "chatgpt"), secrets: Bun.secrets, request: fetch,
+      } : undefined,
       claudeManagedSettingsDropIn: this.options.claudeManagedSettingsDropIn,
       sessionDeath: this.sessionDeath,
       viewerInput: this.viewerInput,
@@ -213,6 +218,8 @@ export class BrokerSupervisor {
 
   private teardownBrokerClient(): void {
     this.connectionGeneration++;
+    // Explicit BrokerClient.close() removes listeners without emitting disconnect.
+    this.broker?.revokeRestrictedPlan();
     if (this.brokerClient) {
       try { this.brokerClient.close(); } catch (e: unknown) {
         log.debug("broker client close failed", { error: errMsg(e) });
