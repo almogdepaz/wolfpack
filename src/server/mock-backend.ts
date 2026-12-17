@@ -66,6 +66,8 @@ export class MockBackend implements SessionBackend, PtyBackendMethods, SessionPr
     cwd: string;
     cmd: string | undefined;
     agentKind?: string;
+    restricted?: true;
+    chatgptApproval?: string;
     parentSession?: ParentSessionIdentity;
     model?: string;
     initialPrompt?: string;
@@ -174,6 +176,7 @@ export class MockBackend implements SessionBackend, PtyBackendMethods, SessionPr
       sessionId: resolved.identity.wolfpackSessionId,
       projectPath: resolved.identity.projectPath,
       harness: resolved.identity.agentKind,
+      ...(resolved.identity.restricted && { restricted: resolved.identity.restricted }),
       alive: this.isSessionAlive(resolved.name),
       ...(resolved.identity.parentSession && {
         parentSession: {
@@ -202,6 +205,8 @@ export class MockBackend implements SessionBackend, PtyBackendMethods, SessionPr
       cmd,
       agentKind: options?.agentKind ?? inferAgentKind(cmd),
       parentSession: options?.parentSession,
+      ...(options?.restricted && { restricted: options.restricted }),
+      ...(options?.chatgptApproval && { chatgptApproval: options.chatgptApproval }),
       ...(options?.model !== undefined && { model: options.model }),
       initialPrompt: options?.initialPrompt,
       ...(options?.taskWorker !== undefined && { taskWorker: options.taskWorker }),
@@ -221,6 +226,7 @@ export class MockBackend implements SessionBackend, PtyBackendMethods, SessionPr
       agentKind: options?.agentKind ?? inferAgentKind(cmd),
       createdAt: now,
       updatedAt: now,
+      ...(options?.restricted && { restricted: options.restricted }),
       ...(options?.parentSession && { parentSession: options.parentSession }),
     };
     this._createdIdentities.set(name, identity);

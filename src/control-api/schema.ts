@@ -1,4 +1,5 @@
 import { AGENT_KIND, CREATABLE_HARNESSES } from "../agent-kind.ts";
+import { CHATGPT_APPROVAL_ID } from "../session-create-contract.ts";
 import { EXTENSION_BLOB_LIMITS } from "../extensions/blob-store.ts";
 import { EXTENSION_PEER_ERROR } from "../extensions/selected-host-contract.ts";
 import { GIT_CHANGE_KINDS, MAX_GIT_STATUS_FILES } from "../extensions/git-status-contract.ts";
@@ -234,6 +235,9 @@ const sessionPlanPathSchema: JsonSchema = {
   description: "Plan file path; relative paths resolve against the selected project directory.",
 };
 
+const chatgptApproval = { type: "string", pattern: CHATGPT_APPROVAL_ID.source, description: "Select one pending local ChatGPT approval for this project; uses plan quota." };
+const restrictedPi = { const: true, description: "Experimental Linux restricted Pi launch; edits the host-configured project directly." };
+
 function sessionCreateRequestSchema(): JsonSchema {
   const ordinaryProperties = {
     harness: ref("CreatableHarness"),
@@ -264,6 +268,8 @@ function sessionCreateRequestSchema(): JsonSchema {
     properties: {
       project: ref("ProjectName"),
       ...ordinaryProperties,
+      restricted: restrictedPi,
+      chatgptApproval,
       projectDir: ref("ProjectDirectory"),
       taskWorker: boolean("Opt into task endpoint readiness (Pi Tasks, or the Claude wolfpack-tasks plugin) before success is returned"),
       readinessTimeoutMs: taskWorkerProperties.readinessTimeoutMs,
@@ -274,6 +280,7 @@ function sessionCreateRequestSchema(): JsonSchema {
     not: { required: ["plan", "initialPrompt"] },
     oneOf: [
       existingProjectSelectorSchema(ordinaryProperties),
+      existingProjectSelectorSchema({ harness: { const: AGENT_KIND.PI.id }, restricted: restrictedPi, chatgptApproval }, ["harness", "restricted"]),
       object(taskWorkerProperties, ["projectDir", "taskWorker"]),
     ],
   };
@@ -742,6 +749,7 @@ export const controlApiSource: ControlApiSource = {
       wolfpackSessionName: ref("SessionName"),
       projectPath: string(),
       agentKind: string(),
+      restricted: { const: true, description: "Launched using the restricted Pi boundary" },
       createdAt: string(),
       restoredAt: string(),
       updatedAt: string(),
@@ -928,6 +936,7 @@ export const controlApiSource: ControlApiSource = {
       projectPath: string(),
       projectDir: string(),
       harness: string(),
+      restricted: restrictedPi,
       terminal: ref("SessionTerminalLiveness"),
       runtimeState: {
         ...ref("AgentRuntimeState"),
@@ -1500,7 +1509,11 @@ export const controlApiSource: ControlApiSource = {
       stable: true,
       auth: "jwt-when-configured",
       request: nextSessionNameSelectorSchema(),
-      response: object({ name: ref("SessionName") }, ["name"]),
+      response: object({
+        name: ref("SessionName"),
+        restrictedPi: { const: true, description: "Host offers restricted Pi for this project; launch rechecks configuration" },
+        chatgptApproval: object({ id: chatgptApproval, model: string() }, ["id", "model"]),
+      }, ["name"]),
       errors: ["400 ErrorEnvelope", "404 ErrorEnvelope", "503 ErrorEnvelope"],
     },
     "POST /api/create": {
@@ -1512,6 +1525,8 @@ export const controlApiSource: ControlApiSource = {
           newProject: ref("ProjectName"),
           newProjectParent: ref("ProjectDirectory"),
           cmd: ref("Command"),
+          restricted: restrictedPi,
+          chatgptApproval,
           sessionName: ref("SessionName"),
           parentSession: ref("SessionName"),
           initialPrompt: {
@@ -1525,11 +1540,17 @@ export const controlApiSource: ControlApiSource = {
             object({}, ["newProject"], { additionalProperties: true }),
           ],
         }),
-        dependentRequired: { newProjectParent: ["newProject"] },
+        dependentRequired: { newProjectParent: ["newProject"], chatgptApproval: ["restricted"] },
+        dependentSchemas: {
+          restricted: existingProjectSelectorSchema({
+            cmd: { const: AGENT_KIND.PI.id }, restricted: restrictedPi, chatgptApproval, sessionName: ref("SessionName"),
+          }, ["cmd"]),
+        },
       },
       response: object({
         ok: boolean(),
         session: ref("SessionName"),
+        sessionId: ref("SessionId"),
       }, ["ok", "session"]),
       errors: ["400 ErrorEnvelope", "404 ErrorEnvelope", "409 ErrorEnvelope", "503 ErrorEnvelope"],
     },
@@ -2093,6 +2114,7 @@ export const controlApiSource: ControlApiSource = {
       auth: "jwt-when-configured",
       query: object({
         session: ref("SessionName"),
+        sessionId: ref("SessionId"),
         reset: boolean(),
         token: string(),
       }, ["session"]),

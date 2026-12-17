@@ -456,6 +456,7 @@ async function mountGridController(gs, cell, idx) {
   });
   const controller = deps.createPtyTerminalController({
     session: gs.session,
+    sessionId: gs.sessionId,
     machine: gs.machine || "",
     fontSize: Math.max(tp.fontSize - 2, 10),
     scrollback: gridTerminalScrollbackBudget(
@@ -1098,12 +1099,13 @@ export function backFromSettings() {
   deps.showView(state.viewBeforeSettings || "sessions");
 }
 
-export function addToGrid(session: string, machine?: string): void {
+export function addToGrid(session: string, machine?: string, createdSessionId?: string): void {
   if (state.activeDelegationRoot) deps.leaveDelegationWorkspace?.();
   const trace = __wfTraceStart(session, machine || "", { mode: "grid" });
   __wfTraceEvent(trace, "addToGrid.start");
   if (!canOpenMultiTerminalGrid()) return;
   const targetMachine = machine || "";
+  const sessionId = createdSessionId ?? deps.sessionIdFor(session, targetMachine) ?? undefined;
   if (state.currentView !== "terminal" && hasPreservedGrid()) {
     const result = addToGridState(
       state.preservedGridSessions,
@@ -1111,7 +1113,7 @@ export function addToGrid(session: string, machine?: string): void {
       targetMachine,
       state.currentSession || "",
       state.currentMachine || "",
-      deps.sessionIdFor(session, targetMachine) ?? undefined,
+      sessionId,
       state.currentSession ? deps.sessionIdFor(state.currentSession, state.currentMachine || "") ?? undefined : undefined,
     );
     if (!result) return;
@@ -1149,7 +1151,7 @@ export function addToGrid(session: string, machine?: string): void {
   const termTarget = deps.termTarget();
   const gs = {
     session,
-    sessionId: deps.sessionIdFor(session, targetMachine) ?? undefined,
+    sessionId,
     machine: machine || "",
     controller: null,
   };

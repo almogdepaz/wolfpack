@@ -73,9 +73,11 @@ import {
   supportsModelSelection,
 } from "../agent-kind.js";
 import { SHELL } from "./shell.js";
+import { RestrictedPiError, restrictedPiCommand, type RestrictedPlanBinding } from "./restricted-pi.js";
+import { openApprovedPlan, type RestrictedPlanHost, type RestrictedPlanTrial } from "./restricted-plan.js";
 import { CLAUDE_INTEGRATION } from "../claude-integration.js";
 import { claudeTaskIntegrationState } from "../config.js";
-import { taskWorkerHarness } from "./task-worker-readiness.js";
+import { cleanupCreatedSession, taskWorkerHarness } from "./task-worker-readiness.js";
 import { TASK_WORKER_DEFAULT_EXTENSION_POLICY } from "../task-worker-policy-contract.js";
 import { CMD_REGEX } from "../validation.js";
 import { ParentInboxError } from "./parent-inbox.js";
@@ -139,6 +141,9 @@ const DEFAULT_COLS = 120;
 const DEFAULT_ROWS = 40;
 
 export interface BrokerBackendOptions {
+  /** Synthetic pre-provisioned trials are separate from operator-approved launches. */
+  readonly restrictedPlanTrial?: RestrictedPlanTrial;
+  readonly restrictedPlanHost?: RestrictedPlanHost;
   readonly claudeManagedSettingsDropIn?: ClaudeManagedSettingsDropIn;
   readonly childEvents?: ReturnType<typeof createChildEvents>;
   readonly sessionDeath?: ReturnType<typeof createSessionDeath>;
@@ -586,6 +591,8 @@ function renderSnapshot(snap: SnapshotPayload): string {
 }
 
 const TEXT_ENCODER = new TextEncoder();
+// Stored in the broker's spawn record, not inferred from terminal output or process names.
+const RESTRICTED_PI_ENV = "WOLFPACK_RESTRICTED_PI";
 
 function toBytes(data: Buffer | string): Uint8Array {
   if (typeof data === "string") return TEXT_ENCODER.encode(data);
@@ -646,6 +653,8 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
   private killSequence = 0;
   private brokerUnavailableTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly claudeTaskIntegration: () => boolean;
+  private planTrial?: RestrictedPlanTrial;
+  private pendingPlan?: AbortController;
   private identityStore?: SessionIdentityStore;
   readonly childEvents: ReturnType<typeof createChildEvents>;
   readonly sessionDeath: ReturnType<typeof createSessionDeath>;
@@ -660,6 +669,7 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
     private readonly emitEvent: typeof publishEvent = publishEvent,
     private readonly options: BrokerBackendOptions = {},
   ) {
+    this.planTrial = options.restrictedPlanTrial;
     this.claudeTaskIntegration = options.claudeTaskIntegration ?? (() => claudeTaskIntegrationState(options.claudeManagedSettingsDropIn).on);
     this.client = client;
     this.childEvents = options.childEvents ?? createChildEvents();
@@ -683,12 +693,15 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
     const inboxParents = this.childEvents.inbox.parents();
     const tableMark = this.sessionDeath.sessionTableMark();
     const killsBeforeRead = this.killSequence;
+    const trial = this.planTrial;
+    const trialIdBeforeRead = trial?.sessionId;
     const sessions = await this.brokerSessions();
     const identitySessions: Array<{
       wolfpackSessionId: string;
       wolfpackSessionName: string;
       projectPath: string;
       agentKind?: AgentKind | string;
+      restricted?: true;
       externalAgent?: CaptureSessionIdentityInput["externalAgent"];
       parentSession?: ParentSessionIdentity;
     }> = sessions.map((s) => ({
@@ -696,6 +709,7 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
       wolfpackSessionName: s.name,
       projectPath: s.cwd,
       agentKind: brokerSessionAgentKind(s),
+      restricted: envValue(s.env, RESTRICTED_PI_ENV) === "1" ? true : undefined,
       parentSession: extractParentSessionFromEnv(s.env),
       externalAgent: extractExternalAgentFromEnv(s.env, "broker_env"),
     }));
@@ -732,6 +746,7 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
     for (const id of this.idToAgentKind.keys()) {
       if (!liveIds.has(id)) this.idToAgentKind.delete(id);
     }
+    if (trialIdBeforeRead && !liveIds.has(trialIdBeforeRead)) trial?.close();
     try { this.childEvents.inbox.reconcile(liveIds, inboxParents); }
     catch (error) { if (!(error instanceof ParentInboxError)) throw error; }
     // A known child that is dead or gone in this table has exited, even if
@@ -799,19 +814,19 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
       sessionId: session.id,
       projectPath: session.cwd,
       harness: brokerSessionAgentKind(session),
+      ...(envValue(session.env, RESTRICTED_PI_ENV) === "1" && { restricted: true as const }),
       alive: session.alive,
       ...(parent && { parentSession: { session: parent.wolfpackSessionName, sessionId: parent.wolfpackSessionId } }),
     };
   }
 
-  async createSession(
+  private hostLaunch(
     name: string,
     cwd: string,
-    cmd: string | undefined,
-    loadSettings: () => { agentCmd: string },
+    agentCmd: string,
+    agentKind: string,
     options?: SessionLaunchOptions,
-  ): Promise<PublicSessionIdentity> {
-    const agentCmd = cmd || loadSettings().agentCmd || AGENT_KIND.CLAUDE.id;
+  ): { command: string[]; env: Array<[string, string]> } {
     if (agentCmd !== AGENT_KIND.SHELL.id && !CMD_REGEX.test(agentCmd)) {
       throw new Error(`invalid command: ${agentCmd}`);
     }
@@ -873,7 +888,6 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
       shellCmd = `{ setopt nonotify nomonitor 2>/dev/null; set +m 2>/dev/null; } ; clear; ${launchCmd}${modelArg}${channelsArg}${promptArg}; exec ${SHELL}`;
     }
 
-    const agentKind = options?.agentKind ?? inferAgentKind(agentCmd);
     const taskWorkerEnv: Array<[string, string]> = [];
     if (taskWorker !== undefined) {
       taskWorkerEnv.push(["WOLFPACK_TASK_WORKER", "1"]);
@@ -900,18 +914,102 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
       ...taskWorkerEnv,
     ];
 
+    return {
+      command: [SHELL, "-lic", shellCmd, ...(commandArgs.length > 0 ? ["wolfpack-agent", ...commandArgs] : [])],
+      env,
+    };
+  }
+
+  revokeRestrictedPlan(): void {
+    this.pendingPlan?.abort();
+    this.planTrial?.close();
+  }
+
+  private async claimPlan(cwd: string, id: string) {
+    const host = this.options.restrictedPlanHost;
+    if (!host || process.platform !== "linux") throw new RestrictedPiError("ChatGPT launches are unavailable on this server.");
+    if (this.pendingPlan || (this.planTrial && !this.planTrial.closed)) {
+      throw new RestrictedPiError("A restricted ChatGPT session is already active. Stop it before starting another.");
+    }
+    // Reserve before the first await; a disconnect also cancels a launch waiting on the keyring.
+    const pending = this.pendingPlan = new AbortController();
+    try {
+      const opened = await openApprovedPlan(cwd, id, host, pending.signal);
+      if (opened.trial.closed) throw new RestrictedPiError("ChatGPT launch cancelled.");
+      this.planTrial = opened.trial;
+      return opened;
+    } finally {
+      this.pendingPlan = undefined;
+    }
+  }
+
+  async createSession(
+    name: string,
+    cwd: string,
+    cmd: string | undefined,
+    loadSettings: () => { agentCmd: string },
+    options?: SessionLaunchOptions,
+  ): Promise<PublicSessionIdentity> {
+    if (options?.chatgptApproval !== undefined && !options.restricted) {
+      throw new RestrictedPiError("ChatGPT approval requires restricted Pi.");
+    }
+    if (options?.restricted && (cmd !== AGENT_KIND.PI.id || (options.agentKind ?? cmd) !== AGENT_KIND.PI.id
+      || options.parentSession || options.taskWorker || options.model !== undefined || options.initialPrompt !== undefined)) {
+      throw new RestrictedPiError("Restricted sessions require interactive top-level Pi.");
+    }
+    // Only the caller that claimed this capability can revoke it on a failed launch.
+    const approved = options?.chatgptApproval !== undefined ? await this.claimPlan(cwd, options.chatgptApproval) : undefined;
+    const trial = approved?.trial ?? (options?.restricted ? this.options.restrictedPlanTrial : undefined);
+    const binding = approved?.binding ?? trial?.claim();
+    let created: BrokerSessionInfo | undefined;
+    try {
+      const { session, agentCmd, agentKind } = await this.launchSession(name, cwd, cmd, loadSettings, options, binding);
+      created = session;
+      const identity = this.captureCreatedSession(session, cwd, agentKind, options);
+      if (trial) {
+        const id = session.id;
+        trial.activate(id, async () => {
+          const row = await this.inspectSession(id, { exactId: true });
+          return row.ok && row.alive && row.restricted === true && row.harness === "pi" && row.projectPath === cwd;
+        });
+      }
+      log.info("session created", { name: session.name, id: session.id, cwd, cmd: agentCmd });
+      return identity;
+    } catch (error) {
+      trial?.close();
+      if (trial && created?.id) {
+        const cleanup = await cleanupCreatedSession(this, { session: created.name, sessionId: created.id });
+        if (cleanup === "unconfirmed") {
+          throw new RestrictedPiError(`Model trial failed. Cleanup of session ${created.id} is unconfirmed.`, { cause: error });
+        }
+      }
+      throw error;
+    }
+  }
+
+  private async launchSession(
+    name: string, cwd: string, cmd: string | undefined, loadSettings: () => { agentCmd: string },
+    options?: SessionLaunchOptions, binding?: RestrictedPlanBinding,
+  ) {
+    const agentCmd = cmd || loadSettings().agentCmd || AGENT_KIND.CLAUDE.id;
+    const agentKind = options?.agentKind ?? inferAgentKind(agentCmd);
+    let launch: { command: string[]; env: Array<[string, string]> };
+    if (options?.restricted) {
+      // The broker must exec the boundary itself, never a host login shell or fallback.
+      launch = {
+        command: await restrictedPiCommand(cwd, binding),
+        env: [["WOLFPACK_AGENT_KIND", agentKind], [RESTRICTED_PI_ENV, "1"]],
+      };
+    } else {
+      launch = this.hostLaunch(name, cwd, agentCmd, agentKind, options);
+    }
+
     let resp: ControlResponse;
     try {
       resp = await this.client.request("create_session", {
         name,
         cwd,
-        command: [
-          SHELL,
-          "-lic",
-          shellCmd,
-          ...(commandArgs.length > 0 ? ["wolfpack-agent", ...commandArgs] : []),
-        ],
-        env,
+        ...launch,
         cols: DEFAULT_COLS,
         rows: DEFAULT_ROWS,
       });
@@ -923,8 +1021,10 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
     if (resp.status === "error" && resp.error?.code === "duplicate_session_name") {
       throw new DuplicateSessionError(name);
     }
-    const payload = unwrap(resp);
-    const session = payload.session as BrokerSessionInfo;
+    return { session: unwrap(resp).session as BrokerSessionInfo, agentCmd, agentKind };
+  }
+
+  private captureCreatedSession(session: BrokerSessionInfo, cwd: string, agentKind: string, options?: SessionLaunchOptions) {
     this.nameToId.set(session.name, session.id);
     this.idToInfo.set(session.id, {
       id: session.id,
@@ -938,6 +1038,7 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
       wolfpackSessionName: session.name,
       projectPath: cwd,
       agentKind,
+      restricted: options?.restricted,
       parentSession: options?.parentSession,
       externalAgent: options?.externalAgent,
     });
@@ -945,7 +1046,6 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
     // this child's lineage before it is tracked as created in this boot.
     if (options?.parentSession) this.childEvents.noteChildCreated(session.id, session.name, options.parentSession);
     this.sessionDeath.noteSessionAlive(session.id);
-    log.info("session created", { name: session.name, id: session.id, cwd, cmd: agentCmd });
     return toPublicSessionIdentity(identity);
   }
 
@@ -956,6 +1056,8 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
   }
 
   async killSessionById(id: string): Promise<SessionKillDisposition> {
+    const trial = this.planTrial;
+    if (trial?.sessionId === id) trial.close();
     // SIGHUP (1) - interactive bash ignores SIGTERM, but SIGHUP propagates to
     // the foreground process group via the controlling PTY and reliably tears
     // down nested shells (e.g. `bash -lic /bin/zsh`).
@@ -1793,6 +1895,8 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
       case "session_exited": {
         const id = typeof event.session_id === "string" ? event.session_id : undefined;
         if (!id) return;
+        const trial = this.planTrial;
+        if (trial?.sessionId === id) trial.close();
         const info = this.idToInfo.get(id);
         if (info) info.alive = false;
         const exit = lifecycleExit(event);
@@ -1903,6 +2007,8 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
 
   /** Wired to the broker client's onDisconnect; starts the grace window. */
   handleBrokerDisconnected(): void {
+    // Unlike viewers, model authority cannot survive loss of the control connection.
+    this.revokeRestrictedPlan();
     if (this.brokerUnavailableTimer) return;
     this.brokerUnavailableTimer = setTimeout(() => {
       this.brokerUnavailableTimer = null;

@@ -1,0 +1,134 @@
+# Embedded as data in the server binary; executed only after bwrap isolation.
+import errno, json, os, pty, select, socket, socketserver, stat, subprocess, sys, termios, threading, tty
+
+MODEL_SOCKET = '/run/model.sock'
+NODE = '/usr/bin/node'
+CLI = '/opt/pi/dist/bundle/cli.js'
+
+
+def check_mounts():
+    for path, expected in zip(['/project', '/opt/pi', MODEL_SOCKET], sys.argv[1:4]):
+        s = os.stat(path)
+        if f'{s.st_dev}:{s.st_ino}' != expected:
+            sys.exit('Restricted Pi mount changed')
+    # Check both at admission and after the broker mounts the live trees. Never
+    # follow symlinks. Bun package cache hardlinks are OK on the read-only side.
+    for root in ['/project', '/opt/pi']:
+        for directory, _, files, fd in os.fwalk(root, onerror=sys.exit):
+            for name in files:
+                s = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                if stat.S_ISLNK(s.st_mode) or (directory == '/project' and name == '.git' and stat.S_ISCHR(s.st_mode)):
+                    continue
+                if not stat.S_ISREG(s.st_mode) or (root == '/project' and s.st_nlink != 1):
+                    sys.exit('Restricted Pi requires a dedicated checkout and package')
+
+
+# This is a byte bridge, NOT an authorization layer. The whole inference socket
+# is deliberately accessible to the workload. No host TCP destination exists.
+class Bridge(socketserver.BaseRequestHandler):
+    def handle(self):
+        with socket.socket(socket.AF_UNIX) as upstream:
+            upstream.connect(MODEL_SOCKET)
+            peers = {upstream: self.request, self.request: upstream}
+            while peers:
+                for src in select.select(list(peers), [], [])[0]:
+                    data = src.recv(65536)
+                    if not data:
+                        peers.pop(src).shutdown(socket.SHUT_WR)
+                    else:
+                        peers[src].sendall(data)
+
+
+def forward_output(master, limit=65536):
+    try:
+        data = os.read(master, limit)
+    except OSError as e:
+        if e.errno != errno.EIO:  # Linux reports PTY EOF as EIO.
+            raise
+        return 0
+    count = len(data)
+    while data:
+        data = data[os.write(1, data):]
+    return count
+
+
+def relay(child, master):
+    # --new-session disconnects the controlling tty, so poll the outer size
+    # rather than relying on SIGWINCH. The inner PTY handles Ctrl-C/job control.
+    size = None
+    pending = b''
+    os.set_blocking(master, False)
+    while True:
+        pid, status = os.waitpid(child, os.WNOHANG)
+        if pid == child:
+            # Exit can precede the last PTY reads. Forward only queued bytes,
+            # never waiting for EOF, a stalled reader or a still-writing tool.
+            os.set_blocking(1, False)
+            remaining = 65536
+            try:
+                while remaining and (sent := forward_output(master, remaining)):
+                    remaining -= sent
+            except BlockingIOError:
+                pass
+            return os.waitstatus_to_exitcode(status)
+        current = termios.tcgetwinsize(0)
+        if current != size:
+            termios.tcsetwinsize(master, current)
+            size = current
+        reads, writes, _ = select.select([master] if pending else [master, 0], [master] if pending else [], [], 0.04)
+        if master in reads and not forward_output(master):
+            return os.waitstatus_to_exitcode(os.waitpid(child, 0)[1])
+        if 0 in reads:
+            pending = os.read(0, 65536)
+            if not pending:
+                return 1
+        if writes:
+            pending = pending[os.write(master, pending):]
+
+
+if __name__ == '__main__':
+    check_mounts()
+    if sys.argv[4] == 'check':
+        version = subprocess.check_output([NODE, '--version']).decode().strip().lstrip('v')
+        if sys.version_info < (3, 11) or tuple(map(int, version.split('.'))) < (22, 19):
+            sys.exit(1)
+        with socket.socket(socket.AF_UNIX) as probe:
+            probe.connect(MODEL_SOCKET)
+        sys.exit(0)
+
+    os.umask(0o077)
+    server = socketserver.ThreadingTCPServer(('127.0.0.1', 0), Bridge)
+    server.daemon_threads = True  # In-flight requests must never outlive Pi.
+    model, api = sys.argv[5:7]
+    provider = {'api': api, 'baseUrl': f'http://127.0.0.1:{server.server_address[1]}/v1',
+                'apiKey': 'local-placeholder', 'models': [{'id': model}]}
+    os.makedirs('/home/pi/.pi/agent')
+    if api == 'openai-responses':
+        # Pi needs both flags to place local function schemas in additional_tools.
+        provider['compat'] = {'supportsMidConvoSystemMessages': True, 'supportsAdditionalTools': True,
+                              'supportsToolSearch': False, 'supportsMaxOutputTokens': False,
+                              'supportsMidConvoEffort': False, 'promptCacheKeyMode': 'disabled',
+                              'supportsLongCacheRetention': False}
+        with open('/home/pi/.pi/agent/settings.json', 'x') as f:
+            json.dump({'retry': {'enabled': False, 'provider': {'maxRetries': 0}}}, f)
+    with open('/home/pi/.pi/agent/models.json', 'x') as f:
+        json.dump({'providers': {'restricted': provider}}, f)
+
+    old = termios.tcgetattr(0)
+    size = termios.tcgetwinsize(0)
+    child, master = pty.fork()
+    if child == 0:
+        termios.tcsetwinsize(0, size)
+        os.execv(NODE, [NODE, CLI, '--offline', '--no-session', '--no-approve', '--no-extensions', '--no-mcp',
+                        '--no-skills', '--no-themes', '--no-context-files', '--no-prompt-templates',
+                        '--provider', 'restricted', '--model', model])
+
+    # bwrap's PID 1 tears down the namespace when this adapter exits, including
+    # detached processes that might still hold the PTY or an inference connection.
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        tty.setraw(0, termios.TCSANOW)
+        sys.exit(relay(child, master))
+    finally:
+        termios.tcsetattr(0, termios.TCSANOW, old)
+        os.close(master)

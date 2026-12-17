@@ -19,6 +19,7 @@ import type {
 } from "../session-open-contract.js";
 import {
   isSessionCreateErrorCode,
+  CHATGPT_APPROVAL_ID,
   SESSION_CREATE_ERROR,
 } from "../session-create-contract.js";
 import type { SessionCreateErrorCode } from "../session-create-contract.js";
@@ -99,6 +100,11 @@ export function sessionCreateUsage(): string {
   return `Usage: wolfpack session create <project> [--harness <agent>] [--prompt|--prompt-file|--plan <value>] [--json]
        wolfpack session create --project-dir <path> [--harness <agent>] [--prompt|--prompt-file|--plan <value>] [--task-worker [--task-worker-policy-file <path>] [--task-worker-dry-run] [--readiness-timeout-ms <1..60000>]] [--json]
 
+       wolfpack session create <project>|--project-dir <path> --harness pi --restricted [--chatgpt-approval <id>] [--json]
+
+--restricted runs interactive Pi on Linux and edits live files. It requires
+an operator-configured socket or a one-use ID from wolfpack chatgpt approve.
+--chatgpt-approval lets this session send project data and use ChatGPT plan quota.
 Global selector: wolfpack --machine <short-name-or-fqdn> session create ...
 
 Creates a top-level session. A project name selects under WOLFPACK_DEV_DIR;
@@ -148,6 +154,7 @@ Global selector: wolfpack --machine <short-name-or-fqdn> session <supported-comm
 
 Commands:
   wolfpack session create <project> [--harness <agent>] [--prompt|--prompt-file|--plan <value>] [--json]
+  wolfpack session create <project> --harness pi --restricted [--json]
   wolfpack session organization <session-or-id> [--group <label>|--clear-group] [--add-tag <label>] [--remove-tag <label>] [--revision <n>] [--json]
   wolfpack session status <session-or-id> [--json]
   wolfpack session inbox <session-or-id> [--since <seq>] [--json]
@@ -171,6 +178,8 @@ export type ParsedSessionCommand =
     readonly action: "create";
     readonly selector: ExistingProjectSelector;
     readonly harness: CreatableHarness | undefined;
+    readonly restricted?: true;
+    readonly chatgptApproval?: string;
     readonly prompt: string | undefined;
     readonly promptFile?: string;
     readonly plan?: string;
@@ -351,6 +360,8 @@ const LAUNCH_KNOWN_OPTIONS = new Set([
   "--model",
   "--notify-parent",
   "--harness",
+  "--restricted",
+  "--chatgpt-approval",
   "--message",
   "--project-dir",
   "--task-worker",
@@ -416,6 +427,11 @@ function parseLaunchSessionCommand(action: LaunchSessionAction, args: string[], 
   const modelValue = action === "open" ? consumeLaunchValue(args, "--model") : null;
   const notifyParent = consumeFlag(args, "--notify-parent");
   const outliveParent = consumeFlag(args, "--outlive-parent");
+  const chatgptApproval = consumeLaunchValue(args, "--chatgpt-approval");
+  const restricted = consumeFlag(args, "--restricted");
+  if (chatgptApproval !== null && (!restricted || !CHATGPT_APPROVAL_ID.test(chatgptApproval) || args.includes("--chatgpt-approval"))) {
+    return { ok: false, message: "--chatgpt-approval requires --restricted and one approval ID from wolfpack chatgpt approve" };
+  }
   const taskWorker = consumeFlag(args, "--task-worker");
   const taskWorkerPolicyFileValue = consumeLaunchValue(args, "--task-worker-policy-file");
   const taskWorkerDryRun = consumeFlag(args, "--task-worker-dry-run");
@@ -435,6 +451,9 @@ function parseLaunchSessionCommand(action: LaunchSessionAction, args: string[], 
     ? harnessValue
     : undefined;
   const promptSources = [promptValue, promptFileValue, planValue].filter(value => value !== null);
+  if (restricted && (action !== "create" || harness !== AGENT_KIND.PI.id || taskWorker || promptSources.length > 0 || args.includes("--restricted"))) {
+    return { ok: false, message: "--restricted requires interactive session create --harness pi without prompts, plans or task workers" };
+  }
   const validPrompt = prompt === undefined
     || (prompt.trim().length > 0
       && unicodeCodePointLength(prompt) <= MAX_INITIAL_PROMPT_LENGTH);
@@ -485,6 +504,8 @@ function parseLaunchSessionCommand(action: LaunchSessionAction, args: string[], 
       action,
       selector,
       harness,
+      ...(restricted && { restricted: true }),
+      ...(chatgptApproval && { chatgptApproval }),
       prompt,
       ...(promptFile !== undefined && { promptFile }),
       ...(plan !== undefined && { plan }),
@@ -922,6 +943,7 @@ interface SessionStatusResponse {
   readonly projectPath: string;
   readonly projectDir: string;
   readonly harness: string;
+  readonly restricted?: true;
   readonly terminal: SessionTerminalLiveness;
   readonly parentSession?: {
     readonly session: string;
@@ -1059,6 +1081,10 @@ const CREATE_API_ERRORS: Readonly<Record<SessionCreateErrorCode, CliErrorDescrip
   },
   [SESSION_CREATE_ERROR.BACKEND_UNAVAILABLE]: {
     message: "backend unavailable",
+    exitCode: SESSION_EXIT.BACKEND_UNAVAILABLE,
+  },
+  [SESSION_CREATE_ERROR.RESTRICTED_PI_UNAVAILABLE]: {
+    message: "restricted Pi unavailable; check the host project, runtime and model socket or one-use ChatGPT approval",
     exitCode: SESSION_EXIT.BACKEND_UNAVAILABLE,
   },
   [SESSION_CREATE_ERROR.TASK_WORKER_PREFLIGHT_FAILED]: {
@@ -1312,6 +1338,8 @@ async function runSessionCreate(
       method: "POST",
       body: JSON.stringify({
         ...projectSelectorRequest(parsed.selector),
+        ...(parsed.restricted && { restricted: true }),
+        ...(parsed.chatgptApproval && { chatgptApproval: parsed.chatgptApproval }),
         ...(parsed.harness !== undefined && { harness: parsed.harness }),
         ...(parsed.taskWorker && { taskWorker: true }),
         ...(taskWorkerPolicy !== undefined && { taskWorkerPolicy }),
@@ -1698,7 +1726,7 @@ async function runTargetSessionCommand(
       if (parsed.output === "json") jsonOut(data, target);
       else {
         print(`${data.session} (${data.sessionId})`);
-        print(`${data.state} ${data.harness} ${data.projectPath}`);
+        print(`${data.state} ${data.harness}${data.restricted ? " (restricted)" : ""} ${data.projectPath}`);
         if (data.taskEndpointError) printError(data.taskEndpointError.message);
       }
       return data.taskEndpointError ? SESSION_EXIT.BACKEND_UNAVAILABLE : SESSION_EXIT.OK;

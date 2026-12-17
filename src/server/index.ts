@@ -254,7 +254,7 @@ export function createServerInstance(ctx: ServerContext, options: ServerInstance
         const activeClientKey = client.clientKey;
         reservedIp = null;
         ws.once("close", () => releaseWsConnection(activeClientKey));
-        ctx.terminals.handlePtyWs(ws, session, reset);
+        ctx.terminals.handlePtyWs(ws, session, reset, url.searchParams.get("sessionId") ?? undefined);
       });
     } catch (e: unknown) {
       log.error("ws upgrade error", { error: errMsg(e) });

@@ -28,6 +28,7 @@ function createTestRouter(opts: { brokerMock?: MockBackend; backends?: MockBacke
   let stopped = false;
   let now = 0;
   let backendIndex = 0;
+  const planAccess = new AbortController();
   const router = new BackendRouter({
     socketPath,
     now: () => now,
@@ -61,11 +62,12 @@ function createTestRouter(opts: { brokerMock?: MockBackend; backends?: MockBacke
     },
     createBackend: () => Object.assign(opts.backends?.[backendIndex++] ?? brokerMock, {
       ingestEvent() {}, handleBrokerConnected() {}, handleBrokerDisconnected() {},
+      revokeRestrictedPlan() { planAccess.abort(); },
       handleReplayTruncated() {}, handleResubscribeError() {},
     }),
   });
   cleanups.push(() => { router.close(); rmSync(root, { recursive: true, force: true }); });
-  return { router, brokerMock, methods, transports, tick: () => tick(), interval,
+  return { router, brokerMock, methods, transports, tick: () => tick(), interval, planAccess: planAccess.signal,
     setRespond(value: Reply) { respond = value; },
     removeSocket() { unlinkSync(socketPath); },
     now: () => now, stopped: () => stopped,
@@ -75,6 +77,13 @@ function createTestRouter(opts: { brokerMock?: MockBackend; backends?: MockBacke
 const loadSettings = () => ({ agentCmd: "shell" });
 
 describe("BrokerSupervisor", () => {
+  test("explicit client teardown revokes model access even when close emits no disconnect", async () => {
+    const { router, planAccess } = createTestRouter();
+    await router.verifyBrokerHandshake();
+    expect(planAccess.aborted).toBe(false);
+    router.close();
+    expect(planAccess.aborted).toBe(true);
+  });
   describe("list()", () => {
     test("returns broker sessions sorted", async () => {
       const { router, brokerMock } = createTestRouter();

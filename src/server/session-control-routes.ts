@@ -206,6 +206,7 @@ function sessionStatusPayload(name: string, identity: PublicSessionIdentity, tas
     projectPath: identity.projectPath,
     projectDir: identity.projectPath,
     harness: identity.agentKind,
+    ...(identity.restricted && { restricted: identity.restricted }),
     terminal,
     ...(taskRelay && { taskRelay }),
     ...(identity.parentSession && {
@@ -239,6 +240,7 @@ function inspectedSessionStatusPayload(selector: string, inspection: SuccessfulS
     projectPath: inspection.projectPath,
     projectDir: inspection.projectPath,
     harness: inspection.harness,
+    ...(inspection.restricted && { restricted: inspection.restricted }),
     terminal,
     ...(runtimeState && { runtimeState }),
     ...(taskRelay && { taskRelay }),
