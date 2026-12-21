@@ -45,7 +45,7 @@ export async function notifyDecisions(store: ContinuationStore, id: string, push
     }
     await store.transact(id, latest => {
       const target = latest.decisions.find(d => d.id === current.id);
-      if (!target || target.notify.state !== "pending") return;
+      if ((latest.autonomy && isTerminal(latest)) || !target || target.notify.state !== "pending") return;
       target.notify.state = state;
       if (attempted) { target.notify.attempts++; target.notify.lastAt = new Date(now()).toISOString(); }
     });

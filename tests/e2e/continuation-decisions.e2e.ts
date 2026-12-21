@@ -537,6 +537,94 @@ const quietRecord = (id: string) => ({ id, state: "active", revision: 2, goal: `
   steps: ["Review feedback", "Update examples", "Check links", "Generate preview", "Review screenshots", "Translate", "Proofread"]
     .map((title, i) => ({ id: String(i), title, status: i < 4 ? "succeeded" : i === 4 ? "started" : "pending" })) });
 
+test("plan reassessment shows the evidence and grants only the confirmed increment", async ({ page }) => {
+  const writes: Record<string, unknown>[] = [];
+  await page.route("**/api/continuations/v1/decide", route => {
+    writes.push(route.request().postDataJSON());
+    return route.fulfill({ status: 409, json: { error: { message: "stale decision" } } });
+  });
+  const gate = { id: "accuracy", status: "blocked", criterion: "Prevent lost findings", failed: 1, limit: 1,
+    approaches: [{ id: "first", status: "failed", hypothesis: "Preserve <script>reports</script>", test: "Replay",
+      recoveries: [{ diagnosis: "Timeout", evidence: "offline" }],
+      result: { evidence: "Lost two", lessons: "Invalid sibling", direction: "Try per-finding validation", cost: "offline", risks: "false positives" } }] };
+  const dialog = await openRecords(page, [{ ...quietRecord("review"), autonomy: { gates: [gate] },
+    decisions: [{ id: "budget", reason: "gate_reassessment", scope: { kind: "gate", id: gate.id } }] }], "needs_decision");
+  await expect(dialog.getByRole("heading", { name: "Reassess approach" })).toBeVisible();
+  await expect(dialog.getByText("Try per-finding validation")).toBeVisible();
+  await expect(dialog.getByText(/1 of 1 failed/).first()).toBeVisible();
+  await dialog.getByText("Approach history").click();
+  await expect(dialog.getByText(/Preserve <script>reports/)).toBeVisible();
+  await expect(dialog.getByText(/Lost two/)).toBeVisible();
+  await expect(dialog.getByText(/Timeout/)).toBeVisible();
+  expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  const extend = dialog.getByRole("button", { name: "Extend limit" });
+  await extend.press("Enter");
+  const confirm = page.getByRole("dialog", { name: "Extend limit decision?" });
+  await confirm.getByLabel("Additional approaches").fill("2");
+  await confirm.getByLabel("Reason or direction").fill("Check validation");
+  await confirm.getByRole("button", { name: "Extend limit" }).click();
+  await expect(dialog.getByRole("status")).toHaveText("stale decision");
+  expect(writes).toHaveLength(1);
+  expect(writes[0]).toMatchObject({ id: "review", decisionId: "budget", action: "extend", additional: 2, ref: "Check validation", expectRevision: 2 });
+  expect(writes[0]).not.toHaveProperty("callerSession");
+});
+
+test("an ambiguous result on an autonomous plan never offers a direct retry", async ({ page }) => {
+  const dialog = await openRecords(page, [{ ...quietRecord("review"), autonomy: { gates: [] },
+    decisions: [{ id: "unknown", reason: "ambiguous_side_effect", scope: { kind: "step", id: "4" } }] }], "needs_decision");
+  await expect(dialog.getByRole("button", { name: "Mark failed" })).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Retry step", includeHidden: true })).toHaveCount(0);
+});
+
+test("at the ceiling, a limitation is explicitly not a measured pass", async ({ page }) => {
+  const writes: Record<string, unknown>[] = [];
+  await page.route("**/api/continuations/v1/decide", async route => {
+    writes.push(route.request().postDataJSON());
+    await route.fulfill({ json: { ok: true } });
+  });
+  const gate = { id: "quality", status: "blocked", criterion: "No missing results", failed: 10, limit: 10, approaches: [] };
+  const dialog = await openRecords(page, [{ ...quietRecord("review"), autonomy: { gates: [gate] },
+    decisions: [{ id: "limit", reason: "gate_reassessment", scope: { kind: "gate", id: gate.id } }] }], "needs_decision");
+  await expect(dialog.getByRole("button", { name: "Extend limit" })).toHaveCount(0);
+  await expect(dialog.getByRole("button", { name: "Stop gate" })).toBeVisible();
+  await dialog.getByRole("button", { name: "Redirect" }).click();
+  await expect(page.getByText(/Stop this gate and record a new direction/)).toBeVisible();
+  await page.getByRole("button", { name: "Cancel" }).click();
+  await dialog.getByRole("button", { name: "Accept limitation" }).click();
+  const confirm = page.getByRole("dialog", { name: "Accept limitation decision?" });
+  await expect(confirm).toContainText("not a pass");
+  await confirm.getByLabel("Reason or direction").fill("Keep existing limitations");
+  await confirm.getByRole("button", { name: "Accept limitation" }).click();
+  await expect.poll(() => writes.length).toBe(1);
+  expect(writes[0]).toMatchObject({ decisionId: "limit", action: "accept_limitation", ref: "Keep existing limitations" });
+  expect(writes[0]).not.toHaveProperty("additional");
+});
+
+test("plan UI load failure is visible and never submits a request", async ({ page }) => {
+  let requests = 0;
+  await page.route("**/api/sessions", route => route.fulfill({ json: { sessions: [{ name: "owner", triage: "idle",
+    continuation: { state: "active", openDecisions: 0, records: [{ id: "demo" }] } }] } }));
+  await page.route("**/plan.bundle.js?*", route => route.abort());
+  await page.route("**/api/continuations/**", route => { requests++; return route.abort(); });
+  await page.goto(server.baseUrl);
+  const invoker = page.locator("#session-list .continuation-badge").first();
+  await invoker.click();
+  const dialog = page.getByRole("dialog", { name: "Plan unavailable" });
+  await expect(dialog).toContainText("Reload");
+  await dialog.getByRole("button", { name: "Close" }).click();
+  await expect(invoker).toBeFocused();
+  expect(requests).toBe(0);
+});
+
+test("a plan shows an active approach even without steps", async ({ page }) => {
+  const dialog = await openRecords(page, [{ ...quietRecord("review"), steps: [], autonomy: { gates: [
+    { id: "one", status: "open", criterion: "Find more", failed: 0, limit: 5,
+      approaches: [{ status: "active", hypothesis: "Test the next lead", recoveries: [] }] },
+  ] } }], "active");
+  await expect(dialog.getByText("Test the next lead", { exact: true })).toBeVisible();
+  await expect(dialog.getByText(/0 of 5 failed/)).toBeVisible();
+});
+
 test("the next decision is in view on open even after long progress-only records", async ({ page }) => {
   const waiting = { id: "release", state: "active", revision: 1, goal: "Publish the desktop update", steps: [
     { id: "build", title: "Build app", status: "succeeded" }, { id: "check", title: "Verify signatures", status: "succeeded" },

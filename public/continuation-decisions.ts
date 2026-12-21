@@ -1,23 +1,25 @@
+import type { AcceptanceGate } from "../src/continuation/autonomy";
 import { continuationBranch } from "../src/continuation/branch";
 import type { Continuation, Decision, StepStatus } from "../src/continuation/domain";
-import { continuationApprovalTarget, DECISION_ACTIONS } from "../src/continuation-actions";
-import { captureSessionActionFocus } from "./session-organization";
-import { showAppDialog } from "./app-dialog";
+import { continuationApprovalTarget, DECISION_ACTIONS, MAX_GATE_LIMIT, MAX_RECOVERIES } from "../src/continuation-actions";
+import type { showAppDialog as confirmDialog } from "./app-dialog";
 
 type Request = (path: string, options: RequestInit | undefined, machine: string) => Promise<unknown>;
 export const reasonLabels: Readonly<Record<string, string>> = {
+  gate_reassessment: "Reassess approach",
   human_gate: "Approval needed", no_progress_after_wake: "Agent did not respond after wake",
   wake_undelivered: "Wake could not be delivered", owner_gone: "Owner session is gone",
   ambiguous_side_effect: "Step outcome unknown", conflicting_outcome: "Conflicting reports",
   owner_request: "Agent asks for a decision",
 };
 export const actionLabels: Readonly<Record<string, string>> = {
+  extend: "Extend limit", redirect: "Redirect", accept_limitation: "Accept limitation", stop: "Stop gate",
   approve: "Approve", reject: "Reject", retry_wake: "Wake again", pause: "Pause", resume: "Resume",
   abandon: "Abandon", skip: "Skip step", retry: "Retry step", mark_succeeded: "Mark succeeded",
   mark_failed: "Mark failed", accept: "Accept report", clear: "Clear outcome", replace_owner: "Replace owner",
 };
 const detailHints: Readonly<Record<string, string>> = { not_writable: "The owner session is not accepting input.", no_program_status: "The owner session is not reporting its status." };
-const destructiveActions = new Set(["reject", "abandon", "skip", "mark_failed"]);
+const destructiveActions = new Set(["reject", "abandon", "skip", "mark_failed", "redirect", "stop", "accept_limitation"]);
 const stepDisplay: Record<StepStatus | "waiting", [string, string]> = {
   pending: ["○", "Pending"], started: ["▷", "In progress"], succeeded: ["✓", "Done"],
   failed: ["×", "Failed"], skipped: ["–", "Skipped"], unknown: ["?", "Unknown"], waiting: ["!", "Needs decision"],
@@ -37,6 +39,33 @@ function button(className: string, label: string): HTMLButtonElement {
 function errorMessage(error: unknown): string {
   const message = (error as { data?: { error?: { message?: unknown } } } | null)?.data?.error?.message;
   return typeof message === "string" ? message : error instanceof Error ? error.message : String(error);
+}
+
+function gateProgress(gate: AcceptanceGate): HTMLElement {
+  const panel = element("div", "continuation-gate");
+  const last = gate.approaches.at(-1);
+  panel.append(element("strong", "", gate.criterion),
+    element("p", "", `${gate.failed} of ${gate.limit} failed · ${gate.status}`));
+  if (!last) return panel;
+  if (last.status === "active") {
+    panel.append(element("p", "", last.hypothesis),
+      element("small", "", `${last.recoveries.length} of ${MAX_RECOVERIES} recoveries used`));
+  }
+  if (gate.status === "blocked" && last.result) {
+    panel.append(element("p", "", last.result.direction),
+      element("small", "", `Cost: ${last.result.cost} · Risk: ${last.result.risks}`));
+  }
+  const history = element("details", "continuation-ids");
+  history.append(element("summary", "", "Approach history"));
+  for (const a of [...gate.approaches].reverse()) {
+    history.append(element("strong", "", `${a.id} · ${a.status}: ${a.hypothesis}`),
+      element("p", "", `${a.difference} · Test: ${a.test} · Evidence: ${a.evidence}`));
+    for (const r of a.recoveries) history.append(element("p", "", `Recovery: ${r.diagnosis} · ${r.evidence}`));
+    if (a.result) history.append(element("p", "", `Result: ${a.result.evidence} · Lessons: ${a.result.lessons}`));
+    if (a.resolution) history.append(element("p", "", `${actionLabels[a.resolution.action]}: ${a.resolution.ref}`));
+  }
+  panel.append(history);
+  return panel;
 }
 
 // Decisions come before progress so the next action is never below a long step list.
@@ -61,6 +90,9 @@ function recordSection(record: Continuation, open: Decision[], cards: HTMLElemen
     group.append(bar);
   }
   group.append(...cards);
+  for (const gate of record.autonomy?.gates ?? []) {
+    if (!open.some(d => d.scope.kind === "gate" && d.scope.id === gate.id)) group.append(gateProgress(gate));
+  }
   if (!steps.length) return group;
   const list = element("ol", "continuation-steps");
   list.setAttribute("aria-label", "Step progress");
@@ -108,13 +140,15 @@ type Decide = (action: string, context: string, control: HTMLButtonElement) => P
 function decisionCard(record: Continuation, decision: Decision, decide: Decide, beginStatus: BeginStatus, multiple: boolean): HTMLElement {
   const card = element("article", "continuation-card");
   const title = reasonLabels[decision.reason] ?? "Decision needed";
-  const step = record.steps.find(s => s.id === decision.scope.id);
+  const gate = decision.scope.kind === "gate" ? record.autonomy?.gates.find(g => g.id === decision.scope.id) : undefined;
+  const step = decision.scope.kind === "gate" ? undefined : record.steps.find(s => s.id === decision.scope.id);
   const scope = decision.scope.kind + (decision.scope.id ? `: ${decision.scope.id}` : "");
   const subject = decision.scope.kind === "step" && step ? step.title : decision.scope.kind === "item" ? `Item: ${decision.scope.id}` : record.goal || "This plan";
   const wholeRecord = decision.scope.kind === "record";
   card.append(element(multiple ? "h4" : "h3", "", title));
   // Most prominent: the agent's own question, else what is decided. The record heading already names a whole-record subject.
-  if (decision.question || !wholeRecord) card.append(element("p", "continuation-subject", decision.question ?? subject));
+  if (gate) card.append(gateProgress(gate));
+  else if (decision.question || !wholeRecord) card.append(element("p", "continuation-subject", decision.question ?? subject));
   if (decision.question && !wholeRecord) card.append(element("p", "continuation-about", step ? `Step: ${subject}` : subject));
   if (decision.detail) card.append(element("p", "continuation-hint", detailHints[decision.detail] ?? ""));
   if (decision.reports?.length) {
@@ -129,6 +163,9 @@ function decisionCard(record: Continuation, decision: Decision, decide: Decide, 
   const controls: HTMLElement[] = [];
   // Authority and order come from the shared matrix. The first eligible action is primary.
   for (const action of DECISION_ACTIONS[decision.reason] ?? []) {
+    // An autonomous retry must go through diagnosed, budgeted recovery.
+    if (record.autonomy && action === "retry") continue;
+    if (decision.reason === "gate_reassessment" && (!gate || (action === "extend" && gate.limit >= MAX_GATE_LIMIT))) continue;
     if (decision.reason === "no_progress_after_wake" && ["retry", "skip"].includes(action) && !step) continue;
     const approval = action === "approve" ? continuationApprovalTarget(record.steps, decision.scope) : undefined;
     if (approval?.kind === "unavailable") continue;
@@ -143,6 +180,13 @@ function decisionCard(record: Continuation, decision: Decision, decide: Decide, 
       const control = button(`organization-secondary${tone}`, label);
       control.onclick = () => {
         let context = `${title}: ${subject} (${scope}).`;
+        if (gate) {
+          const effect = action === "extend" ? `Extend the current limit of ${gate.limit} (maximum ${MAX_GATE_LIMIT}).`
+            : action === "accept_limitation" ? "Record a limitation, not a pass. Dependent gates stay blocked."
+            : action === "redirect" ? "Stop this gate and record a new direction. No extra attempts."
+            : "Stop this gate. Dependent gates stay blocked.";
+          context = `${gate.criterion} (${scope}). ${effect} Independent gates are unchanged.`;
+        }
         if (action === "abandon") context += ` This ends the whole plan: ${record.goal || record.id}.`;
         if ((action === "reject" || action === "skip") && step) {
           const dependents = continuationBranch(record.steps, step.id).filter(node => node.id !== step.id);
@@ -170,13 +214,8 @@ function decisionCard(record: Continuation, decision: Decision, decide: Decide, 
 }
 
 /** Uses the selected machine's authenticated transport, without a session identity. */
-export function bindContinuationDecisions(request: Request): void {
-  let active = false;
-  document.addEventListener("click", event => {
-    const invoker = event.target instanceof Element ? event.target.closest<HTMLButtonElement>("[data-continuation-records]") : null;
-    if (!invoker || active) return;
-    event.stopPropagation();
-    active = true;
+export function showPlan(invoker: HTMLButtonElement, request: Request, showAppDialog: typeof confirmDialog): Promise<void> {
+  return new Promise(resolve => {
     const machine = invoker.dataset.machine ?? "";
     const ids = (invoker.dataset.continuationRecords ?? "").split(",").filter(Boolean);
     const dialog = element("dialog", "app-dialog continuation-dialog");
@@ -191,13 +230,12 @@ export function bindContinuationDecisions(request: Request): void {
     const status = element("p", "continuation-status"); status.setAttribute("role", "status");
     const records = element("fieldset", "continuation-records");
     header.append(heading, close, status); dialog.append(header, records); document.body.append(dialog);
-    const returnFocus = captureSessionActionFocus(invoker);
     const updateScrollFocus = () => {
       for (const list of records.querySelectorAll("ol")) list.tabIndex = list.scrollHeight > list.clientHeight ? 0 : -1;
     };
     const progressSize = new ResizeObserver(updateScrollFocus);
     progressSize.observe(records);
-    dialog.addEventListener("close", () => { active = false; progressSize.disconnect(); dialog.remove(); returnFocus?.(); }, { once: true });
+    dialog.addEventListener("close", () => { progressSize.disconnect(); dialog.remove(); resolve(); }, { once: true });
     dialog.showModal();
     // Status ownership is per operation, not per string: consecutive requests can return identical errors.
     let statusGeneration = 0;
@@ -230,16 +268,24 @@ export function bindContinuationDecisions(request: Request): void {
             actionPending = true;
             try {
               const label = actionLabels[action];
-              const confirmed = await showAppDialog({ title: `${label} decision?`, message: context, confirmLabel: label, destructive: destructiveActions.has(action) });
+              const fields = decision.reason === "gate_reassessment" ? [{ name: "ref", label: "Reason or direction" }] : [];
+              if (action === "extend") fields.unshift({ name: "additional", label: "Additional approaches" });
+              const confirmed = await showAppDialog({ fields, title: `${label} decision?`, message: context, confirmLabel: label, destructive: destructiveActions.has(action) });
               if (!dialog.open) return;
               if (!confirmed) {
                 if (control.isConnected) control.focus();
                 return;
               }
+              const additional = action === "extend" ? Number(confirmed.additional) : undefined;
+              if (additional !== undefined && (!/^[1-9]\d*$/.test(confirmed.additional) || !Number.isSafeInteger(additional))) {
+                setStatus("Enter a positive whole number of additional approaches.");
+                control.focus();
+                return;
+              }
               records.disabled = true;
               close.focus();
               setStatus("Saving decision…");
-              await request("/continuations/v1/decide", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: record.id, decisionId: decision.id, action, opId: crypto.randomUUID(), expectRevision: record.revision }) }, machine);
+              await request("/continuations/v1/decide", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: record.id, decisionId: decision.id, action, additional, ref: confirmed.ref, opId: crypto.randomUUID(), expectRevision: record.revision }) }, machine);
               if (dialog.open) await load();
             } catch (error) { reportError(error); }
             finally { records.disabled = false; actionPending = false; }

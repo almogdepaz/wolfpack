@@ -8,9 +8,14 @@ export function continuationApprovalTarget<T extends { id: string; gate: "human"
   return step?.gate === "human" ? { kind: "ready", step } : { kind: "unavailable" };
 }
 
+/** Shared human-decision limits. Keep the browser contract free of server imports. */
+export const MAX_GATE_LIMIT = 10;
+export const MAX_RECOVERIES = 3;
+
 export const DECISION_ACTIONS: Readonly<Record<string, readonly string[]>> = {
   human_gate: ["approve", "reject"], ambiguous_side_effect: ["mark_succeeded", "mark_failed", "retry"],
   conflicting_outcome: ["accept", "clear"], no_progress_after_wake: ["retry_wake", "pause", "abandon", "retry", "skip"],
   wake_undelivered: ["retry_wake", "pause"], owner_gone: ["replace_owner", "abandon"],
   owner_request: ["resume", "approve", "abandon"],
+  gate_reassessment: ["extend", "redirect", "accept_limitation", "stop"],
 };

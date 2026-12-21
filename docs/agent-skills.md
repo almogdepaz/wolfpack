@@ -233,6 +233,94 @@ control skill documents the tailnet/global auth boundary and references
 canonical session-control and identity docs instead of duplicating those
 contracts.
 
+## Autonomous plans
+
+A finite request ends at its deliverable. For an ongoing outcome, the coordinator
+owns the original objective even after a worker finishes. Register authorized
+follow-ups before yielding, or leave a reliable wait or a specific decision.
+An automated wake is not user input. The assignment and its explicit constraints
+remain authoritative; ordinary reasoning and testing are not new approval gates.
+
+Use `wolfpack continuation create --help` for the optional `autonomy` object.
+Create once, before adding steps. Use one stable UUID for the objective and
+record ID. Reuse that record through handoffs and subsequent phases. An
+acceptance gate measures an outcome; a step's `gate` still controls approval.
+An owner cannot configure limits. A human creating the plan may set
+`autonomy.defaultLimit` and individual `gates[].limit` (1–10 including
+extensions). They override the server's `WOLFPACK_APPROACH_LIMIT` (default 5).
+A changed default does not replenish existing plans.
+
+1. Record a distinct hypothesis, difference, test and evidence with `approach`.
+   Use `add` with both `gateId` and `approachId` for steps and items. Verify
+   worker artifacts and consume exact outcomes as usual.
+2. Use `recover` only after diagnosis and only when safe (three per approach
+   or a stricter local limit). Never replay an uncertain external effect.
+   Use `assess` for a verified pass, a disproved approach or a technical dead
+   end (`blocked`, not charged). A new hypothesis is not another technical retry.
+3. On exhaustion, a human can extend by a specific increment, redirect and
+   retire the gate, accept a documented limitation or stop the gate. Only a
+   measured pass satisfies dependents. Continue independent work. Stop early
+   when no useful alternatives remain. Use `complete` with `success` or
+   `exhausted` and evidence; see each verb's help. Use fresh operation IDs,
+   retain them on exact retries, and reread on revision conflict.
+4. Keep permission and budget history in the same record. The server cannot
+   detect paraphrased duplicate objectives or prove the truth of evidence.
+   Ordinary API authentication and honest caller declarations apply: an
+   agent must retain its session identity. This does not isolate a malicious
+   local process with the human's credentials. Do not use it as a spending
+   authorization mechanism.
+
+**Suspension:** configure the server with `WOLFPACK_AUTONOMOUS_STARTS=0` to
+stop new autonomous starts while preserving settlement, evidence and decisions.
+Pause affected records as needed. Existing bounded plans keep their behavior.
+Do not downgrade a store containing v2 records: v1-only readers quarantine them.
+Before any migration, preserve a private store backup. If an old reader ran,
+stop writes, retain both stores and reconcile quarantined files against the
+backup by exact ID and revision with a v2-capable reader. Verify the owner,
+history, counters and outstanding decisions before resuming. Never recreate an
+objective to work around a quarantined ledger.
+
+### Opt-in behavioral audit
+
+No collector runs by default. Only for authorized, enrolled assignments, the
+coordinator maintains a private JSON Lines file outside the checkout (mode
+0600, at most 1 MiB). At each eligible phase boundary, including implicit
+stops, record the verified result and actual next action, not a promise. Use
+opaque local IDs and epoch milliseconds; never include raw transcripts,
+credentials or artifact contents. Keep a private mapping for independent
+verification. For example:
+
+```json
+{"id":"e1","project":"p1","policy":"v1","mode":"autonomous","objective":"o1","gate":"g1","approach":"a1","at":1800000000000,"action":"start","outcome":"verified","recommended":true,"evidence":"r1","tokens":305}
+{"review":"e1","classification":"justified"}
+```
+
+Run `bun scripts/autonomy-audit.ts <file>` from the source checkout on
+resume, at each boundary and weekly during active use. Check overdue reviews
+on the next authorized session; no timer or paid service is required. Review
+the first ten per cohort, every policy change, escalation, restart, suspected
+incident, exhaustion and regression, and sample successes. Assign a separate
+read-only reviewer to verify the evidence and classify each due event as
+`justified`, `avoidable`, `technical` or `insufficient`. The coordinator
+appends the verified review row. Use the closed event vocabulary in the script.
+Never infer idle time from gaps; `idleSeconds` requires affirmative evidence.
+Missing token data makes cost per result unknown. Rotate after 30 days or at
+the size limit; retain unresolved incidents and due cases separately until
+resolved. Keep only de-identified rollups and regression cases thereafter.
+
+An incident yields exit 2 and lists affected boundary IDs under `suspend`.
+**Immediately suspend that path**; the read-only report does not pause a live
+server. Preserve the evidence, fix and regression-test before authorized
+resumption. At each review report cohort sizes, misses, owner and next check.
+Compare avoidable pauses per eligible boundary and actual starts per
+recommendation with a comparably labeled baseline. Target half as many pauses
+without reducing verified results or increasing waste. Do not infer progress
+from incomplete reviews, dissimilar cohorts or simulated examples. Convert
+confirmed misses to redacted regressions, adjust one cause at a time, rerun
+held-out cases and compare the next cohort. Retain, revise or roll back the
+change on that evidence. Never change permissions or limits in response to
+a score.
+
 ## Distribution boundary
 
 The npm package includes `skills/` for inspection, but it is the Wolfpack

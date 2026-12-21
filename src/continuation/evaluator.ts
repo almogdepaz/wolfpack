@@ -1,5 +1,6 @@
+import { autonomousStartsEnabled } from "./autonomy.js";
 import { createLogger } from "../log.js";
-import { canOpenDecision, dependencySatisfied, isBlocked, openDecision, runnableSteps, wakeNodeId, type Continuation, type Decision, type WakeLedger } from "./domain.js";
+import { canOpenDecision, dependencySatisfied, isBlocked, openDecision, phaseDrained, runnableSteps, wakeNodeId, type Continuation, type Decision, type WakeLedger } from "./domain.js";
 import type { ContinuationPointer } from "../server/child-event-delivery.js";
 
 const log = createLogger("continuation");
@@ -11,7 +12,6 @@ export interface OwnerFact { alive: boolean; status: WakeLedger["owner"]["status
 export interface EvaluationFacts { now: number; owner: OwnerFact; dead: ReadonlySet<string>; quietUntil: number; typedNotes: boolean }
 interface Candidate extends ContinuationPointer { at: number }
 export interface Evaluation { ready: ContinuationPointer[]; nextAt?: number }
-const done = (r: Continuation) => r.items.every(i => i.consumed) && r.steps.every(s => s.status === "succeeded" || s.status === "skipped");
 function scope(record: Continuation, nodeId: string | undefined): Decision["scope"] {
   if (nodeId === undefined) return { kind: "record" };
   return { kind: record.items.some(i => i.id === nodeId) ? "item" : "step", id: nodeId };
@@ -53,7 +53,7 @@ function candidates(record: Continuation, facts: Pick<EvaluationFacts, "now" | "
       && ("consumed" in node ? node.consumed?.status === "failed" : ["failed", "skipped", "unknown"].includes(node.status))
       && record.steps.some(step => step.status === "pending" && step.after.includes(node.id) && !isBlocked(record, step.id)));
     if (deadEnd) add("dead_end", `dead:${deadEnd.id}:${deadEnd.gen}`, deadEnd.id);
-    else if (done(record)) add("dead_end", "dead:complete", "complete");
+    else if (phaseDrained(record) && (!record.autonomy || autonomousStartsEnabled())) add("dead_end", "dead:complete", "complete");
   }
   return keys;
 }
@@ -68,8 +68,17 @@ export function nextFutureWakeAt(record: Continuation, facts: Pick<EvaluationFac
   const next = Math.min(...candidates(record, facts).filter(key => key.at > facts.now).map(key => key.at));
   return Number.isFinite(next) ? next : undefined;
 }
+/** Autonomous phases reuse dead:complete. Only the reservation made for
+ * this phase can authorize the write or receive its delivery result. */
+export function wakeAttempt(record: Continuation, pointer: ContinuationPointer) {
+  const ledger = record.wake.keys[pointer.key];
+  if (ledger?.phase !== "attempting") return;
+  if (record.autonomy && pointer.key === "dead:complete" && ledger.generation !== pointer.revision) return;
+  return ledger;
+}
 /** Recheck after preparation and immediately before each guarded PTY write. */
 export function wakeStillCurrent(record: Continuation, pointer: ContinuationPointer, facts: EvaluationFacts): boolean {
+  if (record.autonomy && pointer.key === "dead:complete" && !wakeAttempt(record, pointer)) return false;
   return record.state === "active" && facts.owner.alive && facts.owner.status === "settled" && facts.owner.rootPresent
     && facts.typedNotes && facts.now >= facts.quietUntil
     && candidates(record, facts).some(candidate => candidate.key === pointer.key && candidate.at <= facts.now);
@@ -77,7 +86,7 @@ export function wakeStillCurrent(record: Continuation, pointer: ContinuationPoin
 /** Retire progress, not suppression. Pauses and decisions must preserve uncertain pastes. */
 function retire(record: Continuation): void {
   for (const [key, ledger] of Object.entries(record.wake.keys)) {
-    if (key === "dead:complete") { if (!done(record)) delete record.wake.keys[key]; continue; }
+    if (key === "dead:complete") { if (!phaseDrained(record)) delete record.wake.keys[key]; continue; }
     const [kind, id, generation] = key.split(":");
     const item = record.items.find(i => i.id === id), step = record.steps.find(s => s.id === id);
     const node = item ?? step;
@@ -90,6 +99,7 @@ function retire(record: Continuation): void {
 }
 /** Pure persisted-state transition. Its caller holds the same lock as HTTP mutations. */
 export function evaluateContinuation(record: Continuation, facts: EvaluationFacts): Evaluation {
+  if (record.autonomy && record.terminalAt) return { ready: [] };
   const now = facts.now, wake = record.wake;
   const previousStatus = wake.owner.status;
   const elapsed = previousStatus === "settled" ? Math.min(CONTINUATION_LIMITS.MAX_TIMER_MS, Math.max(0, now - (wake.accountedAtMs ?? now))) : 0;

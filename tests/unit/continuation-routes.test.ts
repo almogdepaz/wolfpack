@@ -76,5 +76,22 @@ test("HTTP continuation routes preserve errors, caller identity and owner listin
   }
   const abandoned = await post("set-state", { id: created.record.id, callerSession: owner, opId: Bun.randomUUIDv7(), state: "abandoned" });
   expect(abandoned.status).toBe(200);
+  const id = Bun.randomUUIDv7(), scope = { id, gateId: "speed", approachId: "local" };
+  const create = await post("create", { ownerSessionId: owner, opId: Bun.randomUUIDv7(), goal: "improve", autonomy: {
+    objectiveId: id, criteria: "fast", authority: "tests", source: "request", constraints: "local", leads: "cache", gates: [{ id: "speed", criterion: "fast", limit: 1 }],
+  } });
+  expect(create.status).toBe(200);
+  expect((await post("create", { id, ownerSessionId: owner, opId: Bun.randomUUIDv7(), goal: "reuse ID" })).status).toBe(400);
+  const begin = await post("approach", { ...scope, callerSession: owner, opId: Bun.randomUUIDv7(), hypothesis: "cache", difference: "local",
+    test: "measure", evidence: "trace", expectRevision: 1 });
+  expect(begin.status).toBe(200);
+  const failure = await post("assess", { ...scope, callerSession: owner, opId: Bun.randomUUIDv7(), status: "failed", lessons: "slow", evidence: "benchmark",
+    direction: "batch", cost: "1h", risks: "memory", expectRevision: 2 });
+  expect(failure.status).toBe(200);
+  const record = (await failure.json()).record;
+  const grant = { id, opId: Bun.randomUUIDv7(), decisionId: record.decisions[0].id, action: "extend", additional: 2, ref: "approved", expectRevision: record.revision };
+  expect((await post("decide", { ...grant, callerSession: owner })).status).toBe(403);
+  expect((await post("decide", { ...grant, expectRevision: 2 })).status).toBe(409);
+  expect((await (await post("decide", grant)).json()).record.autonomy.gates[0]).toMatchObject({ limit: 3, failed: 1, status: "open" });
   expect((await abandoned.json()).record.state).toBe("abandoned");
 });

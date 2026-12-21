@@ -6,13 +6,17 @@ import type { ChildEventFlushResult, ContinuationPointer, ContinuationProvider, 
 import { nextSessionFactMark, onProgramStatusChanged, onSessionTable, type ContinuationSessionSeed } from "../server/program-status-signal.js";
 import type { createSessionDeath } from "../server/session-death.js";
 import { ContinuationError, fitResolvedHistory, supersedeNoProgress, wakeNodeId, type Continuation, type WakeKey } from "./domain.js";
-import { CONTINUATION_LIMITS, evaluateContinuation, wakeStillCurrent, nextFutureWakeAt, type Evaluation, type EvaluationFacts, type OwnerFact } from "./evaluator.js";
+import { CONTINUATION_LIMITS, evaluateContinuation, wakeAttempt, wakeStillCurrent, nextFutureWakeAt, type Evaluation, type EvaluationFacts, type OwnerFact } from "./evaluator.js";
 import type { ContinuationSession } from "./gateway.js";
 import { ContinuationStore } from "./store.js";
 
 import { nextNotificationAt, notifyDecisions, type ContinuationPush } from "./notifications.js";
 
 const log = createLogger("continuation");
+interface Preparation { previous?: WakeKey; attempt: WakeKey }
+function preparationKey(pointer: ContinuationPointer): string {
+  return `${pointer.recordId}/${pointer.key}/${pointer.revision}`;
+}
 interface RecordIndex { record: Continuation; references: Map<string, number>; compared: Set<string> }
 interface CachedStatus { root?: ProgramStatusRecord; stamp: number; eventMark: number; clearMark: number; name?: string }
 export interface ContinuationRuntimeOptions {
@@ -31,7 +35,7 @@ export class ContinuationRuntime implements ContinuationProvider {
   private readonly deadlines = new Map<string, number>();
   private readonly startupPending = new Set<string>();
   private readonly recoveryAttempts = new Map<string, number>();
-  private readonly prepared = new Map<string, WakeKey | undefined>();
+  private readonly prepared = new Map<string, Preparation>();
   private readonly seeds = new Set<Promise<void>>();
   private readonly notifying = new Set<string>();
   private events = Promise.resolve();
@@ -113,6 +117,10 @@ export class ContinuationRuntime implements ContinuationProvider {
     this.events = this.events.then(async () => { if (!this.disposed) await operation(); }).catch(error => log.warn("continuation signal failed", { error: errMsg(error) }));
   }
   private index(record: Continuation, mark: number): void {
+    if (record.autonomy && record.terminalAt) {
+      this.records.delete(record.id);
+      return;
+    }
     const previous = this.records.get(record.id);
     const refs = [record.owner.sessionId, ...record.items.flatMap(i => i.childSessionId ? [i.childSessionId] : [])];
     this.records.set(record.id, { record, references: new Map(refs.map(id => [id, previous?.references.get(id) ?? mark])), compared: previous?.compared ?? new Set() });
@@ -274,19 +282,21 @@ export class ContinuationRuntime implements ContinuationProvider {
       try {
         const taken = await this.options.store.transact(indexed.record.id, record => {
           const ready = record.owner.sessionId === parent ? evaluateContinuation(record, this.facts(record)).ready : [];
-          const preparations = new Map<string, WakeKey | undefined>();
+          const preparations = new Map<string, Preparation>();
           for (const pointer of ready) {
             const previous = record.wake.keys[pointer.key];
-            preparations.set(`${record.id}/${pointer.key}`, previous ? structuredClone(previous) : undefined);
             const nodeId = wakeNodeId(pointer.key);
-            const generation = [...record.items, ...record.steps].find(node => node.id === nodeId)?.gen;
-            record.wake.keys[pointer.key] = { attempts: (previous?.attempts ?? 0) + 1, phase: "attempting", episode: record.wake.owner.episode,
+            const generation = record.autonomy && nodeId === undefined ? pointer.revision
+              : [...record.items, ...record.steps].find(node => node.id === nodeId)?.gen;
+            const attempt: WakeKey = { attempts: (previous?.attempts ?? 0) + 1, phase: "attempting", episode: record.wake.owner.episode,
               settledMsSinceAttempt: previous?.settledMsSinceAttempt ?? 0, lastAttemptAt: new Date(this.now()).toISOString(), ...(generation && { generation }) };
+            record.wake.keys[pointer.key] = attempt;
+            preparations.set(preparationKey(pointer), { previous, attempt });
           }
           const evaluation = evaluateContinuation(record, this.facts(record));
           return { ready, preparations, evaluation, record: structuredClone(record) };
         });
-        for (const [key, previous] of taken.preparations) this.prepared.set(key, previous);
+        for (const [key, preparation] of taken.preparations) this.prepared.set(key, preparation);
         this.publishEvaluation(taken.record, taken.evaluation);
         pointers.push(...taken.ready);
       } catch (error) {
@@ -311,13 +321,21 @@ export class ContinuationRuntime implements ContinuationProvider {
   async commit(parent: string, pointers: readonly ContinuationPointer[], result: SessionSendObservationResult | undefined): Promise<void> {
     const errors: { id: string; key: string; error: string }[] = [];
     for (const pointer of pointers) {
-      const preparation = `${pointer.recordId}/${pointer.key}`;
+      const key = preparationKey(pointer);
+      const preparation = this.prepared.get(key);
       try {
         const committed = await this.options.store.transact(pointer.recordId, record => {
-          const ledger = record.wake.keys[pointer.key];
-          if (record.owner.sessionId === parent && ledger?.phase === "attempting") {
+          const owned = record.owner.sessionId === parent && !(record.autonomy && record.terminalAt);
+          // The phase can advance between the text write and its Enter guard.
+          // Preserve evidence of a possible paste, never overwrite a later reservation.
+          if (owned && record.autonomy && pointer.key === "dead:complete" && preparation && !record.wake.keys[pointer.key]
+            && result?.delivery !== SESSION_SEND_DELIVERY.NOT_DELIVERED && result?.outcome !== "submitted") {
+            record.wake.keys[pointer.key] = preparation.attempt;
+          }
+          const ledger = wakeAttempt(record, pointer);
+          if (owned && ledger) {
             if (result?.delivery === SESSION_SEND_DELIVERY.NOT_DELIVERED) {
-              const previous = this.prepared.get(preparation);
+              const previous = preparation?.previous;
               if (previous) record.wake.keys[pointer.key] = previous;
               else delete record.wake.keys[pointer.key];
             } else {
@@ -334,7 +352,7 @@ export class ContinuationRuntime implements ContinuationProvider {
       } catch (error) {
         errors.push({ id: pointer.recordId, key: pointer.key, error: errMsg(error) });
         this.recoverLater(pointer.recordId);
-      } finally { this.prepared.delete(preparation); }
+      } finally { this.prepared.delete(key); }
     }
     if (errors.length) log.warn("continuation commits failed", { errors });
   }

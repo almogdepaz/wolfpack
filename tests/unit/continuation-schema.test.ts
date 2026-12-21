@@ -14,6 +14,12 @@ test("schema publishes every continuation verb and digest authority", () => {
   }
   expect(schema.http.continuation_escalate!.request.required).toContain("question");
   expect(schema.http.continuation_escalate!.request.properties.question).toMatchObject({ type: "string", maxLength: 280 });
+  expect(schema.http.continuation_create!.request.properties).toHaveProperty("autonomy");
+  for (const verb of ["approach", "assess", "recover"]) {
+    const required = schema.http[`continuation_${verb}`]!.request.required;
+    for (const field of ["gateId", "approachId", "expectRevision", "evidence"]) expect(required).toContain(field);
+  }
+  expect(schema.http.continuation_decide!.request.properties.additional).toMatchObject({ type: "integer", minimum: 1, maximum: 10 });
   expect(schema.http.continuation_report!.request.properties).not.toHaveProperty("digest");
   expect(schema.http.continuation_consume!.request.required).toContain("status");
 });

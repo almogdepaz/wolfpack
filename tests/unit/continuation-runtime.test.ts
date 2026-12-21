@@ -297,6 +297,60 @@ test("a blocked delegate cannot disarm the only timer for an independent started
   expect((await f.runtime.take(f.owner, f.runtime.now())).map(p => p.reason)).toEqual(["open_attempt"]);
 });
 
+async function prepareAutonomousDrain() {
+  const f = await fixture(), id = Bun.randomUUIDv7();
+  await f.command("set-state", { state: "abandoned" });
+  await f.gateway.execute("create", { callerSession: f.owner, opId: Bun.randomUUIDv7(), goal: "optimize", autonomy: {
+    objectiveId: id, criteria: "faster", authority: "test", source: "request", constraints: "local", leads: "cache", gates: [{ id: "speed", criterion: "faster" }],
+  } });
+  const scope = { id, gateId: "speed", approachId: "first" };
+  await f.command("approach", { ...scope, expectRevision: 1, hypothesis: "cache", difference: "local", test: "benchmark", evidence: "profile" });
+  await f.runtime.testHooks!.advance(60_000);
+  const pointers = await f.runtime.take(f.owner, f.runtime.now());
+  expect(pointers).toHaveLength(1);
+  expect(await f.runtime.allows(f.owner, pointers)).toBe(true);
+  const assess = () => f.command("assess", { ...scope, expectRevision: pointers[0]!.revision, status: "passed",
+    evidence: "trace", lessons: "fast", direction: "done", cost: "local", risks: "memory" });
+  return { f, id, pointers, assess };
+}
+
+test("a reassessment pointer cannot authorize a write or commit against the next drained phase", async () => {
+  const { f, id, pointers, assess } = await prepareAutonomousDrain();
+  await assess();
+  expect(await f.runtime.allows(f.owner, pointers)).toBe(false);
+  const next = await f.runtime.take(f.owner, f.runtime.now());
+  expect(next).toHaveLength(1);
+  expect(await f.runtime.allows(f.owner, pointers)).toBe(false);
+  await f.runtime.commit(f.owner, pointers, { delivery: "not_delivered", outcome: "not_delivered", observedMs: 0, writeRefused: true });
+  expect((await f.store.get(id)).wake.keys["dead:complete"]?.phase).toBe("attempting");
+  expect(await f.runtime.allows(f.owner, next)).toBe(true);
+  await f.runtime.commit(f.owner, next, { delivery: "delivered", outcome: "submitted", observedMs: 0 });
+  expect((await f.store.get(id)).wake.keys["dead:complete"]?.sendOutcome).toBe("submitted");
+});
+
+for (const outcome of ["pasted_not_submitted", "unverified"] as const) test(`stale reassessment with ${outcome} cannot cause a duplicate paste`, async () => {
+  const { f, id, pointers, assess } = await prepareAutonomousDrain();
+  await assess();
+  await f.runtime.commit(f.owner, pointers, { delivery: "delivered", outcome, observedMs: 0 });
+  await f.runtime.idle();
+  expect((await f.store.get(id)).wake.keys["dead:complete"]?.sendOutcome).toBe(outcome);
+  expect(await f.runtime.take(f.owner, f.runtime.now())).toEqual([]);
+  await f.runtime.testHooks!.advance(600_001);
+  expect((await f.store.get(id)).decisions.map(d => d.reason)).toEqual(["no_progress_after_wake"]);
+});
+
+test("a drained autonomous phase has one bounded wake and no loop at the decision boundary", async () => {
+  const { f, id, pointers } = await prepareAutonomousDrain();
+  await f.runtime.commit(f.owner, pointers, { delivery: "delivered", outcome: "unverified", observedMs: 0 });
+  await f.runtime.idle();
+  expect(await f.runtime.take(f.owner, f.runtime.now())).toEqual([]);
+  await f.runtime.testHooks!.advance(600_001);
+  const stopped = await f.store.get(id);
+  expect(stopped.decisions.map(d => d.reason)).toEqual(["no_progress_after_wake"]);
+  expect(stopped.autonomy!.gates[0]!.failed).toBe(0);
+  expect(f.runtime.testHooks!.snapshot().timerAt).toBeUndefined();
+});
+
 test("module timer rebuilds grace and fires only actionable deadlines", async () => {
   const f = await fixture();
   expect(f.runtime.testHooks!.snapshot().timerAt).toBe(f.now() + 60_000);

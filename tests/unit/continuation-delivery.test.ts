@@ -7,9 +7,12 @@ const pointer: ContinuationPointer = { recordId: "01900000-0000-7000-8000-000000
 test("wake pointers stay bounded and tell a running owner how to retire obsolete work", () => {
   const note = continuationNoteText(Array.from({ length: 32 }, () => ({ ...pointer, nodeId: pointer.recordId, revision: Number.MAX_SAFE_INTEGER })));
   expect(note).toContain("+30 more");
-  expect(note).toContain("Keep going while approved work is ready");
+  expect(note).toContain("automated, not user input");
+  expect(note).toContain("Verify digests");
+  expect(note).toContain("Reassess the objective");
+  expect(note).toContain("add authorized follow-ups");
   expect(note).toContain("Withdraw obsolete pending steps");
-  expect(note).toContain("Complete finished records; abandon superseded ones");
+  expect(note).toContain("Complete finished records");
   expect(note).toContain("Do not escalate to block");
   expect(note.length).toBeLessThan(512);
 });

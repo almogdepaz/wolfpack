@@ -94,6 +94,36 @@ async function fixture(options: { typedNotes?: boolean } = {}) {
     waitCrash: () => until(() => server!.signalCode === "SIGKILL", "named crash") };
 }
 
+integration("autonomous: gate reassessment survives a server restart; an owner cannot grant the extension", async () => {
+  const f = await fixture(), owner = await f.parent(), id = crypto.randomUUID();
+  const create = { ownerSessionId: owner, goal: "Improve latency", opId: crypto.randomUUID(), autonomy: {
+    objectiveId: id, criteria: "under 1ms", source: "fixture", authority: "local tests", constraints: "offline", leads: "cache",
+    gates: [{ id: "time", criterion: "under 1ms", limit: 1 }],
+  } };
+  const created = await f.post("create", create);
+  expect(created.record.id).toBe(id);
+  expect((await f.post("create", create)).record.id).toBe(id);
+  await f.post("create", { ...create, goal: "A different objective" }, 409);
+  const scope = { id, callerSession: owner, gateId: "time", approachId: "cache" };
+  const begun = await f.post("approach", { ...scope, expectRevision: created.record.revision, hypothesis: "cache",
+    difference: "memoize", test: "benchmark", evidence: "profile" });
+  const failed = await f.post("assess", { ...scope, expectRevision: begun.record.revision, status: "failed",
+    evidence: "5ms", lessons: "misses", direction: "batch", cost: "local", risks: "memory" });
+  expect(failed.record.decisions).toHaveLength(1);
+  await f.crash(); await f.start();
+  const restored = (await f.get(id)).record;
+  expect(restored.autonomy.gates[0]).toMatchObject({ failed: 1, status: "blocked" });
+  const decision = { id, opId: crypto.randomUUID(), decisionId: failed.record.decisions[0].id, action: "extend", additional: 2, ref: "try batching",
+    expectRevision: restored.revision };
+  await f.post("decide", { ...decision, callerSession: owner }, 403);
+  const response = await f.post("decide", decision);
+  expect(response.record.autonomy.gates[0]).toMatchObject({ failed: 1, limit: 3, status: "open" });
+  const replay = await f.post("decide", decision);
+  expect(replay.record.revision).toBe(response.record.revision);
+  await f.post("decide", { ...decision, action: "stop", additional: undefined }, 409);
+  await f.post("decide", { ...decision, opId: crypto.randomUUID() }, 409);
+}, 30_000);
+
 integration("A: restart, duplicate child report, one consume/check and durable publication gate", async () => {
   const f = await fixture(), owner = await f.parent(), child = await f.parent("child");
   const created = await f.post("create", { callerSession: owner, goal: "review, check, then ask before publishing",

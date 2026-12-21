@@ -1,7 +1,7 @@
 import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { PRIVATE_FILE_EXACT_TEMP_SUFFIX_PATTERN, writePrivateFile } from "../persistence.js";
-import { ContinuationError, validateContinuation, type Continuation } from "./domain.js";
+import { ContinuationError, fitResolvedHistory, validateContinuation, type Continuation } from "./domain.js";
 
 function syncPath(path: string): void {
   const fd = openSync(path, "r");
@@ -13,6 +13,9 @@ interface StoreOptions { write?: (path: string, bytes: string) => void; now?: ()
 /** One server-owned private ledger per continuation; uncertainty fences every result. */
 export class ContinuationStore {
   private readonly records = new Map<string, Continuation>();
+  // Expired objectives leave the active/list working set. Keep their immutable
+  // file and identity for exact inspection and to reject successor refills.
+  private readonly archived = new Set<string>();
   private readonly uncertain = new Set<string>();
   private readonly uncertainListeners = new Set<(id: string, error: unknown) => void>();
   onUncertain(listener: (id: string, error: unknown) => void): () => void {
@@ -50,7 +53,8 @@ export class ContinuationStore {
     for (const [id, record] of this.records) {
       if (this.uncertain.has(id) || this.tails.has(id) || !record.terminalAt || !["complete", "abandoned"].includes(record.state)) continue;
       if (this.now() - Date.parse(record.terminalAt) <= 7 * 86400_000) continue;
-      rmSync(this.path(id));
+      if (record.autonomy) this.archived.add(id);
+      else rmSync(this.path(id));
       this.records.delete(id);
     }
   }
@@ -99,6 +103,7 @@ export class ContinuationStore {
   }
 
   private persist(record: Continuation): void {
+    if (record.autonomy) fitResolvedHistory(record);
     if (!validateContinuation(record)) throw new ContinuationError(400, "CONTINUATION_INVALID", "invalid continuation record");
     const bytes = `${JSON.stringify(record)}\n`;
     if (Buffer.byteLength(bytes) > 64 * 1024) throw new ContinuationError(409, "CONTINUATION_LIMIT", "record exceeds 64 KiB");
@@ -114,28 +119,36 @@ export class ContinuationStore {
   async create(record: Continuation): Promise<void> {
     return this.locked("creation", () => {
       this.recover(record.id);
-      if (this.records.has(record.id)) throw new ContinuationError(409, "CONTINUATION_EXISTS", "continuation already exists");
+      if (this.records.has(record.id) || this.archived.has(record.id) || this.quarantined.some(file => file.startsWith(`${record.id}-`))) throw new ContinuationError(409, "CONTINUATION_EXISTS", "continuation already exists");
       const count = [...this.records.values()].filter(r => r.owner.sessionId === record.owner.sessionId && !["complete", "abandoned"].includes(r.state)).length;
       if (count >= 8) throw new ContinuationError(409, "CONTINUATION_LIMIT", "owner continuation limit reached");
       this.persist(record);
     });
   }
 
+  private lookup(id: string): Continuation {
+    if (this.archived.has(id)) return this.read(this.path(id));
+    const record = this.records.get(id);
+    if (!record) throw new ContinuationError(404, "CONTINUATION_NOT_FOUND", "continuation not found");
+    return record;
+  }
+
   async get(id: string): Promise<Continuation> {
     this.prune();
+    return this.snapshot(id);
+  }
+
+  private snapshot(id: string): Promise<Continuation> {
     return this.locked(id, () => {
       this.path(id); this.recover(id);
-      const record = this.records.get(id);
-      if (!record) throw new ContinuationError(404, "CONTINUATION_NOT_FOUND", "continuation not found");
-      return structuredClone(record);
+      return structuredClone(this.lookup(id));
     });
   }
 
   async transact<T>(id: string, operation: (record: Continuation) => T | Promise<T>): Promise<T> {
     return this.locked(id, async () => {
       this.path(id); this.recover(id);
-      const existing = this.records.get(id);
-      if (!existing) throw new ContinuationError(404, "CONTINUATION_NOT_FOUND", "continuation not found");
+      const existing = this.lookup(id);
       const next = structuredClone(existing);
       let result: T;
       try { result = await operation(next); }
@@ -154,7 +167,7 @@ export class ContinuationStore {
     this.prune();
     const records: Continuation[] = [];
     for (const id of this.records.keys()) {
-      try { records.push(await this.get(id)); }
+      try { records.push(await this.snapshot(id)); }
       catch (error) { if (!(error instanceof ContinuationError) || error.code !== "CONTINUATION_UNCERTAIN") throw error; }
     }
     return { records, uncertain: [...this.uncertain], quarantined: [...this.quarantined] };

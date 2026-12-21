@@ -1,15 +1,20 @@
+import { createAutonomy } from "./autonomy.js";
 import { createHash } from "node:crypto";
-import { createContinuation, mutateContinuation, runnableSteps, continuationSummary, ContinuationError, type Continuation, type MutationResult } from "./domain.js";
+import { createContinuation, mutateContinuation, operationHash, runnableSteps, continuationSummary, ContinuationError, type Continuation, type MutationResult } from "./domain.js";
 import { canonicalContinuationArtifactPath, inspectContinuationArtifact } from "./digest.js";
 import { ContinuationStore } from "./store.js";
 import { projectContinuationOwner } from "./projection.js";
 import { continuationDue } from "./evaluator.js";
 
 export const CONTINUATION_MUTATION_FIELDS: Readonly<Record<string, readonly string[]>> = {
-  create: ["ownerSessionId", "goal", "items", "steps"], add: ["items", "steps", "edges", "backgrounds"], bind: ["itemId", "taskId"],
+  create: ["ownerSessionId", "goal", "items", "steps", "autonomy"], add: ["items", "steps", "edges", "backgrounds"], bind: ["itemId", "taskId"],
   withdraw: ["stepId"], start: ["stepId"], finish: ["stepId", "attemptId", "status", "ref"], report: ["itemId", "status", "resultRef"],
   consume: ["itemId", "status", "digest"], escalate: ["reason", "scope", "question"],
-  decide: ["decisionId", "action", "reportIndex", "newSessionId", "stepId"], "set-state": ["state"], complete: [],
+  approach: ["gateId", "approachId", "hypothesis", "difference", "test", "evidence"],
+  recover: ["gateId", "approachId", "diagnosis", "evidence"],
+  assess: ["gateId", "approachId", "status", "evidence", "lessons", "direction", "cost", "risks"],
+  decide: ["decisionId", "action", "reportIndex", "newSessionId", "stepId", "additional", "ref"],
+  "set-state": ["state"], complete: ["status", "evidence"],
 };
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 export interface ContinuationSession { sessionId: string; projectPath: string; alive: boolean }
@@ -67,7 +72,7 @@ export class ContinuationGateway {
   }
   async execute(verb: string, body: Record<string, unknown>): Promise<ContinuationView> {
     const fields = CONTINUATION_MUTATION_FIELDS[verb];
-    if (!fields || Object.keys(body).some(key => !["callerSession", "opId", "expectRevision", "id", ...fields].includes(key))) {
+    if (!fields || (verb === "create" && body.id !== undefined) || Object.keys(body).some(key => !["callerSession", "opId", "expectRevision", "id", ...fields].includes(key))) {
       throw new ContinuationError(400, "CONTINUATION_INVALID", "unknown continuation verb or request field");
     }
     if (typeof body.opId !== "string" || !UUID.test(body.opId)) throw new ContinuationError(400, "CONTINUATION_INVALID", "opId must be a client UUID; reuse it for retries");
@@ -83,17 +88,26 @@ export class ContinuationGateway {
         const owner = body.ownerSessionId ?? caller;
         if (typeof owner !== "string" || !UUID.test(owner)) throw new ContinuationError(400, "CONTINUATION_INVALID", "ownerSessionId must be an exact UUID");
         if (caller !== null && caller !== owner) throw new ContinuationError(403, "CONTINUATION_CALLER_NOT_ALLOWED", "only an owner or human may create its continuation");
+        const hash = body.autonomy === undefined ? undefined : operationHash({ ...body, verb }, caller);
+        const replayCreation = (record: Continuation) => {
+          const receipt = record.ops.find(op => op.opId === body.opId && op.verb === "create");
+          if (!receipt || record.owner.sessionId !== owner || receipt.hash !== hash) {
+            throw new ContinuationError(409, "CONTINUATION_EXISTS", "creation identity already exists");
+          }
+          return this.view(record, receipt.result);
+        };
         const listed = await this.options.store.list();
         const existing = listed.records.find(r => r.owner.sessionId === owner && r.ops.some(op => op.opId === body.opId && op.verb === "create"));
-        if (existing) return this.view(existing, existing.ops.find(op => op.opId === body.opId)!.result);
-        const id = creationRecordId(owner, body.opId);
+        if (existing) return replayCreation(existing);
+        const autonomy = body.autonomy === undefined ? undefined : createAutonomy(body.autonomy, caller === null);
+        const id = autonomy?.objectiveId ?? creationRecordId(owner, body.opId);
+        if (!UUID.test(id)) throw new ContinuationError(400, "CONTINUATION_INVALID", "objectiveId must be a stable UUID");
         if (listed.uncertain.includes(id)) {
           try {
             const recovered = await this.options.store.get(id);
-            const receipt = recovered.ops.find(op => op.opId === body.opId && op.verb === "create");
-            if (recovered.owner.sessionId !== owner || !receipt) throw new ContinuationError(409, "CONTINUATION_EXISTS", "creation identity already exists");
+            const view = replayCreation(recovered);
             this.options.committed?.(id, owner);
-            return this.view(recovered, receipt.result);
+            return view;
           } catch (error) {
             if (!(error instanceof ContinuationError) || error.code !== "CONTINUATION_NOT_FOUND") throw error;
           }
@@ -101,9 +115,14 @@ export class ContinuationGateway {
         if (!this.options.session(owner)?.alive) throw new ContinuationError(409, "CONTINUATION_OWNER_NOT_LIVE", "owner must name a known live session");
         this.validateChildren(body);
         const record = createContinuation({ id, owner, goal: body.goal as string, now });
+        if (autonomy) {
+          // Older readers must not silently apply bounded semantics to this ledger.
+          record.format = "wolfpack.continuation/v2";
+          record.autonomy = autonomy;
+        }
         if (body.items !== undefined || body.steps !== undefined) mutateContinuation(record, { verb: "add", opId: body.opId, items: body.items ?? [], steps: body.steps ?? [] }, caller, now);
         const result = { revision: record.revision };
-        record.ops = [{ opId: body.opId, verb, result }];
+        record.ops = [{ opId: body.opId, verb, result, ...(hash && { hash }) }];
         await this.options.store.create(record);
         this.options.committed?.(record.id, owner);
         return this.view(record, result);
@@ -123,6 +142,7 @@ export class ContinuationGateway {
         if (body.expectRevision !== undefined && body.expectRevision !== record.revision) throw new ContinuationError(409, "CONTINUATION_CONFLICT", "stale revision");
         if (verb === "add") this.validateChildren(body);
         const command: Record<string, unknown> = { ...body, verb };
+        const requestHash = record.autonomy && verb === "report" ? operationHash(command, caller) : undefined;
         if (verb === "report" && body.resultRef !== undefined) {
           if (typeof body.resultRef !== "string") throw new ContinuationError(400, "CONTINUATION_INVALID", "invalid resultRef");
           const roots = [this.options.session(record.owner.sessionId)?.projectPath, reportingChild ? this.options.session(caller!)?.projectPath : undefined].filter((p): p is string => !!p);
@@ -136,6 +156,7 @@ export class ContinuationGateway {
         }
         const replacement = typeof body.newSessionId === "string" ? body.newSessionId : undefined;
         const result = mutateContinuation(record, command, caller, now, {
+          requestHash,
           deadSessions: new Set(this.options.dead?.(record.owner.sessionId) ? [record.owner.sessionId] : []),
           liveSessions: new Set(replacement && this.options.session(replacement)?.alive ? [replacement] : []),
         });

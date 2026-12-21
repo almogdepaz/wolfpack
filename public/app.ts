@@ -1,6 +1,5 @@
 import { sessionMetaHtml } from "./session-meta";
 import { continuationBadgeHtml } from "./continuation-badge";
-import { bindContinuationDecisions } from "./continuation-decisions";
 import type { SessionMeta } from "../src/session-meta-contract";
 import {
   esc, escAttr, loadStoredJson, isDesktop,
@@ -1222,7 +1221,27 @@ async function api<TResponse = unknown>(path: string, opts?: RequestInit, machin
   return data as TResponse;
 }
 
-bindContinuationDecisions((path, options, machine) => api(path, options, machine));
+// Load the decision UI only on demand. Hold one lock from click through native close.
+let planOpen = false;
+document.addEventListener("click", async event => {
+  const invoker = event.target instanceof Element ? event.target.closest<HTMLButtonElement>("[data-continuation-records]") : null;
+  if (!invoker || planOpen) return;
+  event.stopPropagation();
+  planOpen = true;
+  const restore = captureSessionActionFocus(invoker);
+  try {
+    const src = document.querySelector<HTMLMetaElement>('meta[name="wolfpack-plan-src"]')?.content;
+    if (!src || !/^\/plan\.bundle\.js\?v=[a-f0-9]{16}$/.test(src)) throw new Error("Missing plan bundle");
+    const plan: typeof import("./continuation-decisions") = await import(src);
+    await plan.showPlan(invoker, (path, options, machine) => api(path, options, machine), showAppDialog);
+  } catch (error) {
+    console.error("Could not open plan", error);
+    await showAppDialog({ title: "Plan unavailable", message: "Reload the page to try again.", confirmLabel: "Close", cancelLabel: null });
+  } finally {
+    planOpen = false;
+    restore?.();
+  }
+});
 
 const sessionInspector = createSessionInspector({
   requestSnapshot: (sessionId, machine, signal) => api(

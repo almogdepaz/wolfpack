@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { createAutonomy } from "../../src/continuation/autonomy.js";
 import { evaluateContinuation } from "../../src/continuation/evaluator.js";
 import { createContinuation, mutateContinuation, openDecision, runnableSteps, validateContinuation } from "../../src/continuation/domain.js";
 let n = 100;
@@ -14,6 +15,90 @@ function fixture() {
   ] }, owner, now);
   return r;
 }
+
+function ongoing() {
+  const r = createContinuation({ id: op(), owner, goal: "timing", now });
+  r.format = "wolfpack.continuation/v2";
+  r.autonomy = createAutonomy({ objectiveId: r.id, criteria: "under budget", source: "test", authority: "local",
+    constraints: "offline", leads: "cache", gates: [{ id: "time", criterion: "fast" }, { id: "memory", criterion: "small" }] }, false);
+  const scope = { gateId: "time", approachId: "cache" };
+  mutateContinuation(r, { verb: "approach", opId: op(), ...scope, expectRevision: r.revision,
+    hypothesis: "cache", difference: "memoize", test: "measure", evidence: "trace" }, owner, now);
+  return { r, scope };
+}
+
+test("autonomous starts reserve human reconciliation for all interrupted external effects", () => {
+  const { r, scope } = ongoing();
+  mutateContinuation(r, { verb: "add", opId: op(), steps: Array.from({ length: 13 }, (_, i) => ({
+    ...scope, id: "s" + i, title: "send", gate: "approved", rerun: "never", approvalRef: "explicit",
+  })) }, null, now);
+  for (const step of r.steps.slice(0, 12)) mutateContinuation(r, { verb: "start", opId: op(), stepId: step.id }, owner, now);
+  expect(runnableSteps(r)).toHaveLength(0);
+  expect(() => mutateContinuation(r, { verb: "start", opId: op(), stepId: "s12" }, owner, now)).toThrow();
+  expect(() => openDecision(r, "owner_request", { kind: "record" }, now, op())).toThrow();
+  const dead = openDecision(r, "owner_gone", { kind: "record" }, now, op());
+  mutateContinuation(r, { verb: "decide", opId: op(), decisionId: dead.id, action: "replace_owner", newSessionId: "next" },
+    null, now, { deadSessions: new Set([owner]), liveSessions: new Set(["next"]) });
+  expect(r.decisions.filter(d => !d.resolution && d.reason === "ambiguous_side_effect")).toHaveLength(12);
+  expect(validateContinuation(r)).toBeTrue();
+});
+
+test("admission leaves space to pause and retire every pending autonomous step", () => {
+  const { r, scope } = ongoing();
+  const step = { ...scope, title: "日".repeat(200), gate: "approved", rerun: "safe", approvalRef: "p".repeat(500) };
+  let admitted = 0;
+  for (; admitted < 32; admitted++) {
+    try {
+      mutateContinuation(r, { verb: "add", opId: crypto.randomUUID(), steps: [{ ...step, id: "s" + admitted }] }, owner, now);
+    } catch (e) {
+      expect(e).toMatchObject({ message: expect.stringContaining("capacity") });
+      break;
+    }
+  }
+  expect(admitted).toBeGreaterThan(0);
+  expect(admitted).toBeLessThan(32);
+  // Rotate the entire receipt window. Control traffic must not eat the
+  // headroom reserved to retire admitted work.
+  for (let i = 0; i < 64; i++) {
+    mutateContinuation(r, { verb: "set-state", state: i % 2 ? "active" : "paused", opId: crypto.randomUUID() }, null, now);
+  }
+  for (const step of r.steps) mutateContinuation(r, { verb: "withdraw", opId: crypto.randomUUID(), stepId: step.id }, owner, now);
+  expect(r.steps.every(s => s.status === "skipped")).toBeTrue();
+  expect(validateContinuation(r)).toBeTrue();
+});
+
+test("transfer at the admission limit still permits a human to settle every uncertain effect", () => {
+  const { r, scope } = ongoing();
+  const steps = Array.from({ length: 5 }, (_, i) => ({ ...scope, id: "s" + i, title: "run",
+    gate: "approved", rerun: i === 0 ? "never" : "safe", approvalRef: "explicit" }));
+  mutateContinuation(r, { verb: "add", opId: op(), steps }, null, now);
+  for (const step of steps) {
+    const result = mutateContinuation(r, { verb: "start", opId: crypto.randomUUID(), stepId: step.id }, owner, now);
+    if (step.id === "s0") continue;
+    const finish = { verb: "finish", opId: op(), stepId: step.id, attemptId: result.attempt!.id, status: "succeeded" };
+    // Find the largest accepted last reference rather than freezing serialized sizes.
+    let low = 0, high = 4096;
+    while (low < high) {
+      const length = Math.ceil((low + high) / 2);
+      try {
+        mutateContinuation(structuredClone(r), { ...finish, ref: "日".repeat(length) }, owner, now);
+        low = length;
+      } catch (error) {
+        expect(error).toMatchObject({ message: expect.stringContaining("capacity") });
+        high = length - 1;
+      }
+    }
+    expect(low).toBeGreaterThan(0);
+    mutateContinuation(r, { ...finish, ref: "日".repeat(low) }, owner, now);
+  }
+  const dead = openDecision(r, "owner_gone", { kind: "record" }, now, crypto.randomUUID());
+  mutateContinuation(r, { verb: "decide", opId: op(), decisionId: dead.id, action: "replace_owner", newSessionId: "next" },
+    null, now, { deadSessions: new Set([owner]), liveSessions: new Set(["next"]) });
+  const decisionId = r.decisions.find(d => d.reason === "ambiguous_side_effect")!.id;
+  mutateContinuation(r, { verb: "decide", opId: op(), decisionId, action: "mark_failed" }, null, now);
+  expect(r.steps[0]!.status).toBe("failed");
+  expect(validateContinuation(r)).toBeTrue();
+});
 
 function completedItems() {
   const r = createContinuation({ id: op(), owner, goal: "goal", now });

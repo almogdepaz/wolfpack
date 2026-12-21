@@ -82,6 +82,14 @@
             "items": {
               "type": "object",
               "properties": {
+                "gateId": {
+                  "type": "string",
+                  "pattern": "^(?:[a-z0-9-]{1,32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$"
+                },
+                "approachId": {
+                  "type": "string",
+                  "pattern": "^(?:[a-z0-9-]{1,32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$"
+                },
                 "id": {
                   "type": "string",
                   "pattern": "^(?:[a-z0-9-]{1,32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$"
@@ -112,6 +120,14 @@
             "items": {
               "type": "object",
               "properties": {
+                "gateId": {
+                  "type": "string",
+                  "pattern": "^(?:[a-z0-9-]{1,32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$"
+                },
+                "approachId": {
+                  "type": "string",
+                  "pattern": "^(?:[a-z0-9-]{1,32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$"
+                },
                 "id": {
                   "type": "string",
                   "pattern": "^(?:[a-z0-9-]{1,32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$"
@@ -161,6 +177,99 @@
               "additionalProperties": false
             },
             "maxItems": 32
+          },
+          "autonomy": {
+            "type": "object",
+            "properties": {
+              "objectiveId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "criteria": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 512,
+                "description": "Visible single-line text, at most 512 JSON-encoded content bytes."
+              },
+              "authority": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 512,
+                "description": "Visible single-line text, at most 512 JSON-encoded content bytes."
+              },
+              "source": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 512,
+                "description": "Visible single-line text, at most 512 JSON-encoded content bytes."
+              },
+              "constraints": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 512,
+                "description": "Visible single-line text, at most 512 JSON-encoded content bytes."
+              },
+              "leads": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 512,
+                "description": "Visible single-line text, at most 512 JSON-encoded content bytes."
+              },
+              "defaultLimit": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 10
+              },
+              "gates": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 4,
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "pattern": "^(?:[a-z0-9-]{1,32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$"
+                    },
+                    "criterion": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 512,
+                      "description": "Visible single-line text, at most 512 JSON-encoded content bytes."
+                    },
+                    "requires": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "pattern": "^(?:[a-z0-9-]{1,32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$"
+                      },
+                      "uniqueItems": true,
+                      "maxItems": 3
+                    },
+                    "limit": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 10
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "criterion"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "required": [
+              "objectiveId",
+              "criteria",
+              "authority",
+              "source",
+              "constraints",
+              "leads",
+              "gates"
+            ],
+            "additionalProperties": false
           }
         },
         "required": [
@@ -223,6 +332,14 @@
             "items": {
               "type": "object",
               "properties": {
+                "gateId": {
+                  "type": "string",
+                  "pattern": "^(?:[a-z0-9-]{1,32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$"
+                },
+                "approachId": {
+                  "type": "string",
+                  "pattern": "^(?:[a-z0-9-]{1,32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$"
+                },
                 "id": {
                   "type": "string",
                   "pattern": "^(?:[a-z0-9-]{1,32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$"
@@ -253,6 +370,14 @@
             "items": {
               "type": "object",
               "properties": {
+                "gateId": {
+                  "type": "string",
+                  "pattern": "^(?:[a-z0-9-]{1,32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$"
+                },
+                "approachId": {
+                  "type": "string",
+                  "pattern": "^(?:[a-z0-9-]{1,32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$"
+                },
                 "id": {
                   "type": "string",
                   "pattern": "^(?:[a-z0-9-]{1,32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$"
@@ -878,6 +1003,292 @@
         "503 ContinuationApiError"
       ]
     },
+    "continuation_approach": {
+      "route": "POST /api/continuations/v1/approach",
+      "stable": true,
+      "auth": "jwt-when-configured",
+      "requestContentType": "application/json",
+      "request": {
+        "$id": "wolfpack:control-api:http:continuation_approach:request",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "continuation_approach request",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "callerSession": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "opId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "expectRevision": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "gateId": {
+            "type": "string",
+            "pattern": "^(?:[a-z0-9-]{1,32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$"
+          },
+          "approachId": {
+            "type": "string",
+            "pattern": "^(?:[a-z0-9-]{1,32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$"
+          },
+          "hypothesis": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "Visible single-line text, at most 128 JSON-encoded content bytes."
+          },
+          "difference": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "Visible single-line text, at most 128 JSON-encoded content bytes."
+          },
+          "test": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "Visible single-line text, at most 128 JSON-encoded content bytes."
+          },
+          "evidence": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "Visible single-line text, at most 128 JSON-encoded content bytes."
+          }
+        },
+        "required": [
+          "id",
+          "opId",
+          "expectRevision",
+          "gateId",
+          "approachId",
+          "hypothesis",
+          "difference",
+          "test",
+          "evidence"
+        ],
+        "additionalProperties": false
+      },
+      "response": {
+        "$id": "wolfpack:control-api:http:continuation_approach:response",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "continuation_approach response",
+        "$ref": "#/$defs/ContinuationResponse"
+      },
+      "errors": [
+        "400 ContinuationApiError",
+        "403 ContinuationApiError",
+        "404 ContinuationApiError",
+        "409 ContinuationApiError",
+        "413 ContinuationApiError",
+        "503 ContinuationApiError"
+      ]
+    },
+    "continuation_recover": {
+      "route": "POST /api/continuations/v1/recover",
+      "stable": true,
+      "auth": "jwt-when-configured",
+      "requestContentType": "application/json",
+      "request": {
+        "$id": "wolfpack:control-api:http:continuation_recover:request",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "continuation_recover request",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "callerSession": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "opId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "expectRevision": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "gateId": {
+            "type": "string",
+            "pattern": "^(?:[a-z0-9-]{1,32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$"
+          },
+          "approachId": {
+            "type": "string",
+            "pattern": "^(?:[a-z0-9-]{1,32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$"
+          },
+          "diagnosis": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "Visible single-line text, at most 128 JSON-encoded content bytes."
+          },
+          "evidence": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "Visible single-line text, at most 128 JSON-encoded content bytes."
+          }
+        },
+        "required": [
+          "id",
+          "opId",
+          "expectRevision",
+          "gateId",
+          "approachId",
+          "diagnosis",
+          "evidence"
+        ],
+        "additionalProperties": false
+      },
+      "response": {
+        "$id": "wolfpack:control-api:http:continuation_recover:response",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "continuation_recover response",
+        "$ref": "#/$defs/ContinuationResponse"
+      },
+      "errors": [
+        "400 ContinuationApiError",
+        "403 ContinuationApiError",
+        "404 ContinuationApiError",
+        "409 ContinuationApiError",
+        "413 ContinuationApiError",
+        "503 ContinuationApiError"
+      ]
+    },
+    "continuation_assess": {
+      "route": "POST /api/continuations/v1/assess",
+      "stable": true,
+      "auth": "jwt-when-configured",
+      "requestContentType": "application/json",
+      "request": {
+        "$id": "wolfpack:control-api:http:continuation_assess:request",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "continuation_assess request",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "callerSession": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "opId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "expectRevision": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "gateId": {
+            "type": "string",
+            "pattern": "^(?:[a-z0-9-]{1,32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$"
+          },
+          "approachId": {
+            "type": "string",
+            "pattern": "^(?:[a-z0-9-]{1,32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$"
+          },
+          "status": {
+            "enum": [
+              "passed",
+              "failed",
+              "blocked"
+            ]
+          },
+          "evidence": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "Visible single-line text, at most 128 JSON-encoded content bytes."
+          },
+          "lessons": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "Visible single-line text, at most 128 JSON-encoded content bytes."
+          },
+          "direction": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "Visible single-line text, at most 128 JSON-encoded content bytes."
+          },
+          "cost": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "Visible single-line text, at most 128 JSON-encoded content bytes."
+          },
+          "risks": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "Visible single-line text, at most 128 JSON-encoded content bytes."
+          }
+        },
+        "required": [
+          "id",
+          "opId",
+          "expectRevision",
+          "gateId",
+          "approachId",
+          "status",
+          "evidence",
+          "lessons",
+          "direction",
+          "cost",
+          "risks"
+        ],
+        "additionalProperties": false
+      },
+      "response": {
+        "$id": "wolfpack:control-api:http:continuation_assess:response",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "continuation_assess response",
+        "$ref": "#/$defs/ContinuationResponse"
+      },
+      "errors": [
+        "400 ContinuationApiError",
+        "403 ContinuationApiError",
+        "404 ContinuationApiError",
+        "409 ContinuationApiError",
+        "413 ContinuationApiError",
+        "503 ContinuationApiError"
+      ]
+    },
     "continuation_decide": {
       "route": "POST /api/continuations/v1/decide",
       "stable": true,
@@ -930,7 +1341,11 @@
               "abandon",
               "skip",
               "replace_owner",
-              "resume"
+              "resume",
+              "extend",
+              "redirect",
+              "accept_limitation",
+              "stop"
             ]
           },
           "reportIndex": {
@@ -944,6 +1359,17 @@
           "stepId": {
             "type": "string",
             "pattern": "^(?:[a-z0-9-]{1,32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$"
+          },
+          "additional": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10
+          },
+          "ref": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "Visible single-line text, at most 128 JSON-encoded content bytes."
           }
         },
         "required": [
@@ -1066,6 +1492,18 @@
           "expectRevision": {
             "type": "integer",
             "minimum": 0
+          },
+          "status": {
+            "enum": [
+              "success",
+              "exhausted"
+            ]
+          },
+          "evidence": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "Visible single-line text, at most 128 JSON-encoded content bytes."
           }
         },
         "required": [
@@ -5723,7 +6161,8 @@
                   "runnable",
                   "waiting",
                   "dead_end",
-                  "done_pending_complete"
+                  "done_pending_complete",
+                  "reassessment_due"
                 ]
               },
               "openDecisions": {
@@ -5767,7 +6206,7 @@
     },
     "ContinuationRecord": {
       "type": "object",
-      "description": "Durable v1 continuation, bounded to 64 KiB. Wake bookkeeping never changes revision; server-computed outcome digests cover artifact bytes.",
+      "description": "Durable bounded v1 or autonomous v2 continuation, bounded to 64 KiB. Wake bookkeeping never changes revision; server-computed outcome digests cover artifact bytes.",
       "required": [
         "format",
         "id",
@@ -5783,8 +6222,331 @@
         "ownerHistory"
       ],
       "properties": {
+        "autonomy": {
+          "type": "object",
+          "properties": {
+            "objectiveId": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "criteria": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512,
+              "description": "Visible single-line text, at most 512 JSON-encoded content bytes."
+            },
+            "authority": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512,
+              "description": "Visible single-line text, at most 512 JSON-encoded content bytes."
+            },
+            "source": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512,
+              "description": "Visible single-line text, at most 512 JSON-encoded content bytes."
+            },
+            "constraints": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512,
+              "description": "Visible single-line text, at most 512 JSON-encoded content bytes."
+            },
+            "leads": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512,
+              "description": "Visible single-line text, at most 512 JSON-encoded content bytes."
+            },
+            "gates": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 4,
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "pattern": "^(?:[a-z0-9-]{1,32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$"
+                  },
+                  "criterion": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 512,
+                    "description": "Visible single-line text, at most 512 JSON-encoded content bytes."
+                  },
+                  "requires": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^(?:[a-z0-9-]{1,32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$"
+                    },
+                    "uniqueItems": true,
+                    "maxItems": 3
+                  },
+                  "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 10
+                  },
+                  "initialLimit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 10
+                  },
+                  "failed": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "status": {
+                    "enum": [
+                      "open",
+                      "blocked",
+                      "passed",
+                      "limited",
+                      "stopped"
+                    ]
+                  },
+                  "approaches": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "pattern": "^(?:[a-z0-9-]{1,32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$"
+                        },
+                        "hypothesis": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 128,
+                          "description": "Visible single-line text, at most 128 JSON-encoded content bytes."
+                        },
+                        "difference": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 128,
+                          "description": "Visible single-line text, at most 128 JSON-encoded content bytes."
+                        },
+                        "test": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 128,
+                          "description": "Visible single-line text, at most 128 JSON-encoded content bytes."
+                        },
+                        "evidence": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 128,
+                          "description": "Visible single-line text, at most 128 JSON-encoded content bytes."
+                        },
+                        "at": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "status": {
+                          "enum": [
+                            "active",
+                            "passed",
+                            "failed",
+                            "blocked"
+                          ]
+                        },
+                        "recoveries": {
+                          "type": "array",
+                          "maxItems": 3,
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "diagnosis": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 128,
+                                "description": "Visible single-line text, at most 128 JSON-encoded content bytes."
+                              },
+                              "evidence": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 128,
+                                "description": "Visible single-line text, at most 128 JSON-encoded content bytes."
+                              },
+                              "at": {
+                                "type": "string",
+                                "format": "date-time"
+                              }
+                            },
+                            "required": [
+                              "diagnosis",
+                              "evidence",
+                              "at"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "result": {
+                          "type": "object",
+                          "properties": {
+                            "evidence": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 128,
+                              "description": "Visible single-line text, at most 128 JSON-encoded content bytes."
+                            },
+                            "lessons": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 128,
+                              "description": "Visible single-line text, at most 128 JSON-encoded content bytes."
+                            },
+                            "direction": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 128,
+                              "description": "Visible single-line text, at most 128 JSON-encoded content bytes."
+                            },
+                            "cost": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 128,
+                              "description": "Visible single-line text, at most 128 JSON-encoded content bytes."
+                            },
+                            "risks": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 128,
+                              "description": "Visible single-line text, at most 128 JSON-encoded content bytes."
+                            },
+                            "at": {
+                              "type": "string",
+                              "format": "date-time"
+                            }
+                          },
+                          "required": [
+                            "evidence",
+                            "lessons",
+                            "direction",
+                            "cost",
+                            "risks",
+                            "at"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "resolution": {
+                          "type": "object",
+                          "properties": {
+                            "action": {
+                              "enum": [
+                                "extend",
+                                "redirect",
+                                "accept_limitation",
+                                "stop"
+                              ]
+                            },
+                            "ref": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 128,
+                              "description": "Visible single-line text, at most 128 JSON-encoded content bytes."
+                            },
+                            "additional": {
+                              "type": "integer",
+                              "minimum": 1,
+                              "maximum": 10
+                            },
+                            "by": {
+                              "const": "human"
+                            },
+                            "at": {
+                              "type": "string",
+                              "format": "date-time"
+                            },
+                            "opId": {
+                              "type": "string",
+                              "format": "uuid"
+                            }
+                          },
+                          "required": [
+                            "action",
+                            "ref",
+                            "by",
+                            "at",
+                            "opId"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "hypothesis",
+                        "difference",
+                        "test",
+                        "evidence",
+                        "at",
+                        "status",
+                        "recoveries"
+                      ],
+                      "additionalProperties": false
+                    }
+                  }
+                },
+                "required": [
+                  "id",
+                  "criterion",
+                  "requires",
+                  "limit",
+                  "initialLimit",
+                  "failed",
+                  "status",
+                  "approaches"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "conclusion": {
+              "type": "object",
+              "properties": {
+                "status": {
+                  "enum": [
+                    "success",
+                    "exhausted"
+                  ]
+                },
+                "evidence": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128,
+                  "description": "Visible single-line text, at most 128 JSON-encoded content bytes."
+                },
+                "at": {
+                  "type": "string",
+                  "format": "date-time"
+                }
+              },
+              "required": [
+                "status",
+                "evidence",
+                "at"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "objectiveId",
+            "criteria",
+            "authority",
+            "source",
+            "constraints",
+            "leads",
+            "gates"
+          ],
+          "additionalProperties": false
+        },
         "format": {
-          "const": "wolfpack.continuation/v1"
+          "enum": [
+            "wolfpack.continuation/v1",
+            "wolfpack.continuation/v2"
+          ]
         },
         "id": {
           "type": "string",
@@ -5884,7 +6646,8 @@
             "runnable",
             "waiting",
             "dead_end",
-            "done_pending_complete"
+            "done_pending_complete",
+            "reassessment_due"
           ]
         },
         "runnable": {
@@ -5961,7 +6724,8 @@
             "runnable",
             "waiting",
             "dead_end",
-            "done_pending_complete"
+            "done_pending_complete",
+            "reassessment_due"
           ]
         },
         "runnable": {
