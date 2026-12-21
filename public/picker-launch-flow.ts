@@ -1,5 +1,4 @@
 import { AGENT_KIND } from "../src/agent-kind";
-import { CHATGPT_APPROVAL_ID } from "../src/session-create-contract";
 
 interface PickerSelection {
   readonly machine: string;
@@ -12,7 +11,8 @@ interface PickerSelection {
 interface PickerAgents {
   readonly suggestedName: string;
   readonly restrictedPi?: true;
-  readonly chatgptApproval?: { readonly id: string; readonly model: string };
+  /** The host has a saved ChatGPT plan login; the launch itself rechecks it. */
+  readonly chatgpt?: true;
   readonly cmds: readonly string[];
   readonly defaultCmd: string | undefined;
 }
@@ -77,7 +77,7 @@ export function createPickerLaunchFlow(deps: PickerLaunchDependencies) {
         value => ({ status: "fulfilled" as const, value }),
         () => ({ status: "rejected" as const }),
       );
-      let nameData: { readonly name?: string; readonly restrictedPi?: boolean; readonly chatgptApproval?: PickerAgents["chatgptApproval"] };
+      let nameData: { readonly name?: string; readonly restrictedPi?: boolean; readonly chatgpt?: boolean };
       try {
         nameData = await deps.api<typeof nameData>(
           "/next-session-name?" + projectQuery, undefined, machine,
@@ -97,12 +97,10 @@ export function createPickerLaunchFlow(deps: PickerLaunchDependencies) {
       // Effective commands are already filtered to enabled agents by the host.
       const effective = settingsResult.value.effective;
       const offerPi = !isNewProject && effective?.cmds?.includes(AGENT_KIND.PI.id);
-      const approval = nameData.chatgptApproval;
       ui.loaded({
         suggestedName: nameData.name || project,
         ...(offerPi && nameData.restrictedPi === true && { restrictedPi: true as const }),
-        ...(offerPi && approval && typeof approval.id === "string" && CHATGPT_APPROVAL_ID.test(approval.id)
-          && typeof approval.model === "string" && approval.model && { chatgptApproval: approval }),
+        ...(offerPi && nameData.chatgpt === true && { chatgpt: true as const }),
         cmds: effective?.cmds || [AGENT_KIND.SHELL.id],
         defaultCmd: effective?.agentCmd,
       });

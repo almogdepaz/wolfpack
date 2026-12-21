@@ -1,6 +1,7 @@
 import { PLAN_FILE_UNREADABLE } from "./session-plan-contract.js";
 
-export const PLAN_MAX_REQUESTS = 8;
+/** Rolling guard against runaway agent loops, not a spending cap; the ChatGPT plan's own limits still apply. */
+export const PLAN_MAX_REQUESTS = 200;
 export const PLAN_MINUTES = 15;
 
 // A selector for a pending host approval, not a credential or a profile name.

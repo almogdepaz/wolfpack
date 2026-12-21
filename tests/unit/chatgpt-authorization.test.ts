@@ -66,8 +66,8 @@ function harness(scenario: Scenario = {}) {
     }
     throw new Error(`unexpected request ${url}`);
   };
-  const start = (registration?: Registration) => {
-    const attempt = beginAuthorization({ hostId, redirectUri, registration, request });
+  const start = (registration?: Registration, issuedClient?: string) => {
+    const attempt = beginAuthorization({ hostId, redirectUri, registration, issuedClient, request });
     nonce = attempt.url.searchParams.get("nonce") ?? "";
     return attempt;
   };
@@ -183,6 +183,7 @@ describe("finish", () => {
     expect(calls.map((call) => call.url)).toEqual([tokenUrl, jwksUrl]);
     for (const call of calls) {
       expect(call.init.redirect).toBe("error");
+      expect((call.init as BunFetchRequestInit).verbose).toBe(false);
       expect(call.init.signal).toBeInstanceOf(AbortSignal);
     }
     const exchange = calls[0]!.init;
@@ -273,6 +274,54 @@ describe("token exchange", () => {
     const { start } = harness({ tokenResponse: () => Response.json({ error: "invalid_grant", error_description: secrets.code }, { status: 400 }) });
     const attempt = start();
     expect((await rejection(attempt.finish(callback(attempt, firstCallback)))).code).toBe("invalid_grant");
+  });
+
+  test("a failed code exchange carries a redacted diagnostic: provider reason, timing and code shape, never secrets", async () => {
+    const { start } = harness({ tokenResponse: () => Response.json({
+      error: "invalid_grant", error_description: `Code ab+c/d${secrets.code} for ${issuedClient} expired\u0007`,
+    }, { status: 400 }) });
+    const attempt = start();
+    const error = await rejection(attempt.finish(callback(attempt, { ...firstCallback, code: "ab+c/d" + secrets.code })));
+    const diagnostic = error.diagnostic!;
+    expect(diagnostic).toMatchObject({ status: 400, error: "invalid_grant", codeLength: 6 + secrets.code.length, codeSymbols: "+-/" });
+    expect(diagnostic.callbackKeys).toBe("client_id,code,scope,state");
+    expect(typeof diagnostic.elapsedMs).toBe("number");
+    expect(diagnostic.description).toBe("Code [redacted] for [redacted] expired?");
+    const text = JSON.stringify(diagnostic);
+    for (const secret of [secrets.code, attempt.url.searchParams.get("state")!, attempt.url.searchParams.get("nonce")!]) expect(text).not.toContain(secret);
+    // Unrecognized provider codes are not echoed.
+    const odd = harness({ tokenResponse: () => Response.json({ error: { code: "Weird Code!", message: "no" } }, { status: 401 }) });
+    const other = odd.start();
+    expect((await rejection(other.finish(callback(other, firstCallback)))).diagnostic).toMatchObject({ status: 401, error: "unrecognized", description: "no" });
+  });
+
+  test("a rejected first-time code keeps the issued client for the retry; other failures do not", async () => {
+    const rejected = harness({ tokenResponse: () => Response.json({ error: "invalid_grant" }, { status: 400 }) });
+    const attempt = rejected.start();
+    expect((await rejection(attempt.finish(callback(attempt, firstCallback)))).issuedClient).toBe(issuedClient);
+    const returningAttempt = rejected.start(returning);
+    expect((await rejection(returningAttempt.finish(callback(returningAttempt, { code: secrets.code, state: "$state" })))).issuedClient).toBeUndefined();
+    const failed = harness({ tokenResponse: () => new Response("busy", { status: 500 }) });
+    const other = failed.start();
+    expect((await rejection(other.finish(callback(other, firstCallback)))).issuedClient).toBeUndefined();
+  });
+
+  test("a retry with a kept issued client skips dynamic registration and still verifies the new identity", async () => {
+    const { calls, start } = harness();
+    expect(() => start(undefined, "dynamic_agent_client")).toThrow(AuthorizationError);
+    expect(() => start(returning, issuedClient)).toThrow(AuthorizationError);
+    const params = start(undefined, issuedClient).url.searchParams;
+    expect(params.get("client_id")).toBe(issuedClient);
+    expect(params.get("ext_agent_host_id")).toBe(hostId);
+    for (const key of ["agent_name_hint", "prompt"]) expect(params.has(key)).toBe(false);
+    const mismatch = start(undefined, issuedClient);
+    expect((await rejection(mismatch.finish(callback(mismatch, { ...firstCallback, client_id: "oaiapp_other" })))).code).toBe("client_mismatch");
+    expect(calls).toEqual([]);
+    // Reauthorization may omit client_id; the kept client is used for exchange and ID-token audience.
+    const retry = start(undefined, issuedClient);
+    const grant = await retry.finish(callback(retry, { code: secrets.code, state: "$state", scope: planScope }));
+    expect([grant.clientId, grant.subject]).toEqual([issuedClient, subject]);
+    expect(new URLSearchParams(String(calls[0]!.init.body)).get("client_id")).toBe(issuedClient);
   });
 
   test("other token failures and transport errors are generic", async () => {

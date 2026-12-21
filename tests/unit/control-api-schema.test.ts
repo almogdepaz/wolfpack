@@ -108,6 +108,21 @@ describe("control api schema generation", () => {
     expect(footer.description).not.toContain("unavailable");
   });
 
+  test("ChatGPT requests keep the sign-in key to one attempt and require confirmation to launch", () => {
+    const request = httpRequest("chatGPTSettings");
+    const key = crypto.randomUUID();
+    const launch = { action: "launch", project: "demo", model: "example" };
+    expect(validate(request, { action: "begin", profile: "personal" }, artifact)).toEqual([]);
+    expect(validate(request, { ...launch, confirm: true }, artifact)).toEqual([]);
+    expect(validate(request, launch, artifact)).not.toEqual([]);
+    expect(validate(request, { ...launch, confirm: true, key }, artifact)).not.toEqual([]);
+    for (const action of ["status", "models", "logout"]) expect(validate(request, { action }, artifact)).toEqual([]);
+    expect(validate(request, { action: "logout", profile: "personal" }, artifact)).not.toEqual([]);
+    expect(validate(request, { action: "finish", key, callback: "http://127.0.0.1:9876/auth/callback?code=x" }, artifact)).toEqual([]);
+    expect(validate(request, { action: "cancel" }, artifact)).not.toEqual([]);
+    expect(validate(request, { action: "models", token: "ignored" }, artifact)).not.toEqual([]);
+  });
+
   test("backend status matches the broker-only runtime response", () => {
     const response = httpResponse("getBackendStatus");
 

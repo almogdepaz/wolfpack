@@ -1,9 +1,150 @@
-# Embedded as data in the server binary; executed only after bwrap isolation.
-import errno, json, os, pty, select, socket, socketserver, stat, subprocess, sys, termios, threading, tty
+# Embedded as data in the server binary. `scan` runs on the host before launch and reads metadata
+# only; everything else runs only after bwrap isolation.
+import errno, json, os, pty, re, select, socket, socketserver, stat, subprocess, sys, termios, threading, tty
 
 MODEL_SOCKET = '/run/model.sock'
 NODE = '/usr/bin/node'
 CLI = '/opt/pi/dist/bundle/cli.js'
+NULL_DEVICE = os.makedev(1, 3)
+MAX_COVERS = 256
+MAX_SPEC_BYTES = 64 * 1024  # Well under the 128 KiB single-argument limit.
+# Mount points bwrap itself creates for --dev, --proc, --tmpfs and the root.
+BWRAP_MOUNTS = ['/', '/dev', '/dev/null', '/dev/zero', '/dev/full', '/dev/random', '/dev/urandom', '/dev/tty',
+                '/dev/pts', '/proc', '/tmp', '/home/pi']
+# bwrap binds the controlling terminal here only when started on one (the broker's PTY launch).
+BWRAP_OPTIONAL = ['/dev/console']
+
+
+def show(path):
+    """A project-controlled name in a message: quoted, ASCII-escaped and truncated."""
+    return json.dumps(path if len(path) <= 80 else '...' + path[-77:])
+
+
+def files(root, skip_git, dirs_named=None):
+    """Every non-directory entry as (relative path, full path, lstat). Never follows symlinks.
+    With `dirs_named`, also records the walk-time identity of directories with that name."""
+    for directory, dirs, names, fd in os.fwalk(root, onerror=sys.exit):
+        if skip_git and directory == root and '.git' in dirs:
+            dirs.remove('.git')  # The launch masks it.
+        if dirs_named is not None and os.path.basename(directory) == 'node_modules':
+            s = os.fstat(fd)
+            dirs_named[os.path.relpath(directory, root)] = f'{s.st_dev}:{s.st_ino}'
+        for name in names:
+            if skip_git and directory == root and name == '.git':
+                continue
+            full = os.path.join(directory, name)
+            yield os.path.relpath(full, root), full, os.stat(name, dir_fd=fd, follow_symlinks=False)
+
+
+def scan(root):
+    """Host, before launch: what the sandbox must cover so the writable checkout cannot reach outside.
+    Sockets, pipes and devices are masked with /dev/null. A file hard-linked to one outside the project
+    would let the workload write through to it, so it becomes read-only: the outermost node_modules that
+    holds it (package stores do this), otherwise the file itself. Identities are recorded during the walk,
+    never by a later path lookup that could follow a swapped symlink; the sandbox refuses any mismatch."""
+    masks, links, ids, node_modules = [], {}, {}, {}
+    for path, _, s in files(root, True, node_modules):
+        if stat.S_ISLNK(s.st_mode):
+            continue
+        if not stat.S_ISREG(s.st_mode):
+            masks.append(path)
+        elif s.st_nlink != 1:
+            links.setdefault((s.st_dev, s.st_ino), [s.st_nlink, []])[1].append(path)
+            ids[path] = f'{s.st_dev}:{s.st_ino}'
+    # Every name of a shared file must be covered, not just the first one found.
+    shared = [path for nlink, paths in links.values() if len(paths) != nlink for path in paths]
+    readonly = {}
+    for path in shared:
+        parts = path.split('/')
+        top = next((i for i, part in enumerate(parts[:-1]) if part == 'node_modules'), None)
+        if top is None:
+            readonly[path] = ('file', ids[path])
+        else:
+            folder = '/'.join(parts[:top + 1])
+            if folder not in node_modules:
+                sys.exit(f'Restricted Pi: {show(folder)} changed during the check. Try again.')
+            readonly[folder] = ('dir', node_modules[folder])
+    chosen = sorted(p for p in readonly if not any(p.startswith(q + '/') for q in readonly))
+    if len(chosen) > MAX_COVERS:
+        sys.exit(f'Restricted Pi: too many files are hard-linked outside the project (for example {show(shared[0])}).'
+                 ' Reinstall them as copies, or pick another project.')
+    if len(masks) > MAX_COVERS:
+        sys.exit(f'Restricted Pi: too many sockets or special files in the project (for example {show(masks[0])}).'
+                 ' Remove them, or pick another project.')
+    covers = [{'path': path, 'kind': 'ro', 'type': readonly[path][0], 'id': readonly[path][1]} for path in chosen]
+    # Masks are mounted after read-only covers, so they also apply inside them.
+    covers += [{'path': path, 'kind': 'mask'} for path in masks]
+    output = json.dumps(covers)
+    if len(output) > MAX_SPEC_BYTES:
+        sys.exit('Restricted Pi: the project needs too many covers. Remove sockets or hard-linked files, or pick another project.')
+    print(output)
+
+
+def no_symlink_components(root, path):
+    """Each component below `root`, including the last, must be a real entry, not a symlink."""
+    current = root
+    for part in path.split('/'):
+        current = os.path.join(current, part)
+        if stat.S_ISLNK(os.stat(current, follow_symlinks=False).st_mode):
+            return False
+    return True
+
+
+def check_tree(root, covers):
+    """Sandbox, before Pi starts: every cover is in place and nothing new can reach outside."""
+    for cover in covers:
+        full = os.path.join(root, cover['path'])
+        try:
+            s = os.stat(full, follow_symlinks=False)
+            if not no_symlink_components(root, cover['path']):
+                ok = False
+            elif cover['kind'] == 'mask':
+                ok = stat.S_ISCHR(s.st_mode) and s.st_rdev == NULL_DEVICE
+            else:
+                kind = stat.S_ISDIR if cover['type'] == 'dir' else stat.S_ISREG
+                ok = kind(s.st_mode) and f'{s.st_dev}:{s.st_ino}' == cover['id'] and os.statvfs(full).f_flag & os.ST_RDONLY
+        except OSError:
+            ok = False
+        if not ok:
+            sys.exit(f'Restricted Pi: {show(cover["path"])} changed before launch. Try again.')
+    links = {}
+    for path, full, s in files(root, False):
+        if stat.S_ISLNK(s.st_mode) or (stat.S_ISCHR(s.st_mode) and s.st_rdev == NULL_DEVICE):
+            continue
+        if not stat.S_ISREG(s.st_mode):
+            sys.exit(f'Restricted Pi: {show(path)} is not a regular file. Remove it, or pick another project.')
+        if s.st_nlink != 1:
+            links.setdefault((s.st_dev, s.st_ino), [s.st_nlink, []])[1].append((path, full))
+    for nlink, names in links.values():
+        if len(names) == nlink:
+            continue
+        for path, full in names:
+            if not os.statvfs(full).f_flag & os.ST_RDONLY:
+                sys.exit(f'Restricted Pi: {show(path)} is hard-linked to a file outside the project and is not read-only. Try again.')
+
+
+def mount_points():
+    with open('/proc/self/mountinfo') as f:
+        for line in f:
+            point = line.split(' ')[4]
+            yield re.sub(r'\\([0-7]{3})', lambda m: chr(int(m.group(1), 8)), point)
+
+
+def check_mount_table(expected):
+    """Exactly the requested mounts, each once. A bind redirected elsewhere (for example through a
+    symlink swapped back afterwards) shows up here even when every cover path looks right."""
+    actual = sorted(mount_points())
+    wanted = sorted(BWRAP_MOUNTS + expected)
+    optional = list(BWRAP_OPTIONAL)
+    for point in actual:
+        if point in wanted:
+            wanted.remove(point)
+        elif point in optional:
+            optional.remove(point)
+        else:
+            sys.exit(f'Restricted Pi: unexpected sandbox mount {show(point)}. Try again.')
+    if wanted:
+        sys.exit(f'Restricted Pi: missing sandbox mount {show(wanted[0])}. Try again.')
 
 
 def check_mounts():
@@ -11,16 +152,15 @@ def check_mounts():
         s = os.stat(path)
         if f'{s.st_dev}:{s.st_ino}' != expected:
             sys.exit('Restricted Pi mount changed')
-    # Check both at admission and after the broker mounts the live trees. Never
-    # follow symlinks. Bun package cache hardlinks are OK on the read-only side.
-    for root in ['/project', '/opt/pi']:
-        for directory, _, files, fd in os.fwalk(root, onerror=sys.exit):
-            for name in files:
-                s = os.stat(name, dir_fd=fd, follow_symlinks=False)
-                if stat.S_ISLNK(s.st_mode) or (directory == '/project' and name == '.git' and stat.S_ISCHR(s.st_mode)):
-                    continue
-                if not stat.S_ISREG(s.st_mode) or (root == '/project' and s.st_nlink != 1):
-                    sys.exit('Restricted Pi requires a dedicated checkout and package')
+    spec = json.loads(sys.argv[4])
+    covers = spec['covers']
+    check_mount_table(spec['mounts'] + ['/project/' + cover['path'] for cover in covers])
+    # Check both at admission and after the broker mounts the live trees.
+    check_tree('/project', covers)
+    # Bun package cache hardlinks are OK on the read-only package side.
+    for _, _, s in files('/opt/pi', False):
+        if not stat.S_ISLNK(s.st_mode) and not stat.S_ISREG(s.st_mode):
+            sys.exit('Restricted Pi requires a dedicated checkout and package')
 
 
 # This is a byte bridge, NOT an authorization layer. The whole inference socket
@@ -87,19 +227,25 @@ def relay(child, master):
 
 
 if __name__ == '__main__':
+    if sys.argv[1] == 'scan':
+        scan(sys.argv[2])
+        sys.exit(0)
     check_mounts()
-    if sys.argv[4] == 'check':
+    if sys.argv[5] == 'check':
         version = subprocess.check_output([NODE, '--version']).decode().strip().lstrip('v')
         if sys.version_info < (3, 11) or tuple(map(int, version.split('.'))) < (22, 19):
-            sys.exit(1)
+            sys.exit('Restricted Pi needs /usr/bin/node 22.19+ and /usr/bin/python3 3.11+.')
         with socket.socket(socket.AF_UNIX) as probe:
-            probe.connect(MODEL_SOCKET)
+            try:
+                probe.connect(MODEL_SOCKET)
+            except OSError:
+                sys.exit('Restricted Pi: the model socket is unavailable.')
         sys.exit(0)
 
     os.umask(0o077)
     server = socketserver.ThreadingTCPServer(('127.0.0.1', 0), Bridge)
     server.daemon_threads = True  # In-flight requests must never outlive Pi.
-    model, api = sys.argv[5:7]
+    model, api = sys.argv[6:8]
     provider = {'api': api, 'baseUrl': f'http://127.0.0.1:{server.server_address[1]}/v1',
                 'apiKey': 'local-placeholder', 'models': [{'id': model}]}
     os.makedirs('/home/pi/.pi/agent')

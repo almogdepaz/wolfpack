@@ -73,6 +73,18 @@ the name again. Self-send is rejected. The session that originates a task must
 verify its outcome and call `agent_task_ack` before teardown. Sending a task
 does not give the sender control over the target session's lifetime.
 
+## Connect ChatGPT in Settings (experimental, Linux host)
+
+Use this from another computer without opening a terminal on the Linux host. Open **that host’s own Wolfpack HTTPS URL** on your private Tailnet, not an unrelated machine’s dashboard. Check the hostname in **Settings → ChatGPT**. The server needs the [restricted Pi prerequisites](#operator-setup); on Linux, credentials are stored in owner-only files (see [credential storage](#local-chatgpt-account-setup-experimental-macos-and-linux)), so no unlocked keyring or display is needed. Enable `pi` in Agents and use a disposable project under the configured projects directory to start.
+
+1. Choose a profile name (default `personal`), then **Continue with ChatGPT**. Use a different name for each account or workspace. Complete sign-in in the new tab. If a popup was blocked, use **Open ChatGPT**.
+2. OpenAI redirects to `http://127.0.0.1:<port>/auth/callback`. This points at **the device running your browser**, so a connection error is expected remotely. Copy that tab’s entire address, including the query string. Within three minutes, paste it into **Return address** in the original Settings tab and choose **Finish sign-in**. Never send it to a chat, terminal, log or another person. Only use the tab and sign-in you initiated. Close the callback tab and clear your clipboard. If the address is unavailable or the tab reached an unexpected application, cancel and use [local sign-in](#local-chatgpt-account-setup-experimental-macos-and-linux) instead.
+   **Finishing replaces the saved login for that profile.** Running sessions using it lose model access on the next request, and existing approvals for it can no longer launch. Finish other work first. The pinned login never silently switches to a replacement.
+3. To start a session, open the project picker, choose a project under your projects directory, then **Pi · Restricted · ChatGPT**. Choose a listed model and **Start**. Each Start approves exactly that project and model for one launch and starts it immediately; if the launch fails, the next Start replaces that approval. Start only if you agree to share checkout data and use your plan. Do not substitute host Pi. [Scope and limits](#approve-one-session-with-chatgpt) are the same as for CLI approval. The picker uses the profile last connected in Settings (default `personal`), and offers the card only on this host, not for peers or browsed directories.
+4. **Disconnect** signs the profile out on this host and attempts to revoke its renewable grant. It does not kill a terminal. If revocation is unconfirmed, disconnect Wolfpack in [ChatGPT settings](https://chatgpt.com/settings/usage).
+
+The manual return is Wolfpack’s experimental handoff, not an OpenAI device-code flow. The host verifies state, PKCE, nonce, client and identity before saving credentials. A loopback GET by itself cannot complete Settings sign-in. The sign-in key in the page only finishes that one attempt. Status, model listing, launch and disconnect require a same-origin browser request, which keeps other websites out but is **not an access-control boundary**: any authorized client of this host, and any process running as your user, can use the saved login. The browser and installed page extensions are trusted, as are same-user host processes. Only use trusted devices.
+
 ## Local ChatGPT account setup (experimental, macOS and Linux)
 
 Use a separate local sign-in to list models and optionally send a single test prompt. On Linux you can also [approve one restricted Pi session](#approve-one-session-with-chatgpt). Signing in alone never enables Pi. There is no API billing fallback. If your installed CLI lacks these commands, use `bun src/cli/index.ts` from a prepared checkout. The server must also support approved launches.
@@ -84,7 +96,7 @@ bun test tests/unit/chatgpt-authorization.test.ts tests/unit/chatgpt-models.test
 WOLFPACK_TEST_NATIVE_KEYRING=1 bun test tests/integration/chatgpt-host.test.ts
 ```
 
-For a **real** sign-in, use a trusted local terminal on the same desktop as your browser, not a Wolfpack session or SSH. This requires macOS Keychain or an unlocked Linux Secret Service and `/usr/bin/xdg-open`. Use one unique profile per account or workspace: start with a lowercase letter and use up to 32 lowercase letters, digits, underscores or hyphens. Use the same profile when signing in again.
+For **CLI** sign-in, use a trusted local terminal on the same desktop as your browser, not a Wolfpack session or SSH. On Linux this also requires `/usr/bin/xdg-open`. Use one unique profile per account or workspace: start with a lowercase letter and use up to 32 lowercase letters, digits, underscores or hyphens. Use the same profile when signing in again.
 
 ```sh
 wolfpack chatgpt login personal
@@ -104,7 +116,9 @@ The probe rechecks the catalog and sends at most one streamed Responses request 
 
 When finished, `bun src/cli/index.ts chatgpt logout personal` clears tokens locally and attempts remote revocation when a refresh token exists. If unconfirmed, disconnect the app in [ChatGPT settings](https://chatgpt.com/settings/usage). Sign out before uninstalling Wolfpack or removing its state directory.
 
-The OS keyring holds tokens and retains the verified account/client mapping after sign-out. There is no file fallback. The opaque host identifier lives in `$WOLFPACK_DIR/chatgpt/host.json` (default `~/.wolfpack/chatgpt/host.json`); do not copy it to other hosts. Operations are serialized. If a hard crash leaves `chatgpt/account.lock`, verify that no account operation is running before removing that empty directory with `rmdir`. The host and same-user processes are trusted; the local-terminal check is not an access-control boundary.
+Upgrading on Linux: earlier versions kept the login in the Secret Service keyring, which this version no longer reads. If you signed in with an earlier version, sign out with that version first, or disconnect Wolfpack in [ChatGPT settings](https://chatgpt.com/settings), so the old grant is revoked; then sign in again.
+
+On macOS the login Keychain holds tokens. On Linux they are stored in owner-only (`0600`) files under `$WOLFPACK_DIR/chatgpt/credentials/` (directory `0700`, names hashed), as OpenAI documents for locally hosted tools. A headless Linux host has no unlocked keyring and no display for its unlock prompt. Any process running as your user can read these files, as it could read an unlocked keyring, and so can backups or copies of the disk: exclude that directory from backups you do not trust. Wolfpack refuses a credential file or directory that others can read, or a symlink. Either store retains the verified account/client mapping after sign-out. The opaque host identifier lives in `$WOLFPACK_DIR/chatgpt/host.json` (default `~/.wolfpack/chatgpt/host.json`); do not copy it to other hosts. Operations are serialized. If a hard crash leaves `chatgpt/account.lock`, verify that no account operation is running before removing that empty directory with `rmdir`. The host and same-user processes are trusted; the local-terminal check is not an access-control boundary.
 
 ## Restricted Pi on Linux (experimental)
 
@@ -119,7 +133,7 @@ In the browser, select that existing project and choose **Pi · Restricted (expe
 
 ### Approve one session with ChatGPT
 
-Use a trusted local Linux terminal on the server host. The CLI and server need the same Wolfpack state directory and unlocked Secret Service. Meet the [runtime and checkout requirements](#operator-setup) below. This path does **not** require a separate model service, socket or `WOLFPACK_RESTRICTED_PI_CONFIG` file.
+Use [Settings](#connect-chatgpt-in-settings-experimental-linux-host) or follow these CLI steps in a trusted local Linux terminal on the server host. The CLI and server need the same Wolfpack state directory. Meet the [runtime and checkout requirements](#operator-setup) below. This path does **not** require a separate model service, socket or `WOLFPACK_RESTRICTED_PI_CONFIG` file.
 
 1. [Sign in and list models](#local-chatgpt-account-setup-experimental-macos-and-linux). Pick a listed slug. Start with a disposable project that contains no secrets.
 2. **Only if you agree to send project data and use ChatGPT plan quota**, run the following. It checks your model list, not inference. The CLI finds the package from `pi` on `PATH` without running it. For a wrapper, add `--pi-package-dir /absolute/path/to/pi-coding-agent` and use a trusted, self-contained installation.
@@ -133,7 +147,7 @@ Use a trusted local Linux terminal on the server host. The CLI and server need t
 
 **Any client with access to this Wolfpack server can use the pending approval.** The ID selects it; it is not a password. The server checks the approved project and Pi package directories, model and login. It pins directory identities, not file contents. Keep the package under your control. One approval can be pending and one ChatGPT session can have model access at a time. A launch attempt can consume approval even if startup fails. Check the session list before approving again. The private approval file under `$WOLFPACK_DIR/chatgpt/` contains paths, directory identities, the model, profile, login fingerprint and expiry, not tokens.
 
-The server binds a private Responses socket to the broker session ID. One request may be active, with up to eight attempts in 15 minutes, including tool turns. These are **not spending caps**. Each request must fit the full conversation in 256 KiB and 128 input items. The bridge supports text and local Pi functions, not arbitrary provider settings or mid-conversation changes to tools and instructions. The model can receive checkout data. Check [ChatGPT usage](https://chatgpt.com/settings/usage) after trying it.
+The server binds a private Responses socket to the broker session ID. One request may be active at a time. Model access lasts until the session stops or is killed, with at most 200 requests, including tool turns, in any 15 minutes as a guard against runaway loops. This is **not a spending cap**; your ChatGPT plan's own limits apply. Each request must fit the full conversation in 256 KiB and 128 input items. The bridge supports text and local Pi functions, not arbitrary provider settings or mid-conversation changes to tools and instructions. The model can receive checkout data. Check [ChatGPT usage](https://chatgpt.com/settings/usage) after trying it.
 
 Losing the broker control connection or restarting the server ends model access, even if the terminal survives. Reconnecting a viewer does not. When access expires, stop the session and approve a fresh one. If a crash leaves the account busy, follow the [account lock recovery steps](#local-chatgpt-account-setup-experimental-macos-and-linux). Never use the same checkout with trusted host automation that runs changed files.
 
@@ -165,7 +179,17 @@ The Responses test uses the same single-use approval and launch path with a synt
 }
 ```
 
-Both modes allow just the selected project. Do not select a home, development root, agent state or system tree. Use a checkout without nested mounts, hardlinked files, sockets or special files. Keep secrets (including `.env`), service sockets and sensitive links out **throughout** the session. Disable trusted host automation that could run changed files. An existing root `.git` is masked, not nested repositories or other metadata. Review changes before running, committing or opening the project in a trusted automation context.
+Both modes allow just the selected project. Do not select a home, development root, agent state or system tree. Use a checkout without nested mounts. Before each launch, Wolfpack checks every file in the project (except the root `.git`) and covers what could reach outside it instead of refusing the project:
+
+- Sockets, pipes and device files are hidden behind an empty `/dev/null` placeholder, so Pi cannot connect to the program behind them.
+- A file hard-linked to a file outside the project (for example `node_modules` from a pnpm or bun package store) is read-only inside the sandbox: the outermost `node_modules` folder that contains it, otherwise the file itself. Hard links kept inside the project, like Cargo output, stay writable. More than 256 separate read-only covers are refused; reinstall those files as copies.
+- Each read-only cover records the folder or file it checked during the walk. Before Pi starts, the sandbox refuses a cover reached through a symlink, a cover with another identity or type, and any mount it did not request, so a path swapped between the check and the mount cannot expose a host file.
+- Covers apply at launch. A socket a host tool creates in the project later is not covered, and installing or reinstalling packages on the host can replace covered files and lift their covers for the running session: don't start dev servers or install packages in the project on the host while a restricted session is running.
+- The check must finish within 30 seconds; a larger project is refused with that reason.
+
+Restricted Pi can use `rg` and `fd` when Pi has downloaded them to its own `bin` folder (`~/.pi/agent/bin`, or `$PI_CODING_AGENT_DIR/bin`). Wolfpack copies each one you own, and that no one else can write, into a private store under `$WOLFPACK_DIR/restricted-tools` and mounts the copy read-only on Pi's `PATH`. The rest of `~/.pi` stays hidden.
+
+Keep secrets (including `.env`), service sockets and sensitive links out **throughout** the session. Disable trusted host automation that could run changed files. An existing root `.git` is masked, not nested repositories or other metadata. Review changes before running, committing or opening the project in a trusted automation context.
 
 Launch rechecks policy, sandbox setup and socket connectivity. `RESTRICTED_PI_UNAVAILABLE` means check the prerequisites, file permissions, checkout and listener on the selected server. A changed mount or incompatible Pi may also cause immediate terminal exit. The picker and CLI never retry as a host session. Updating the config affects future launches; stop existing sessions separately.
 

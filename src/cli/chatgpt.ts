@@ -2,7 +2,7 @@ import { lstatSync, realpathSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { ApprovalError, cancelPlanApprovals, createPlanApproval, discoverPiPackageDir, PLAN_APPROVAL_TTL_MS } from "../chatgpt/approval";
 import { AuthorizationError } from "../chatgpt/authorization";
-import { AccountError, manageChatGPT, PROFILE_NAME, withPlanAccess, type AccountAction, type AccountResult } from "../chatgpt/host";
+import { AccountError, credentialStore, manageChatGPT, PROFILE_NAME, withPlanAccess, type AccountAction, type AccountResult } from "../chatgpt/host";
 import { listPlanModels, ModelError, MODEL_SLUG, probePlanModel } from "../chatgpt/models";
 import { WOLFPACK_DIR } from "../config";
 import { PLAN_MAX_REQUESTS, PLAN_MINUTES } from "../session-create-contract";
@@ -123,7 +123,7 @@ export async function chatGPTCommand(args: readonly string[]): Promise<number> {
   for (const signal of signals) process.on(signal, cancel);
   try {
     const options = {
-      directory: join(WOLFPACK_DIR, "chatgpt"), secrets: Bun.secrets, open: openBrowser, signal: controller.signal,
+      directory: join(WOLFPACK_DIR, "chatgpt"), secrets: credentialStore(join(WOLFPACK_DIR, "chatgpt")), open: openBrowser, signal: controller.signal,
     };
     if (action === "cancel") {
       const removed = cancelPlanApprovals(options.directory);
@@ -140,8 +140,8 @@ export async function chatGPTCommand(args: readonly string[]): Promise<number> {
       print(`Approval ${created.id} expires at ${expires} (${APPROVAL_MINUTES} minutes) or when used.`);
       print("Any authorized Wolfpack client can start it once, for this project only, from the session picker or with:");
       print(`  wolfpack session create --project-dir ${shellWord(projectDir)} --harness pi --restricted --chatgpt-approval ${created.id}`);
-      print(`The session can send checkout data to ChatGPT and consume plan usage: up to ${PLAN_MAX_REQUESTS} model requests`
-        + ` in ${PLAN_MINUTES} minutes, including tool turns.`);
+      print(`The session can send checkout data to ChatGPT and consume plan usage until it stops: at most ${PLAN_MAX_REQUESTS}`
+        + ` model requests in any ${PLAN_MINUTES} minutes, including tool turns.`);
       print("Remove it before use: wolfpack chatgpt cancel");
       print("Check usage: https://chatgpt.com/settings/usage");
       return 0;
@@ -167,7 +167,7 @@ export async function chatGPTCommand(args: readonly string[]): Promise<number> {
     // Only curated messages and validated diagnostic IDs may cross the CLI boundary.
     printError(error instanceof AuthorizationError || error instanceof AccountError || error instanceof ModelError
       || error instanceof ApprovalError ? error.message
-      : "ChatGPT account operation failed or cancelled. Check the browser and OS keyring. No API key fallback.");
+      : "ChatGPT account operation failed or cancelled. Check the browser and Wolfpack credential storage. No API key fallback.");
     return 1;
   } finally {
     for (const signal of signals) process.off(signal, cancel);

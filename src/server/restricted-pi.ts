@@ -1,4 +1,6 @@
-import { lstat, readFile, realpath } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { chmod, lstat, mkdir, readFile, realpath, rm } from "node:fs/promises";
+import { writePrivateFile } from "../persistence.js";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { defaultBrokerSocketPath } from "../broker/client.js";
@@ -39,12 +41,23 @@ async function hostPaths(paths: (string | undefined)[]) {
   return [...names, ...targets];
 }
 
+const decodeMountPoint = (encoded: string) => encoded.replace(/\\([0-7]{3})/g, (_, octal: string) => String.fromCharCode(parseInt(octal, 8)));
+
+/**
+ * bwrap binds recursively, so host mounts nested under a shared folder (WSL2 puts some under /usr/lib)
+ * also appear in the sandbox. Returns where they land, so the sandbox's exact mount check expects them.
+ */
+export function nestedMounts(mountinfo: string, binds: readonly (readonly [string, string])[]): string[] {
+  const points = mountinfo.trimEnd().split("\n").map(line => decodeMountPoint(line.split(" ")[4] ?? ""));
+  return binds.flatMap(([source, dest]) => points.filter(point => point.startsWith(`${source}/`)).map(point => dest + point.slice(source.length)));
+}
+
 // realpath rejects symlink aliases, but bind mounts can still introduce host trees.
 async function checkMounts(roots: string[]) {
   const mounts = await readFile("/proc/self/mountinfo", "utf8");
   for (const line of mounts.trimEnd().split("\n")) {
     const [, , , root, encoded] = line.split(" ");
-    const mount = encoded.replace(/\\([0-7]{3})/g, (_, octal) => String.fromCharCode(parseInt(octal, 8)));
+    const mount = decodeMountPoint(encoded);
     for (const dir of roots) {
       requireSafe(!contains(dir, mount) && !(mount !== "/" && root !== "/" && contains(mount, dir)));
     }
@@ -147,8 +160,104 @@ export async function restrictedPiConfigured(projectDir: string): Promise<boolea
   }
 }
 
+const CHECK_TIMEOUT_MS = 30_000;
+const TOO_LARGE = `Restricted Pi: the project is too large to check within ${CHECK_TIMEOUT_MS / 1000} seconds. Pick a smaller project.`;
+
+/** A runtime helper's own one-line reason names only paths inside the project; anything else stays generic. */
+async function runHelper(argv: string[], generic: string) {
+  const proc = Bun.spawn(argv, {
+    cwd: "/", env: {}, stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: CHECK_TIMEOUT_MS, killSignal: "SIGKILL",
+  });
+  const [code, stdout, stderr] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+  if (code === 0) return stdout;
+  if (proc.signalCode === "SIGKILL") throw new RestrictedPiError(TOO_LARGE);
+  const reason = stderr.trim();
+  throw new RestrictedPiError(/^Restricted Pi[ :][\x20-\x7e]{1,500}$/.test(reason) ? reason : generic);
+}
+
+type Cover = { path: string; kind: "mask" } | { path: string; kind: "ro"; type: "dir" | "file"; id: string };
+
+function validCover(value: unknown): value is Cover {
+  if (!value || typeof value !== "object") return false;
+  const { path, kind, id, type } = value as Record<string, unknown>;
+  return typeof path === "string" && path.length > 0 && !path.startsWith("/") && !/[\x00]/.test(path)
+    && !path.split("/").some(part => part === "" || part === "." || part === "..")
+    && (kind === "mask" ? id === undefined && type === undefined
+      : kind === "ro" && (type === "dir" || type === "file") && typeof id === "string" && /^\d{1,20}:\d{1,20}$/.test(id));
+}
+
+/**
+ * Sockets, pipes and devices in the checkout are masked; files hard-linked outside it become read-only.
+ * The scan only reads metadata on the host. The sandbox re-checks every cover, including identity.
+ */
+async function scanProject(projectDir: string): Promise<Cover[]> {
+  const output = await runHelper(["/usr/bin/python3", "-I", "-S", "-B", "-c", runtime, "scan", projectDir],
+    "Restricted Pi could not check the project.");
+  let covers: unknown;
+  try { covers = JSON.parse(output); } catch { covers = undefined; }
+  requireSafe(Array.isArray(covers) && covers.every(validCover));
+  return covers;
+}
+
+const SEARCH_TOOLS = ["rg", "fd"] as const;
+const MAX_TOOL_BYTES = 64 * 1024 * 1024;
+
+/**
+ * Pi downloads ripgrep and fd into its own bin folder, which stays hidden from the sandbox. Mount a
+ * private, content-addressed copy of each instead, so a writable source folder cannot swap the binary
+ * between this check and the mount. Optional: an unsafe or missing tool is skipped and Pi warns.
+ */
+async function searchTools(owner: bigint, mounts: string[]): Promise<string[]> {
+  const source = join(process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent"), "bin");
+  const store = join(resolveWolfpackDir(), "restricted-tools");
+  try {
+    await mkdir(store, { recursive: true, mode: 0o700 });
+    const dir = await lstat(store, { bigint: true });
+    if (!dir.isDirectory() || dir.uid !== owner || (dir.mode & 0o077n) !== 0n) return [];
+  } catch {
+    return [];
+  }
+  const args: string[] = [];
+  for (const name of SEARCH_TOOLS) {
+    try {
+      const path = join(source, name);
+      const stat = await lstat(path, { bigint: true });
+      if (!stat.isFile() || stat.uid !== owner || (stat.mode & 0o022n) !== 0n || (stat.mode & 0o100n) === 0n
+        || stat.size > BigInt(MAX_TOOL_BYTES)) continue;
+      const bytes = await readFile(path);
+      const copy = join(store, `${name}-${createHash("sha256").update(bytes).digest("hex").slice(0, 32)}`);
+      const digest = (data: Uint8Array) => createHash("sha256").update(data).digest("hex").slice(0, 32);
+      const existing = await lstat(copy, { bigint: true }).catch(() => undefined);
+      // Repair a copy left by a crash before chmod, or one that no longer matches its name.
+      if (!existing || !existing.isFile() || (existing.mode & 0o100n) === 0n || digest(await readFile(copy)) !== copy.slice(-32)) {
+        await rm(copy, { force: true });
+        writePrivateFile(copy, bytes);
+        await chmod(copy, 0o500);
+      }
+      const mounted = await lstat(copy, { bigint: true });
+      if (!mounted.isFile() || mounted.uid !== owner || (mounted.mode & 0o077n) !== 0n || (mounted.mode & 0o100n) === 0n
+        || mounted.size !== BigInt(bytes.length)) continue;
+      args.push("--ro-bind", copy, `/opt/tools/${name}`);
+      mounts.push(`/opt/tools/${name}`);
+    } catch {
+      continue;
+    }
+  }
+  return args;
+}
+
 async function command(projectDir: string, binding?: LaunchBinding): Promise<string[]> {
   const { piPackageDir, modelSocket, model, mask, identity } = await loadPolicy(projectDir, binding);
+  const covers = await scanProject(projectDir);
+  // Every mount point this launch requests; the sandbox refuses any other (bwrap adds its own fixed set).
+  const nested = nestedMounts(await readFile("/proc/self/mountinfo", "utf8"),
+    [...systemDirs.map(dir => [dir, dir] as const), [piPackageDir, "/opt/pi"] as const]);
+  const mounts = [...systemDirs, ...nested, "/opt/pi", "/run/model.sock", "/project", ...(mask.length ? ["/project/.git"] : [])];
+  const tools = await searchTools(BigInt(process.geteuid!()), mounts);
+  // Read-only covers first; masks after them so a socket inside a read-only tree is masked too.
+  const coverArgs = covers.flatMap(cover => cover.kind === "ro"
+    ? ["--ro-bind", join(projectDir, cover.path), `/project/${cover.path}`]
+    : ["--ro-bind", "/dev/null", `/project/${cover.path}`]);
   const base = [
     // --clearenv alone leaks the broker's original environment in /proc/1/environ.
     // Keep bwrap's PID 1 reaper: --as-pid-1 can lose parent-death teardown on exec.
@@ -157,16 +266,13 @@ async function command(projectDir: string, binding?: LaunchBinding): Promise<str
     ...systemDirs.flatMap(dir => ["--ro-bind", dir, dir]),
     "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64",
     "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--tmpfs", "/home/pi",
-    "--setenv", "HOME", "/home/pi", "--setenv", "PATH", "/usr/bin:/bin", "--setenv", "LANG", "C.UTF-8",
+    "--setenv", "HOME", "/home/pi", "--setenv", "PATH", "/opt/tools:/usr/bin:/bin", "--setenv", "LANG", "C.UTF-8",
     "--setenv", "TERM", "xterm-256color", "--setenv", "COLORTERM", "truecolor",
-    "--ro-bind", piPackageDir, "/opt/pi", "--ro-bind", modelSocket, "/run/model.sock",
-    "--bind", projectDir, "/project", ...mask, "--remount-ro", "/", "--chdir", "/project",
-    "--", "/usr/bin/python3", "-I", "-S", "-B", "-c", runtime, ...identity,
+    "--ro-bind", piPackageDir, "/opt/pi", "--ro-bind", modelSocket, "/run/model.sock", ...tools,
+    "--bind", projectDir, "/project", ...coverArgs, ...mask, "--remount-ro", "/", "--chdir", "/project",
+    "--", "/usr/bin/python3", "-I", "-S", "-B", "-c", runtime, ...identity, JSON.stringify({ covers, mounts }),
   ];
-  const probe = Bun.spawn([...base, "check"], {
-    cwd: "/", env: {}, stdin: "ignore", stdout: "ignore", stderr: "ignore", timeout: 10000, killSignal: "SIGKILL",
-  });
-  if (await probe.exited !== 0) throw new RestrictedPiError("Restricted Pi sandbox, checkout or model socket unavailable.");
+  await runHelper([...base, "check"], "Restricted Pi sandbox, checkout or model socket unavailable.");
   return [...base, "run", model, binding ? "openai-responses" : "openai-completions"];
 }
 

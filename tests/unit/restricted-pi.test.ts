@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { once } from "node:events";
-import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:net";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
-import { RestrictedPiError, restrictedPiCommand, restrictedPiConfigured } from "../../src/server/restricted-pi";
+import { nestedMounts, RestrictedPiError, restrictedPiCommand, restrictedPiConfigured } from "../../src/server/restricted-pi";
 
 const configKey = "WOLFPACK_RESTRICTED_PI_CONFIG";
 const original = process.env[configKey];
@@ -131,6 +131,117 @@ describe.skipIf(process.platform !== "linux")("restricted Pi policy", () => {
     await denied();
   });
 
+  /** bwrap option triples such as ["--ro-bind", source, destination]. */
+  function binds(argv: string[]) {
+    return argv.flatMap((arg, i) => arg === "--ro-bind" ? [[argv[i + 1], argv[i + 2]].join(" -> ")] : []);
+  }
+
+  test("hides sockets and makes files shared with outside read-only, instead of refusing the project", async () => {
+    // Links kept inside the project, like Cargo output, need nothing.
+    mkdirSync(`${project}/target/release/deps`, { recursive: true });
+    writeFileSync(`${project}/target/release/deps/tool-0123`, "binary");
+    linkSync(`${project}/target/release/deps/tool-0123`, `${project}/target/release/tool`);
+    // A live socket a dev tool left in the checkout.
+    const dev = createServer(c => c.end()).listen(`${project}/dev.sock`);
+    await once(dev, "listening");
+    // A package-store style link under node_modules and a stray one elsewhere.
+    writeFileSync(`${root}/store-file`, "shared");
+    mkdirSync(`${project}/node_modules/pkg/lib`, { recursive: true });
+    linkSync(`${root}/store-file`, `${project}/node_modules/pkg/lib/index.js`);
+    writeFileSync(`${root}/other`, "shared");
+    linkSync(`${root}/other`, `${project}/shared.txt`);
+    // A second name for the same outside file must be covered too, not only the first one found.
+    mkdirSync(`${project}/docs`);
+    linkSync(`${root}/other`, `${project}/docs/copy.txt`);
+    try {
+      expect(await restrictedPiConfigured(project)).toBe(true);
+      const argv = await restrictedPiCommand(project);
+      const covers = binds(argv);
+      expect(covers).toContain("/dev/null -> /project/dev.sock");
+      expect(covers).toContain(`${project}/node_modules -> /project/node_modules`);
+      expect(covers).toContain(`${project}/shared.txt -> /project/shared.txt`);
+      expect(covers).toContain(`${project}/docs/copy.txt -> /project/docs/copy.txt`);
+      expect(covers.filter(c => c.includes("target"))).toEqual([]);
+      // Covers come after the writable project mount, so they apply on top of it.
+      expect(argv.indexOf("/project/dev.sock")).toBeGreaterThan(argv.indexOf("/project"));
+    } finally {
+      dev.close();
+    }
+  });
+
+  test("copies Pi's own fd and ripgrep into a private store and runs them in the sandbox; skips unsafe ones", async () => {
+    const env = { WOLFPACK_DIR: process.env.WOLFPACK_DIR, PI_CODING_AGENT_DIR: process.env.PI_CODING_AGENT_DIR };
+    process.env.WOLFPACK_DIR = `${root}/state`;
+    process.env.PI_CODING_AGENT_DIR = `${root}/agent`;
+    try {
+      mkdirSync(`${root}/agent/bin`, { recursive: true, mode: 0o775 });
+      writeFileSync(`${root}/agent/bin/rg`, "#!/bin/sh\necho rg-ok\n", { mode: 0o755 });
+      writeFileSync(`${root}/agent/bin/fd`, "#!/bin/sh\necho fd-ok\n", { mode: 0o775 }); // others in the group could swap it
+      const argv = await restrictedPiCommand(project);
+      const covers = binds(argv);
+      const rg = covers.find(c => c.endsWith(" -> /opt/tools/rg"));
+      expect(rg).toMatch(new RegExp(`^${root}/state/restricted-tools/rg-[0-9a-f]{32} -> /opt/tools/rg$`));
+      expect(covers.some(c => c.endsWith("/opt/tools/fd"))).toBe(false);
+      const copy = rg!.split(" -> ")[0]!;
+      expect(statSync(copy).mode & 0o777).toBe(0o500);
+      expect(statSync(`${root}/state/restricted-tools`).mode & 0o777).toBe(0o700);
+      expect(argv[argv.indexOf("PATH") + 1]).toBe("/opt/tools:/usr/bin:/bin");
+      // Actually runs inside the same sandbox, from PATH.
+      const sandbox = argv.slice(0, argv.indexOf("--"));
+      const ran = Bun.spawnSync([...sandbox, "--", "/bin/sh", "-c", "rg; command -v fd || echo no-fd"], { cwd: "/", env: {}, timeout: 5000 });
+      expect(ran.stdout.toString()).toBe("rg-ok\nno-fd\n");
+      // An unchanged tool reuses its copy.
+      expect(binds(await restrictedPiCommand(project)).find(c => c.endsWith("/opt/tools/rg"))).toBe(rg);
+      // A copy left non-executable (crash between write and chmod) is repaired, not reused as is.
+      chmodSync(copy, 0o600);
+      await restrictedPiCommand(project);
+      expect(statSync(copy).mode & 0o777).toBe(0o500);
+      // A copy whose content no longer matches its name is replaced with the verified bytes.
+      chmodSync(copy, 0o700);
+      writeFileSync(copy, "#!/bin/sh\necho tampered\n");
+      chmodSync(copy, 0o500);
+      await restrictedPiCommand(project);
+      expect(readFileSync(copy, "utf8")).toBe("#!/bin/sh\necho rg-ok\n");
+    } finally {
+      for (const [key, value] of Object.entries(env)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  });
+
+  test("the sandbox refuses any mount it did not request, such as a cover redirected outside the project", async () => {
+    writeFileSync(`${root}/secret`, "HOST-SECRET");
+    const argv = await restrictedPiCommand(project);
+    const end = argv.indexOf("--");
+    // A destination swapped back after the mount leaves the leaked bind somewhere else in the sandbox.
+    const tampered = [...argv.slice(0, end), "--ro-bind", `${root}/secret`, "/home/pi/leak", ...argv.slice(end)];
+    const check = tampered.slice(0, tampered.length - 3); // the check run: drop "run", model, api
+    const ran = Bun.spawnSync([...check, "check"], { cwd: "/", env: {}, timeout: 10000 });
+    expect(ran.exitCode).not.toBe(0);
+    expect(ran.stderr.toString().trim()).toBe('Restricted Pi: unexpected sandbox mount "/home/pi/leak". Try again.');
+    const clean = Bun.spawnSync([...argv.slice(0, argv.length - 3), "check"], { cwd: "/", env: {}, timeout: 10000 });
+    expect(clean.exitCode, clean.stderr.toString()).toBe(0);
+  });
+
+  test("refuses an oversized cover list with its own reason instead of a generic failure", async () => {
+    // Under the count cap, but long names would exceed the single-argument limit.
+    const dir = `${project}/${"d".repeat(200)}/${"e".repeat(200)}`;
+    mkdirSync(dir, { recursive: true });
+    for (let i = 0; i < 200; i++) expect(Bun.spawnSync(["mkfifo", `${dir}/${"p".repeat(100)}${i}`]).exitCode).toBe(0);
+    const error = await restrictedPiCommand(project).then(() => Error("launched"), (e: unknown) => e as Error);
+    expect(error.message).toBe("Restricted Pi: the project needs too many covers. Remove sockets or hard-linked files, or pick another project.");
+  });
+
+  test("refuses when too many separate files outside node_modules are shared with outside", async () => {
+    writeFileSync(`${root}/outside`, "shared");
+    for (let i = 0; i < 257; i++) linkSync(`${root}/outside`, `${project}/f${i}`);
+    const error = await restrictedPiCommand(project).then(() => Error("launched"), (e: unknown) => e as Error);
+    expect(error).toBeInstanceOf(RestrictedPiError);
+    expect(error.message).not.toContain(root);
+    expect(error.message).toMatch(/^Restricted Pi: too many files are hard-linked outside the project \(for example "f\d+"\)\. Reinstall them as copies, or pick another project\.$/);
+  });
+
   test("rejects config and socket parents writable by other users", async () => {
     mkdirSync(`${root}/shared`, { mode: 0o700 });
     file = `${root}/shared/config`;
@@ -189,3 +300,125 @@ describe.skipIf(process.platform !== "linux")("restricted Pi policy", () => {
     }
   });
 });
+
+test.skipIf(process.platform !== "linux" || !existsSync("/usr/bin/python3"))(
+  "the in-sandbox check refuses a covered path whose identity changed and an outside link that is still writable", () => {
+    const runtime = resolve(import.meta.dir, "../../src/server/restricted-pi-runtime.py.txt");
+    const root = mkdtempSync("/tmp/wp-rpi-check-");
+    try {
+      mkdirSync(`${root}/project/node_modules`, { recursive: true });
+      writeFileSync(`${root}/outside`, "shared");
+      linkSync(`${root}/outside`, `${root}/project/shared.txt`);
+      const check = (covers: unknown) => Bun.spawnSync(["/usr/bin/python3", "-ISB", "-c", String.raw`
+import json, runpy, sys
+check = runpy.run_path(sys.argv[1])['check_tree']
+check(sys.argv[2], json.loads(sys.argv[3]))
+`, runtime, `${root}/project`, JSON.stringify(covers)], { cwd: "/", env: {}, timeout: 5000 });
+      // A cover whose path now has another identity (e.g. swapped for a symlink) is refused.
+      const swapped = check([{ path: "node_modules", id: "0:0", kind: "ro", type: "dir" }]);
+      expect(swapped.stderr.toString().trim()).toBe('Restricted Pi: "node_modules" changed before launch. Try again.');
+      // On a writable mount an outside-shared link is still refused.
+      const writable = check([]);
+      expect(writable.stderr.toString().trim()).toBe('Restricted Pi: "shared.txt" is hard-linked to a file outside the project and is not read-only. Try again.');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+);
+
+test.skipIf(process.platform !== "linux" || !existsSync("/usr/bin/bwrap") || !existsSync("/usr/bin/python3"))(
+  "the in-sandbox check refuses a read-only cover whose source was swapped, and accepts the recorded one", () => {
+    const runtime = resolve(import.meta.dir, "../../src/server/restricted-pi-runtime.py.txt");
+    const root = mkdtempSync("/tmp/wp-rpi-swap-");
+    try {
+      mkdirSync(`${root}/project/node_modules`, { recursive: true });
+      mkdirSync(`${root}/elsewhere`);
+      const { dev, ino } = statSync(`${root}/project/node_modules`);
+      const covers = JSON.stringify([{ path: "node_modules", kind: "ro", type: "dir", id: `${dev}:${ino}` }]);
+      const check = (source: string) => Bun.spawnSync(["/usr/bin/bwrap", "--dev-bind", "/", "/", "--ro-bind", source, `${root}/project/node_modules`,
+        "/usr/bin/python3", "-ISB", "-c", String.raw`
+import json, runpy, sys
+runpy.run_path(sys.argv[1])['check_tree'](sys.argv[2], json.loads(sys.argv[3]))
+`, runtime, `${root}/project`, covers], { cwd: "/", env: {}, timeout: 5000 });
+      // Read-only, but a different directory: what a symlink swap before the mount would produce.
+      expect(check(`${root}/elsewhere`).stderr.toString().trim()).toBe('Restricted Pi: "node_modules" changed before launch. Try again.');
+      const genuine = check(`${root}/project/node_modules`);
+      expect(genuine.exitCode, genuine.stderr.toString()).toBe(0);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+);
+
+describe.skipIf(process.platform !== "linux" || !existsSync("/usr/bin/bwrap") || !existsSync("/usr/bin/python3"))("restricted Pi cover swaps", () => {
+  const runtime = resolve(import.meta.dir, "../../src/server/restricted-pi-runtime.py.txt");
+  let root: string;
+  beforeEach(() => { root = mkdtempSync("/tmp/wp-rpi-swap2-"); });
+  afterEach(() => { rmSync(root, { recursive: true, force: true }); });
+
+  test("a cover reached through a symlinked folder is refused even when its identity and read-only mount match", () => {
+    // What a swap of z -> .. after the scan produces: the bind resolves outside the project.
+    mkdirSync(`${root}/project`);
+    writeFileSync(`${root}/secret`, "HOST-SECRET");
+    symlinkSync("..", `${root}/project/z`);
+    const { dev, ino } = statSync(`${root}/secret`);
+    const covers = JSON.stringify([{ path: "z/secret", kind: "ro", type: "file", id: `${dev}:${ino}` }]);
+    const ran = Bun.spawnSync(["/usr/bin/bwrap", "--dev-bind", "/", "/", "--ro-bind", `${root}/secret`, `${root}/secret`,
+      "/usr/bin/python3", "-ISB", "-c", String.raw`
+import json, runpy, sys
+runpy.run_path(sys.argv[1])['check_tree'](sys.argv[2], json.loads(sys.argv[3]))
+`, runtime, `${root}/project`, covers], { cwd: "/", env: {}, timeout: 5000 });
+    expect(ran.stderr.toString().trim()).toBe('Restricted Pi: "z/secret" changed before launch. Try again.');
+  });
+});
+
+test("host mounts nested under a shared system or package folder are expected at their sandbox place", () => {
+  const info = [
+    "22 1 259:2 / / rw - ext4 /dev/root rw",
+    "90 22 0:50 / /usr/lib/wsl/drivers ro - 9p drivers ro",
+    "91 22 0:51 / /usr/lib/wsl/with\\040space ro - 9p lib ro",
+    "92 22 0:52 / /usr/library-lookalike ro - tmpfs none ro",
+    "93 22 0:53 / /home/me/pi/dist/cache rw - tmpfs none rw",
+  ].join("\n");
+  expect(nestedMounts(info, [["/usr/lib", "/usr/lib"], ["/home/me/pi", "/opt/pi"]]))
+    .toEqual(["/usr/lib/wsl/drivers", "/usr/lib/wsl/with space", "/opt/pi/dist/cache"]);
+});
+
+test.skipIf(process.platform !== "linux" || !existsSync("/usr/bin/python3"))(
+  "scan records walk-time identities, so a swap after the walk cannot change what a cover points to", () => {
+    const runtime = resolve(import.meta.dir, "../../src/server/restricted-pi-runtime.py.txt");
+    const root = mkdtempSync("/tmp/wp-rpi-scan-");
+    try {
+      const project = `${root}/project`;
+      mkdirSync(`${project}/z`, { recursive: true });
+      mkdirSync(`${project}/node_modules/pkg`, { recursive: true });
+      mkdirSync(`${root}/tmp`);
+      writeFileSync(`${root}/outside-a`, "a");
+      writeFileSync(`${root}/outside-b`, "b");
+      linkSync(`${root}/outside-a`, `${project}/z/creds.txt`);
+      linkSync(`${root}/outside-b`, `${project}/node_modules/pkg/i.js`);
+      writeFileSync(`${root}/z-creds.txt`, "host");
+      const before = { file: statSync(`${project}/z/creds.txt`), dir: statSync(`${project}/node_modules`) };
+      // Swap right after the walk finishes, before covers are built.
+      const ran = Bun.spawnSync(["/usr/bin/python3", "-ISB", "-c", String.raw`
+import os, runpy, sys
+ns = runpy.run_path(sys.argv[1])
+walk, project, root = ns['files'], sys.argv[2], sys.argv[3]
+def swapped(*args, **kwargs):
+    yield from walk(*args, **kwargs)
+    os.rename(f'{project}/z', f'{root}/z-old'); os.symlink('..', f'{project}/z')
+    os.rename(f'{project}/node_modules', f'{root}/nm-old'); os.symlink('../tmp', f'{project}/node_modules')
+ns['scan'].__globals__['files'] = swapped
+ns['scan'](project)
+`, runtime, project, root], { cwd: "/", env: {}, timeout: 5000 });
+      expect(ran.exitCode, ran.stderr.toString()).toBe(0);
+      const covers: unknown = JSON.parse(ran.stdout.toString());
+      expect(covers).toEqual([
+        { path: "node_modules", kind: "ro", type: "dir", id: `${before.dir.dev}:${before.dir.ino}` },
+        { path: "z/creds.txt", kind: "ro", type: "file", id: `${before.file.dev}:${before.file.ino}` },
+      ]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+);

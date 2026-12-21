@@ -235,6 +235,7 @@ const sessionPlanPathSchema: JsonSchema = {
   description: "Plan file path; relative paths resolve against the selected project directory.",
 };
 
+const chatgptKey = { type: "string", minLength: 1, description: "Secret in-memory key for one sign-in attempt. Do not log or persist." };
 const chatgptApproval = { type: "string", pattern: CHATGPT_APPROVAL_ID.source, description: "Select one pending local ChatGPT approval for this project; uses plan quota." };
 const restrictedPi = { const: true, description: "Experimental Linux restricted Pi launch; edits the host-configured project directly." };
 
@@ -1472,6 +1473,28 @@ export const controlApiSource: ControlApiSource = {
       }, ["ok", "runtimeState"]),
       errors: ["400 ErrorEnvelope", "404 ErrorEnvelope"],
     },
+    "POST /api/chatgpt": {
+      operationId: "chatGPTSettings",
+      stable: false,
+      auth: "jwt-when-configured",
+      requestContentType: "application/json",
+      request: { description: "Same-origin browser only (not an access-control boundary); Linux host. Sign-in, status, models, one picker launch approval and disconnect for the connected profile; 16 KiB maximum.", oneOf: [
+        object({ action: { const: "begin" }, profile: { type: "string", pattern: "^[a-z][a-z0-9_-]{0,31}$" } }, ["action", "profile"]),
+        object({ action: { const: "finish" }, key: chatgptKey, callback: string("Exact HTTP loopback return URL. Never log or persist.") }, ["action", "key", "callback"]),
+        object({ action: { const: "cancel" }, key: chatgptKey }, ["action", "key"]),
+        object({ action: { enum: ["status", "models", "logout"] } }, ["action"]),
+        object({ action: { const: "launch" }, project: ref("ProjectName"), model: string(), confirm: { const: true } },
+          ["action", "project", "model", "confirm"]),
+      ] },
+      response: { oneOf: [
+        object({ key: chatgptKey, url: string() }, ["key", "url"]),
+        object({ profile: string(), status: string(), message: string() }, ["profile", "status"]),
+        object({ profile: string(), models: arrayOf(string()) }, ["profile", "models"]),
+        object({ id: chatgptApproval, model: string() }, ["id", "model"]),
+        object({ message: string() }, ["message"]),
+      ] },
+      errors: ["400 ErrorEnvelope", "403 ErrorEnvelope", "409 ErrorEnvelope", "413 ErrorEnvelope", "415 ErrorEnvelope"],
+    },
     "GET /api/projects": {
       operationId: "listProjects",
       stable: true,
@@ -1512,7 +1535,7 @@ export const controlApiSource: ControlApiSource = {
       response: object({
         name: ref("SessionName"),
         restrictedPi: { const: true, description: "Host offers restricted Pi for this project; launch rechecks configuration" },
-        chatgptApproval: object({ id: chatgptApproval, model: string() }, ["id", "model"]),
+        chatgpt: { const: true, description: "Host has a saved ChatGPT plan login for restricted Pi; launch rechecks it" },
       }, ["name"]),
       errors: ["400 ErrorEnvelope", "404 ErrorEnvelope", "503 ErrorEnvelope"],
     },

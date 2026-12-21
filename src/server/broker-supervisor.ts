@@ -2,6 +2,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { WOLFPACK_DIR } from "../config.js";
+import { credentialStore } from "../chatgpt/host";
 import { createLogger, errMsg } from "../log.js";
 import { defaultEventBus, type EventBus } from "../event-bus.js";
 import { BrokerClient, defaultBrokerSocketPath, type BrokerClientOptions } from "../broker/client.js";
@@ -148,7 +149,7 @@ export class BrokerSupervisor {
     backend = (this.options.createBackend ?? createBrokerBackend)(client, events.publishEvent.bind(events), {
       childEvents: this.childEvents,
       restrictedPlanHost: process.platform === "linux" ? {
-        directory: join(WOLFPACK_DIR, "chatgpt"), secrets: Bun.secrets, request: fetch,
+        directory: join(WOLFPACK_DIR, "chatgpt"), secrets: credentialStore(join(WOLFPACK_DIR, "chatgpt")), request: fetch,
       } : undefined,
       claudeManagedSettingsDropIn: this.options.claudeManagedSettingsDropIn,
       sessionDeath: this.sessionDeath,

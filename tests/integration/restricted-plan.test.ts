@@ -1,4 +1,5 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, setSystemTime, test } from "bun:test";
+import { PLAN_MAX_REQUESTS, PLAN_MINUTES } from "../../src/session-create-contract";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { openRestrictedPlanTrial } from "../../src/server/restricted-plan";
 
@@ -149,15 +150,20 @@ test("concurrent inference is refused; closing an active trial cancels the provi
   expect(calls).toHaveLength(2);
 });
 
-test("a session has a finite request budget even after an upstream error and never replays it", async () => {
+test("requests are limited per rolling window, count upstream errors, never replay, and resume after the window", async () => {
   const { trial, send, calls } = await fixture(() => Response.json({ detail: "private" }, { status: 503 }));
   trial.activate(id, async () => true);
-  for (let i = 0; i < 8; i++) {
-    const text = await (await send()).text();
-    expect(text).toContain('"type":"error"');
-    expect(text).toContain('"code":"restricted_inference_failed"');
-    expect(text).not.toContain("private");
-  }
-  expect((await send()).status).toBe(403);
-  expect(calls).toHaveLength(16);
+  try {
+    for (let i = 0; i < PLAN_MAX_REQUESTS; i++) {
+      const text = await (await send()).text();
+      expect(text).toContain('"code":"restricted_inference_failed"');
+      expect(text).not.toContain("private");
+    }
+    expect((await send()).status).toBe(429);
+    expect(calls).toHaveLength(2 * PLAN_MAX_REQUESTS);
+    // A long-running session keeps model access; only the window moves.
+    setSystemTime(Date.now() + PLAN_MINUTES * 60_000 + 1000);
+    expect(await (await send()).text()).toContain('"code":"restricted_inference_failed"');
+    expect(calls).toHaveLength(2 * PLAN_MAX_REQUESTS + 2);
+  } finally { setSystemTime(); }
 });

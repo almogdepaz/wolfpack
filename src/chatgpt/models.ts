@@ -60,7 +60,9 @@ async function* readPlanResponse(token: string, { request = fetch, signal }: Opt
     deadline.addEventListener("abort", close, { once: true });
     const requestId = response.headers.get("x-request-id");
     const refused = response.status !== 200;
-    if (!refused && (!reader || response.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== type)) throw Error();
+    const declared = response.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
+    // The live Responses stream omits Content-Type; events are still parsed strictly. Another declared type is refused.
+    if (!refused && (!reader || (declared !== type && (catalog || declared !== undefined)))) throw Error();
     let size = 0;
     let diagnostic = "";
     const decoder = new TextDecoder("utf-8", { fatal: !refused });

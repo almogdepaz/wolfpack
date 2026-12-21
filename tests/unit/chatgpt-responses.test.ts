@@ -299,3 +299,16 @@ test("allows larger agent turns than the fixed probe", async () => {
   expect(error).toBeUndefined();
   expect(events.at(-1)?.type).toBe("response.completed");
 });
+
+test("accepts the live service's event stream without a Content-Type, but refuses another declared type", async () => {
+  // Observed from the real Responses endpoint: 200, valid SSE body, no Content-Type header.
+  const bare = (body: string) => new Response(new Blob([body]).stream());
+  expect(bare("x").headers.get("content-type")).toBeNull();
+  const ok = await run(provider(catalog(), bare(sse(...textTurn))));
+  expect(ok.error).toBeUndefined();
+  expect(ok.events.at(-1)?.type).toBe("response.completed");
+  const html = new Response(sse(...textTurn), { headers: { "content-type": "text/html" } });
+  const refused = await run(provider(catalog(), html));
+  expect(refused.error).toBeInstanceOf(ModelError);
+  expect(refused.events).toEqual([]);
+});

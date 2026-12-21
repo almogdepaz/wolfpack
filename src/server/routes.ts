@@ -32,6 +32,7 @@ import type { CascadedChild } from "../session-cascade-contract.js";
 import { createTaskRoutes } from "./task-routes.ts";
 import { createVolatileRelayRoutes } from "./volatile-relay-routes.ts";
 import { createProjectSettingsRoutes } from "./project-settings-routes.js";
+import { createChatGPTSettings } from "./chatgpt-settings.js";
 import { resolveActiveSession, createSessionControlRoutes } from "./session-control-routes.js";
 import { createPushNotifyRoutes, createPushSubscriptionRoutes } from "./push-routes.js";
 import { createEventRoutes } from "./event-routes.js";
@@ -58,7 +59,7 @@ function isAgentRuntimeAckBody(body: Record<string, unknown>): body is AgentRunt
 
 const VERSION: string = pkg.version;
 type Routes = Record<string, (req: IncomingMessage, res: ServerResponse) => void | Promise<void>>;
-export function createRoutes(ctx: ServerContext): Routes {
+export function createRoutes(ctx: ServerContext, shutdown?: AbortSignal): Routes {
 return {
   "GET /": (req, res) => serveFile(res, "index.html", req),
   "GET /manifest.json": (req, res) => {
@@ -114,6 +115,7 @@ return {
   },
 
   ...createProjectSettingsRoutes(ctx),
+  "POST /api/chatgpt": createChatGPTSettings(ctx, shutdown),
 
   "GET /api/backend": async (_req, res) => {
     const router = ctx.supervisor ?? {

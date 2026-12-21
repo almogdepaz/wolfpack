@@ -1,16 +1,19 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { consumePlanApproval } from "../chatgpt/approval";
-import { PROFILE_NAME, withPlanAccess, type HostOptions } from "../chatgpt/host";
+import { AccountError, PROFILE_NAME, withPlanAccess, type HostOptions } from "../chatgpt/host";
 import { PLAN_MAX_REQUESTS, PLAN_MINUTES } from "../session-create-contract";
-import { MODEL_SLUG, runPlanResponse } from "../chatgpt/models";
+import { MODEL_SLUG, ModelError, runPlanResponse } from "../chatgpt/models";
+import { AuthorizationError } from "../chatgpt/authorization";
+import { createLogger } from "../log";
 import { RestrictedPiError, type RestrictedPlanBinding } from "./restricted-pi";
 
 const MAX_REQUEST_BYTES = 256 * 1024;
 const MAX_INPUT_ITEMS = 128;
-const TRIAL_LIFETIME_MS = PLAN_MINUTES * 60_000;
+const WINDOW_MS = PLAN_MINUTES * 60_000;
 const LOCAL_TOOLS = new Set(["read", "write", "edit", "bash"]);
 const ID = /^[A-Za-z0-9_.:-]{1,256}$/;
 const encoder = new TextEncoder();
+const log = createLogger("auth");
 
 type TrialOptions = Omit<RestrictedPlanBinding, "modelSocket"> & {
   signal: AbortSignal;
@@ -99,13 +102,17 @@ export async function openRestrictedPlanTrial({ projectDir, model, profile, sign
   let claimed = false;
   let active: { id: string; live: () => Promise<boolean> } | undefined;
   let busy = false;
-  let remaining = PLAN_MAX_REQUESTS;
+  /** Dispatch times inside the rolling window. Model access otherwise lasts as long as the session. */
+  let dispatched: number[] = [];
 
   async function handle(req: Request): Promise<Response> {
     const url = new URL(req.url);
-    if (!active || !remaining || lifetime.signal.aborted || req.method !== "POST" || url.pathname !== "/v1/responses"
+    if (!active || lifetime.signal.aborted || req.method !== "POST" || url.pathname !== "/v1/responses"
       || url.search || req.headers.get("content-type")?.split(";")[0] !== "application/json") return denied(403);
     if (busy) return denied(409);
+    const now = Date.now();
+    dispatched = dispatched.filter(at => at > now - WINDOW_MS);
+    if (dispatched.length >= PLAN_MAX_REQUESTS) return denied(429);
     busy = true;
     let streaming = false;
     try {
@@ -120,7 +127,7 @@ export async function openRestrictedPlanTrial({ projectDir, model, profile, sign
       const cancel = new AbortController();
       const turnSignal = AbortSignal.any([lifetime.signal, req.signal, cancel.signal]);
       if (turnSignal.aborted) return denied(403);
-      remaining--;
+      dispatched.push(Date.now());
       const stream = new ReadableStream<Uint8Array>({
         start(controller) {
           const emit = (event: Record<string, unknown>) => {
@@ -130,9 +137,13 @@ export async function openRestrictedPlanTrial({ projectDir, model, profile, sign
           };
           const options = { ...account, expectedLogin, signal: turnSignal };
           void withPlanAccess(profile, options, token => runPlanResponse(token, model, turn.input, options, emit))
-            .catch(() => {
-              // Never give the workload provider, credential-store or broker diagnostics.
-              if (!cancel.signal.aborted) emit({ type: "error", code: "restricted_inference_failed", message: "Restricted inference failed." });
+            .catch((error: unknown) => {
+              // Never give the workload provider, credential-store or broker diagnostics. The host log
+              // keeps only curated messages (status, stage, request IDs), never provider bodies or tokens.
+              if (cancel.signal.aborted) return;
+              const curated = error instanceof ModelError || error instanceof AccountError || error instanceof AuthorizationError;
+              log.warn("restricted inference failed", { model, reason: curated ? error.message : "unclassified" });
+              emit({ type: "error", code: "restricted_inference_failed", message: "Restricted inference failed." });
             }).finally(() => {
               busy = false;
               if (!cancel.signal.aborted) controller.close();
@@ -164,13 +175,11 @@ export async function openRestrictedPlanTrial({ projectDir, model, profile, sign
     }
   }
   const server = listen();
-  const expiry = setTimeout(close, TRIAL_LIFETIME_MS);
   signal.addEventListener("abort", close, { once: true });
   function close() {
     if (lifetime.signal.aborted) return;
     lifetime.abort();
     signal.removeEventListener("abort", close);
-    clearTimeout(expiry);
     void server.stop(true);
     rmSync(root, { recursive: true, force: true });
   }

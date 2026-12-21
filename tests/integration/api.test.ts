@@ -31,6 +31,7 @@ import { TASK_WORKER_POLICY_MAX_BYTES } from "../../src/task-worker-policy-contr
 import {
   createTailnetOriginServerFixture,
   getTailnetReadyPort,
+  TAILNET_CONFIGURED_HOSTNAME,
   TAILNET_ORIGIN_IPC_MESSAGE_TYPE,
   TAILNET_REJECTED_ORIGINS,
   TAILNET_SIBLING_ORIGIN,
@@ -231,6 +232,19 @@ function post(path: string, body: unknown, headers?: Record<string, string>) {
 function get(path: string, headers?: Record<string, string>) {
   return fetch(`${base}${path}`, { headers });
 }
+
+test("ChatGPT requests require the serving origin and JSON, and a sign-in key only finishes its own attempt", async () => {
+  const models = { action: "models" };
+  const noOrigin = await post("/api/chatgpt", models);
+  expect(noOrigin.status).toBe(403);
+  expect(noOrigin.headers.get("cache-control")).toBe("no-store");
+  expect((await post("/api/chatgpt", models, { Origin: base, "Content-Type": "text/plain" })).status).toBe(415);
+  expect((await post("/api/chatgpt", { ...models, profile: "personal" }, { Origin: base })).status).toBe(400);
+  const stale = { action: "cancel", key: crypto.randomUUID() };
+  const denied = await post("/api/chatgpt", stale, { Origin: base });
+  expect(denied.status).toBe(process.platform === "linux" ? 403 : 409);
+  expect(await denied.text()).not.toContain(stale.key);
+});
 
 describe("GET /api/git-status bounded git", () => {
   test("returns an error within five seconds when git stalls", async () => {
@@ -5424,6 +5438,19 @@ describe("CORS", () => {
     expect(res.status).toBe(200);
     expect(await res.json()).toMatchObject({ name: expect.any(String), version: pkg.version });
     expect(res.headers.get("access-control-allow-origin")).toBe(TAILNET_SIBLING_ORIGIN);
+  });
+
+  test("ChatGPT settings allow this HTTPS machine via Serve but never a sibling dashboard", async () => {
+    const self = `https://${TAILNET_CONFIGURED_HOSTNAME}`;
+    const send = (headers: Record<string, string>) => fetch(`${tailnetServer.base}/api/chatgpt`, {
+      method: "POST", headers: { Host: TAILNET_CONFIGURED_HOSTNAME, "Content-Type": "application/json", ...headers },
+      body: "{}", // invalid action: no keyring access even when the origin is accepted
+    });
+    expect((await send({ Origin: self })).status).toBe(400);
+    expect((await send({ Referer: `${self}/`, "Tailscale-User-Login": "user@example.com" })).status).toBe(400);
+    expect((await send({ Origin: TAILNET_SIBLING_ORIGIN })).status).toBe(403);
+    expect((await send({ Referer: `${TAILNET_SIBLING_ORIGIN}/`, "Tailscale-User-Login": "user@example.com" })).status).toBe(403);
+    expect((await send({ Referer: `${self}/` })).status).toBe(403);
   });
 
   test("foreign and lookalike origins get 403", async () => {

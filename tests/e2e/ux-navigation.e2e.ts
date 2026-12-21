@@ -900,30 +900,57 @@ test("restricted Pi creation pins the new terminal to the returned ID before ref
   await expect.poll(() => sockets.find(url => url.searchParams.get("session") === "alpha")?.searchParams.get("sessionId")).toBe("restricted-id");
 });
 
-test("project picker sends the displayed ChatGPT approval only for the plan button", async ({ page }) => {
-  const requests: unknown[] = [];
+test("project picker starts ChatGPT Pi with an inline model choice and one confirmed launch", async ({ page }) => {
+  const chatgpt: unknown[] = [];
+  const creates: unknown[] = [];
   const id = "321afaae-5741-474a-864c-b972fb3b0459";
   await page.route("**/api/projects", route => route.fulfill({ json: { projects: ["alpha"] } }));
   await page.route("**/api/settings", route => route.fulfill({ json: { effective: { cmds: ["pi"], agentCmd: "pi" } } }));
-  await page.route(/\/api\/next-session-name\?project=/, route => route.fulfill({ json: {
-    name: "alpha", restrictedPi: true, chatgptApproval: { id, model: "test-model" },
-  } }));
+  await page.route(/\/api\/next-session-name\?project=/, route => route.fulfill({ json: { name: "alpha", restrictedPi: true, chatgpt: true } }));
+  await page.route("**/api/chatgpt", route => {
+    const body = route.request().postDataJSON();
+    chatgpt.push(body);
+    if (body.action === "models") return route.fulfill({ json: { profile: "personal", models: ["first", "second"] } });
+    if (body.action === "launch") return route.fulfill({ json: { id, model: body.model } });
+    return route.fulfill({ json: { profile: "personal", status: "saved" } });
+  });
   await page.route("**/api/create", route => {
-    requests.push(route.request().postDataJSON());
+    creates.push(route.request().postDataJSON());
     return route.fulfill({ status: 503, json: { error: "Approval expired" } });
   });
   await page.goto(srv.baseUrl);
   await openProjectPickerFromUi(page);
   await page.locator("#project-list .card", { hasText: "alpha" }).click();
-  const plan = page.getByRole("button", { name: "Start restricted Pi with ChatGPT" });
-  await expect(plan).toContainText("test-model");
-  await expect(plan).toContainText("plan usage");
-  await plan.click();
+  const card = page.getByRole("button", { name: /Pi · Restricted · ChatGPT/ });
+  await expect(card).toContainText("plan usage");
+  await expect(page.getByRole("button", { name: "Start pi", exact: true })).toContainText("pi · Host");
+  const loaded = chatgpt.length;
+  await card.click();
+  await expect(card).toHaveAttribute("aria-expanded", "true");
+  const model = page.getByRole("combobox", { name: "Model" });
+  await model.selectOption("second");
+  await expect(page.locator("#chatgpt-launch")).toContainText("Pi can edit or delete files in alpha");
+  expect(chatgpt.slice(loaded)).toEqual([{ action: "models" }]);
+  expect(creates).toEqual([]);
+  await page.locator("#chatgpt-launch").getByRole("button", { name: "Start" }).click();
   await expect(page.locator("#agent-create-error")).toContainText("Approval expired");
+  expect(chatgpt.slice(loaded)).toEqual([{ action: "models" }, { action: "launch", project: "alpha", model: "second", confirm: true }]);
   const request = { project: "alpha", cmd: "pi", sessionName: "alpha", restricted: true };
-  expect(requests).toEqual([{ ...request, chatgptApproval: id }]);
+  expect(creates).toEqual([{ ...request, chatgptApproval: id }]);
+  // Plain restricted Pi never carries a ChatGPT approval.
   await page.getByRole("button", { name: "Start restricted Pi", exact: true }).click();
-  await expect.poll(() => requests).toEqual([{ ...request, chatgptApproval: id }, request]);
+  await expect.poll(() => creates).toEqual([{ ...request, chatgptApproval: id }, request]);
+});
+
+test("project picker hides ChatGPT Pi without a saved login", async ({ page }) => {
+  await page.route("**/api/projects", route => route.fulfill({ json: { projects: ["alpha"] } }));
+  await page.route("**/api/settings", route => route.fulfill({ json: { effective: { cmds: ["pi"], agentCmd: "pi" } } }));
+  await page.route(/\/api\/next-session-name\?project=alpha/, route => route.fulfill({ json: { name: "alpha" } }));
+  await page.goto(srv.baseUrl);
+  await openProjectPickerFromUi(page);
+  await page.locator("#project-list .card", { hasText: "alpha" }).click();
+  await expect(page.getByRole("button", { name: "Start pi" })).toBeVisible();
+  await expect(page.getByRole("button", { name: /ChatGPT/ })).toHaveCount(0);
 });
 
 test("project picker keeps restricted Pi separate from host Pi after a launch failure", async ({ page }) => {

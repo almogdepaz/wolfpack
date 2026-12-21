@@ -47,7 +47,7 @@ const messages: Record<AuthorizationErrorCode, string> = {
   authorization_failed: "ChatGPT authorization failed",
   registration_incomplete: "ChatGPT registration did not return an issued client",
   client_mismatch: "ChatGPT authorization returned a different client",
-  invalid_grant: "ChatGPT authorization code was rejected; start a new sign-in",
+  invalid_grant: "ChatGPT rejected the sign-in code, possibly because it expired. Sign in again and finish right away",
   token_request_failed: "ChatGPT token request failed",
   invalid_token_response: "invalid ChatGPT token response",
   jwks_failed: "could not load ChatGPT signing keys",
@@ -59,8 +59,13 @@ const messages: Record<AuthorizationErrorCode, string> = {
   refresh_uncertain: "ChatGPT token refresh did not complete",
 };
 
+/** Non-secret facts about a failed code exchange, for the host log only: secrets are redacted. */
+export type ExchangeDiagnostic = Record<string, string | number>;
+
 export class AuthorizationError extends Error {
-  constructor(readonly code: AuthorizationErrorCode) {
+  diagnostic?: ExchangeDiagnostic;
+  /** On `invalid_grant` before any verified registration: the issued client to reuse for the retry. Not a secret. */
+  constructor(readonly code: AuthorizationErrorCode, readonly issuedClient?: string) {
     super(messages[code]);
     this.name = "AuthorizationError";
   }
@@ -157,7 +162,9 @@ async function boundedJson(response: Response): Promise<unknown> {
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 
 async function send(request: Request, url: string, init: RequestInit): Promise<Response> {
-  return request(url, { ...init, redirect: "error", signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+  // Explicit so a verbose-fetch environment cannot log codes, verifiers or tokens.
+  const bounded: BunFetchRequestInit = { ...init, redirect: "error", signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS), verbose: false };
+  return request(url, bounded);
 }
 
 type TokenResponse = { accessToken: string; refreshToken?: string; idToken?: string; expiresIn: number; scopes: string[] };
@@ -194,10 +201,20 @@ async function exchangeCode(request: Request, body: URLSearchParams): Promise<To
   try {
     json = await boundedJson(response);
   } catch {
-    throw new AuthorizationError(response.ok ? "invalid_token_response" : "token_request_failed");
+    const failure = new AuthorizationError(response.ok ? "invalid_token_response" : "token_request_failed");
+    if (!response.ok) failure.diagnostic = { status: response.status };
+    throw failure;
   }
   if (!response.ok) {
-    throw new AuthorizationError(isRecord(json) && json.error === "invalid_grant" ? "invalid_grant" : "token_request_failed");
+    // RFC 6749 or nested error form. The description is redacted by the caller, which knows the secrets.
+    const body = isRecord(json) ? (isRecord(json.error) ? { error: json.error.code, description: json.error.message } : { error: json.error, description: json.error_description }) : {};
+    const failure = new AuthorizationError(body.error === "invalid_grant" ? "invalid_grant" : "token_request_failed");
+    failure.diagnostic = {
+      status: response.status,
+      error: typeof body.error === "string" && /^[a-z0-9_.-]{1,64}$/.test(body.error) ? body.error : "unrecognized",
+      ...(typeof body.description === "string" && { description: body.description }),
+    };
+    throw failure;
   }
   const tokens = tokenFields(json);
   if (!tokens?.idToken) throw new AuthorizationError("invalid_token_response");
@@ -339,11 +356,14 @@ async function verifyIdToken(request: Request, token: string, clientId: string, 
  * `finish` returns a verified grant even when plan scopes were withheld; callers must gate
  * inference on `hasPlanAccess`. `requestConsent` adds `prompt=consent` for an explicit
  * re-enable with a saved registration; first-time registration always shows consent.
+ * `issuedClient` retries a first-time registration whose code was rejected with the client the
+ * provider already issued, instead of registering another one. It has no verified subject yet.
  */
 export function beginAuthorization(options: {
   hostId: string;
   redirectUri: string;
   registration?: Registration;
+  issuedClient?: string;
   requestConsent?: boolean;
   request?: Request;
   discard?: (clientId: string, refreshToken: string) => Promise<void>;
@@ -355,15 +375,21 @@ export function beginAuthorization(options: {
     || registration.clientId === DYNAMIC_CLIENT || !nonEmpty(registration.subject))) {
     throw new AuthorizationError("invalid_options");
   }
+  const { issuedClient } = options;
+  if (issuedClient !== undefined && (registration || !nonEmpty(issuedClient) || !printable(issuedClient) || issuedClient === DYNAMIC_CLIENT)) {
+    throw new AuthorizationError("invalid_options");
+  }
+  const knownClient = registration?.clientId ?? issuedClient;
   const request = options.request ?? fetch;
   const state = randomToken();
   const nonce = randomToken();
   const verifier = randomToken();
+  const startedAt = Date.now();
 
   const url = new URL(AUTHORIZE_ENDPOINT);
   const params = url.searchParams;
-  params.set("client_id", registration?.clientId ?? DYNAMIC_CLIENT);
-  if (!registration) params.set("agent_name_hint", AGENT_NAME);
+  params.set("client_id", knownClient ?? DYNAMIC_CLIENT);
+  if (!knownClient) params.set("agent_name_hint", AGENT_NAME);
   params.set("ext_agent_host_id", hostId);
   params.set("response_type", "code");
   params.set("redirect_uri", redirect.href);
@@ -394,9 +420,9 @@ export function beginAuthorization(options: {
 
     const returnedClient = result.get("client_id");
     let clientId: string;
-    if (registration) {
-      if (returnedClient !== undefined && returnedClient !== registration.clientId) throw new AuthorizationError("client_mismatch");
-      clientId = registration.clientId;
+    if (knownClient) {
+      if (returnedClient !== undefined && returnedClient !== knownClient) throw new AuthorizationError("client_mismatch");
+      clientId = knownClient;
     } else {
       if (!nonEmpty(returnedClient) || returnedClient === DYNAMIC_CLIENT || !printable(returnedClient)) {
         throw new AuthorizationError("registration_incomplete");
@@ -412,7 +438,26 @@ export function beginAuthorization(options: {
       code_verifier: verifier,
       redirect_uri: redirect.href,
       resource: RESOURCE,
-    }));
+    })).catch((error: unknown) => {
+      if (!(error instanceof AuthorizationError)) throw error;
+      // Documented recovery: discard the code, retry with the issued client kept for this attempt.
+      const failure = !registration && error.code === "invalid_grant" ? new AuthorizationError("invalid_grant", clientId) : error;
+      if (error.diagnostic) {
+        const redact = (text: string) => [code, verifier, state, nonce, clientId]
+          .reduce((out, secret) => out.split(secret).join("[redacted]"), text).replace(/[^\x20-\x7e]/g, "?").slice(0, 300);
+        const { description } = error.diagnostic;
+        failure.diagnostic = {
+          ...error.diagnostic,
+          ...(typeof description === "string" && { description: redact(description) }),
+          elapsedMs: Date.now() - startedAt,
+          codeLength: code.length,
+          // A mangled copy (decoded escapes, spaces for '+') shows up here without revealing the code.
+          codeSymbols: [...new Set(code.replace(/[A-Za-z0-9]/g, ""))].sort().join(""),
+          callbackKeys: [...result.keys()].sort().join(","),
+        };
+      }
+      throw failure;
+    });
     let subject: string;
     try {
       subject = await verifyIdToken(request, tokens.idToken, clientId, nonce);

@@ -1,10 +1,10 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, jest, test } from "bun:test";
 import { generateKeyPairSync, sign } from "node:crypto";
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AuthorizationError } from "../../src/chatgpt/authorization";
-import { AccountError, manageChatGPT, withPlanAccess, type HostOptions } from "../../src/chatgpt/host";
+import { AccountError, credentialStore, fileSecrets, manageChatGPT, savedPlanLogin, withPlanAccess, type HostOptions } from "../../src/chatgpt/host";
 
 // Real loopback browser callback and signed ID token; no external HTTP. The OS keyring is opt-in.
 const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
@@ -18,6 +18,16 @@ function fixture() {
   const attempts: URL[] = [];
   const revoked: string[] = [];
   const responses: Response[] = [];
+  const exchanges: string[] = [];
+  /** The provider's redirect after consent for one authorization URL, as a browser would receive it. */
+  const redirect = (url: URL) => {
+    attempts.push(url);
+    const callback = new URL(url.searchParams.get("redirect_uri")!);
+    callback.searchParams.set("state", url.searchParams.get("state")!);
+    callback.searchParams.set("code", "fixture-code");
+    if (url.searchParams.get("client_id") === "dynamic_agent_client") callback.searchParams.set("client_id", `oaiapp_test${attempts.length}`);
+    return callback;
+  };
   const options: HostOptions = {
     directory,
     secrets: {
@@ -25,20 +35,19 @@ function fixture() {
       async set({ name, value }) { secrets.set(name, value); },
     },
     async open(url) {
-      attempts.push(url);
-      const callback = new URL(url.searchParams.get("redirect_uri")!);
+      const callback = redirect(url);
       expect(callback.hostname).toBe("127.0.0.1");
       expect(callback.pathname).toBe("/auth/callback");
       expect((await fetch(new URL("/", callback))).status).toBe(404);
-      callback.searchParams.set("state", "wrong");
-      expect((await fetch(callback)).status).toBe(400);
-      callback.searchParams.set("state", url.searchParams.get("state")!);
-      callback.searchParams.set("code", "fixture-code");
-      if (url.searchParams.get("client_id") === "dynamic_agent_client") callback.searchParams.set("client_id", `oaiapp_test${attempts.length}`);
+      const wrong = new URL(callback);
+      wrong.searchParams.set("state", "wrong");
+      expect((await fetch(wrong)).status).toBe(400);
       responses.push(await fetch(callback));
     },
     async request(url, init) {
       expect(init.redirect).toBe("error");
+      // Bun's verbose fetch logging would print credential-bearing requests.
+      expect((init as BunFetchRequestInit).verbose).toBe(false);
       if (url === "https://auth.openai.com/.well-known/jwks.json") {
         return Response.json({ keys: [{ ...publicKey.export({ format: "jwk" }), kid: "test", alg: "RS256", use: "sig" }] });
       }
@@ -49,6 +58,7 @@ function fixture() {
       }
       expect(url).toBe("https://auth.openai.com/api/accounts/oauth/token");
       expect(body.get("code")).toBe("fixture-code");
+      exchanges.push(body.get("code")!);
       const query = attempts.at(-1)!.searchParams;
       const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString("base64url");
       const now = Math.floor(Date.now() / 1000);
@@ -61,7 +71,7 @@ function fixture() {
       });
     },
   };
-  return { options, secrets, attempts, revoked, responses };
+  return { options, secrets, attempts, revoked, responses, exchanges, redirect };
 }
 
 test("loopback authorization persists isolated profiles, reuses the host and preserves the registration across sign-out", async () => {
@@ -89,6 +99,72 @@ test("loopback authorization persists isolated profiles, reuses the host and pre
   for (const file of readdirSync(options.directory)) {
     expect(readFileSync(join(options.directory, file), "utf8")).not.toMatch(/fake-|test-user|oaiapp_|fixture-code/);
   }
+});
+
+const linux = test.skipIf(process.platform !== "linux");
+
+linux("Linux keeps credentials in owner-only files named by hash, not in a keyring that may need an unlock prompt", async () => {
+  const { options } = fixture();
+  const store = fileSecrets(options.directory);
+  expect(credentialStore(options.directory)).not.toBe(Bun.secrets);
+  const files = { ...options, secrets: store };
+  expect(await manageChatGPT("login", "personal", files)).toBe("saved");
+  expect(await manageChatGPT("status", "personal", files)).toBe("saved");
+  expect(await withPlanAccess("personal", files, async token => token)).toBe("fake-access");
+  const dir = join(options.directory, "credentials");
+  expect(statSync(dir).mode & 0o777).toBe(0o700);
+  const [file, ...rest] = readdirSync(dir);
+  expect(rest).toEqual([]);
+  expect(file).toMatch(/^[0-9a-f]{64}\.json$/);
+  expect(statSync(join(dir, file!)).mode & 0o777).toBe(0o600);
+  expect(readFileSync(join(dir, file!), "utf8")).toContain("fake-refresh-1");
+  // Tokens stay out of the host file and any other path.
+  expect(readFileSync(join(options.directory, "host.json"), "utf8")).not.toMatch(/fake-|oaiapp_/);
+  expect(await manageChatGPT("logout", "personal", files)).toBe("revoked");
+  expect(readFileSync(join(dir, file!), "utf8")).not.toContain("fake-");
+  expect(await manageChatGPT("status", "personal", files)).toBe("signed-out");
+});
+
+test("the picker hint reports only a saved, renewable plan login and never locks, renews or writes", async () => {
+  const { options, secrets } = fixture();
+  expect(await savedPlanLogin("personal", options)).toBe(false);
+  expect(await manageChatGPT("login", "personal", options)).toBe("saved");
+  const [name, saved] = [...secrets.entries()][0]!;
+  mkdirSync(join(options.directory, "account.lock"));
+  expect(await savedPlanLogin("personal", options)).toBe(true);
+  rmdirSync(join(options.directory, "account.lock"));
+  expect(await savedPlanLogin("work", options)).toBe(false);
+  const grant = JSON.parse(saved);
+  secrets.set(name, JSON.stringify({ ...grant, refreshPending: true }));
+  expect(await savedPlanLogin("personal", options)).toBe(false);
+  secrets.set(name, JSON.stringify({ ...grant, scopes: ["openid"], refreshToken: undefined }));
+  expect(await savedPlanLogin("personal", options)).toBe(false);
+  secrets.set(name, "not json");
+  expect(await savedPlanLogin("personal", options)).toBe(false);
+  expect(secrets.get(name)).toBe("not json");
+});
+
+linux("a credential file or directory others can read, or a symlink, is refused rather than used", async () => {
+  const { options } = fixture();
+  const store = fileSecrets(options.directory);
+  const key = { service: "svc", name: "host:profile" };
+  expect(await store.get(key)).toBeNull();
+  await store.set({ ...key, value: "secret-value" });
+  expect(await store.get(key)).toBe("secret-value");
+  const dir = join(options.directory, "credentials");
+  const [file] = readdirSync(dir);
+  chmodSync(join(dir, file!), 0o640);
+  await expect(store.get(key)).rejects.toThrow("not private");
+  chmodSync(join(dir, file!), 0o600);
+  chmodSync(dir, 0o750);
+  await expect(store.get(key)).rejects.toThrow("not private");
+  await expect(store.set({ ...key, value: "other" })).rejects.toThrow("not private");
+  chmodSync(dir, 0o700);
+  const target = join(options.directory, "elsewhere");
+  writeFileSync(target, "planted", { mode: 0o600 });
+  rmSync(join(dir, file!));
+  symlinkSync(target, join(dir, file!));
+  await expect(store.get(key)).rejects.toThrow("not private");
 });
 
 test("a callback completes sign-in even when the browser opener runs until the browser exits", async () => {
@@ -237,6 +313,7 @@ async function planFixture(expiresInMs: number, refresh: (body: URLSearchParams)
     const body = new URLSearchParams(String(init.body));
     if (url !== "https://auth.openai.com/api/accounts/oauth/token" || body.get("grant_type") !== "refresh_token") return request!(url, init);
     expect(init.redirect).toBe("error");
+    expect((init as BunFetchRequestInit).verbose).toBe(false);
     refreshes.push(body);
     return refresh(body);
   };
@@ -450,4 +527,312 @@ test("cancellation never interrupts an in-flight rotation and prevents use", asy
   expect(revoked).toEqual([]);
   expect(await withPlanAccess("test", options, async token => token)).toBe("fresh-access");
   expect(refreshes.length).toBe(1);
+});
+
+const lockHeld = (directory: string) => existsSync(join(directory, "account.lock"));
+const settled = async (promise: Promise<unknown>) => {
+  let done = false;
+  void promise.then(() => { done = true; }, () => { done = true; });
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+  return done;
+};
+
+test("Settings sign-in completes only with the pasted callback; a loopback GET shows static copy instructions", async () => {
+  const { options, secrets, exchanges, redirect } = fixture();
+  const logins: string[] = [];
+  const settings: HostOptions = {
+    ...options,
+    async open() { throw Error("Settings sign-in must not launch a browser"); },
+    onLoginSaved(login) {
+      expect(lockHeld(options.directory)).toBe(true);
+      logins.push(login);
+    },
+    async receiveCallback(url, signal) {
+      const before = [exchanges.length, [...secrets.values()], logins.length, false];
+      expect(url.origin + url.pathname).toBe("https://auth.openai.com/api/accounts/authorize");
+      expect([...url.searchParams.keys()].filter(key => /hint/.test(key))).toEqual(url.searchParams.get("client_id") === "dynamic_agent_client" ? ["agent_name_hint"] : []);
+      const callback = redirect(url);
+      // Same-host browser redirect: the listener holds the port but never completes the sign-in itself.
+      const page = await fetch(callback);
+      expect(page.status).toBe(200);
+      expect(page.headers.get("cache-control")).toBe("no-store");
+      expect(page.headers.get("set-cookie")).toBeNull();
+      const text = await page.text();
+      expect(text).toMatch(/address/i);
+      expect(text).not.toContain("fixture-code");
+      expect(text).not.toContain(url.searchParams.get("state")!);
+      expect((await fetch(new URL("/", callback))).status).toBe(404);
+      await Bun.sleep(50);
+      expect([exchanges.length, [...secrets.values()], logins.length, signal.aborted]).toEqual(before);
+      return callback;
+    },
+  };
+  expect(await manageChatGPT("login", "personal", settings)).toBe("saved");
+  expect(exchanges.length).toBe(1);
+  expect(logins.length).toBe(1);
+  expect(logins[0]).not.toMatch(/fake-|test-user|oaiapp_/);
+  expect(await withPlanAccess("personal", options, async (_, login) => login)).toBe(logins[0]!);
+  expect(await manageChatGPT("login", "personal", settings)).toBe("saved");
+  expect(logins.length).toBe(2);
+  expect(logins[1]).not.toBe(logins[0]);
+});
+
+test("a rejected first-time code is retried with the issued client, kept only in memory for this host and profile", async () => {
+  const { options, secrets, attempts, redirect } = fixture();
+  const request = options.request!;
+  let reject = true;
+  options.request = async (url, init) => {
+    if (reject && url.endsWith("/oauth/token")) { reject = false; return Response.json({ error: "invalid_grant" }, { status: 400 }); }
+    return request(url, init);
+  };
+  const settings: HostOptions = { ...options, async receiveCallback(url) { return redirect(url); } };
+  const error = await manageChatGPT("login", "personal", settings).catch((caught: unknown) => caught);
+  expect(error).toBeInstanceOf(AuthorizationError);
+  expect((error as AuthorizationError).code).toBe("invalid_grant");
+  expect(secrets.size).toBe(0);
+  for (const file of readdirSync(options.directory)) {
+    expect(readFileSync(join(options.directory, file), "utf8")).not.toMatch(/oaiapp_/);
+  }
+  expect(await manageChatGPT("login", "personal", settings)).toBe("saved");
+  // Another profile has no rejected attempt and still registers normally.
+  expect(await manageChatGPT("login", "work", settings)).toBe("saved");
+  expect(attempts.map(url => [url.searchParams.get("client_id"), url.searchParams.has("agent_name_hint")])).toEqual([
+    ["dynamic_agent_client", true], ["oaiapp_test1", false], ["dynamic_agent_client", true],
+  ]);
+  expect(await manageChatGPT("status", "personal", options)).toBe("saved");
+});
+
+test("a Settings sign-in that only reaches the loopback listener times out without exchange, save or authority", async () => {
+  const { options, secrets, exchanges, redirect } = fixture();
+  let received: AbortSignal | undefined;
+  let callback: URL | undefined;
+  await expect(manageChatGPT("login", "test", {
+    ...options, timeoutMs: 300,
+    onLoginSaved() { throw Error("nothing was saved"); },
+    async receiveCallback(url, signal) {
+      received = signal;
+      callback = redirect(url);
+      expect((await fetch(callback)).status).toBe(200);
+      return new Promise<URL>(() => {}); // Ignores its signal: the host deadline still applies.
+    },
+  })).rejects.toThrow();
+  expect(received?.aborted).toBe(true);
+  expect([exchanges.length, secrets.size]).toEqual([0, 0]);
+  await expect(fetch(callback!)).rejects.toThrow();
+  expect(await manageChatGPT("status", "test", options)).toBe("signed-out");
+});
+
+test("a cancelled, failed or mismatched Settings callback saves nothing and releases the account", async () => {
+  const { options, secrets, exchanges, revoked, redirect } = fixture();
+  const controller = new AbortController();
+  let received: AbortSignal | undefined;
+  await expect(manageChatGPT("login", "test", {
+    ...options, signal: controller.signal,
+    receiveCallback(_url, signal) {
+      received = signal;
+      controller.abort();
+      return new Promise<URL>(() => {});
+    },
+  })).rejects.toThrow();
+  expect(received?.aborted).toBe(true);
+  await expect(manageChatGPT("login", "test", { ...options, async receiveCallback() { throw Error("form closed"); } })).rejects.toThrow("form closed");
+  await expect(manageChatGPT("login", "test", { ...options, receiveCallback() { throw Error("sync failure"); } })).rejects.toThrow("sync failure");
+  const tampered: ((callback: URL) => void)[] = [
+    callback => { callback.port = String(Number(callback.port) + 1); },
+    callback => { callback.hostname = "localhost"; },
+    callback => { callback.pathname = "/auth/other"; },
+    callback => { callback.searchParams.set("state", "wrong"); },
+    callback => { callback.searchParams.append("code", "second"); },
+    callback => { callback.hash = "x"; },
+  ];
+  for (const tamper of tampered) {
+    expect(await refused(manageChatGPT("login", "test", {
+      ...options, async receiveCallback(url) {
+        const callback = redirect(url);
+        tamper(callback);
+        return callback;
+      },
+    }))).not.toContain("fixture-code");
+  }
+  expect([exchanges.length, secrets.size, revoked.length]).toEqual([0, 0, 0]);
+  expect(await manageChatGPT("status", "test", options)).toBe("signed-out");
+});
+
+test("the saved-login hook reports identity-only and plan sign-ins only after the keyring save", async () => {
+  const { options, revoked } = fixture();
+  const request = options.request!;
+  const identityOnly: HostOptions = {
+    ...options, async request(url, init) {
+      const response = await request(url, init);
+      if (!url.endsWith("/oauth/token")) return response;
+      return Response.json({ ...await response.json(), refresh_token: undefined, scope: "openid profile email" });
+    },
+  };
+  const logins: string[] = [];
+  const onLoginSaved = (login: string) => { logins.push(login); };
+  expect(await manageChatGPT("login", "test", { ...identityOnly, onLoginSaved })).toBe("plan-disabled");
+  expect(logins.length).toBe(1);
+  expect(await manageChatGPT("status", "test", { ...options, expectedLogin: logins[0]! })).toBe("plan-disabled");
+  const locked = { ...options, onLoginSaved, secrets: { ...options.secrets, async set() { throw Error("locked"); } } };
+  await expect(manageChatGPT("login", "test", locked)).rejects.toThrow();
+  expect(logins.length).toBe(1);
+  expect(revoked).toEqual(["fake-refresh-2"]);
+  expect(await manageChatGPT("login", "test", { ...options, onLoginSaved })).toBe("saved");
+  expect(logins.length).toBe(2);
+  expect(await withPlanAccess("test", options, async (_, login) => login)).toBe(logins[1]!);
+});
+
+test("Settings status and sign-out are pinned to the login they saved, even after a CLI re-login", async () => {
+  const { options, secrets, revoked } = fixture();
+  let saved: string | undefined;
+  expect(await manageChatGPT("login", "test", { ...options, onLoginSaved(login) { saved = login; } })).toBe("saved");
+  const pinned: HostOptions = { ...options, expectedLogin: saved! };
+  expect(await manageChatGPT("status", "test", pinned)).toBe("saved");
+  expect(await refused(manageChatGPT("status", "test", { ...options, expectedLogin: "other" }))).toMatch(/login changed/);
+  expect(await manageChatGPT("login", "test", options)).toBe("saved");
+  const before = [...secrets.values()];
+  expect(await refused(manageChatGPT("status", "test", pinned))).toMatch(/login changed/);
+  expect(await refused(manageChatGPT("logout", "test", pinned))).toMatch(/login changed/);
+  await expect(withPlanAccess("test", pinned, unused)).rejects.toThrow("login changed");
+  expect(revoked).toEqual([]);
+  expect([...secrets.values()]).toEqual(before);
+  expect(await manageChatGPT("status", "test", options)).toBe("saved");
+  const current = await withPlanAccess("test", options, async (_, login) => login);
+  expect(await manageChatGPT("logout", "test", { ...options, expectedLogin: current })).toBe("revoked");
+  expect(revoked).toEqual(["fake-refresh-2"]);
+  expect(await manageChatGPT("status", "test", pinned)).toBe("signed-out");
+});
+
+test("a stalled management keyring read honors cancellation and its own deadline, not the callback deadline", async () => {
+  const { options } = fixture();
+  expect(await manageChatGPT("login", "test", options)).toBe("saved");
+  const pending = Promise.withResolvers<string | null>();
+  const stalled: HostOptions = { ...options, timeoutMs: 20, secrets: { ...options.secrets, get: () => pending.promise } };
+  const controller = new AbortController();
+  const cancelled = manageChatGPT("logout", "test", { ...stalled, signal: controller.signal });
+  controller.abort();
+  try {
+    await expect(Promise.race([cancelled, Bun.sleep(500)])).rejects.toMatchObject({ name: "AbortError" });
+    expect(await manageChatGPT("status", "test", options)).toBe("saved");
+    jest.useFakeTimers();
+    try {
+      const status = manageChatGPT("status", "test", stalled);
+      jest.advanceTimersByTime(14_999);
+      expect(await settled(status)).toBe(false);
+      jest.advanceTimersByTime(1);
+      await expect(status).rejects.toThrow("keyring timed out");
+    } finally {
+      jest.useRealTimers();
+    }
+  } finally {
+    pending.resolve(null);
+  }
+  expect(lockHeld(options.directory)).toBe(false);
+  expect(await manageChatGPT("status", "test", options)).toBe("saved");
+});
+
+test("a Settings sign-in waits for its callback and exchanges the code without holding the account lock", async () => {
+  const { options, redirect } = fixture();
+  expect(await manageChatGPT("login", "test", options)).toBe("saved");
+  const request = options.request!;
+  const logins: string[] = [];
+  expect(await manageChatGPT("login", "test", {
+    ...options, onLoginSaved(login) { logins.push(login); },
+    async request(url, init) {
+      if (url.endsWith("/oauth/token")) expect(lockHeld(options.directory)).toBe(false);
+      return request(url, init);
+    },
+    async receiveCallback(url) {
+      expect(lockHeld(options.directory)).toBe(false);
+      expect(await manageChatGPT("status", "test", options)).toBe("saved");
+      expect(await withPlanAccess("test", options, async token => token)).toBe("fake-access");
+      // Another profile is a separate keyring record and does not invalidate this sign-in.
+      expect(await manageChatGPT("login", "other", options)).toBe("saved");
+      return redirect(url);
+    },
+  })).toBe("saved");
+  expect(logins.length).toBe(1);
+  expect(await withPlanAccess("test", options, async (_, login) => login)).toBe(logins[0]!);
+  expect(await manageChatGPT("status", "other", options)).toBe("saved");
+});
+
+test("a Settings sign-in is refused and its new grant revoked when the account changes while it waits", async () => {
+  type Fixture = ReturnType<typeof fixture>;
+  const changes: [name: string, change: (fx: Fixture) => Promise<unknown> | void][] = [
+    ["CLI re-login", fx => manageChatGPT("login", "test", fx.options)],
+    ["CLI sign-out", fx => manageChatGPT("logout", "test", fx.options)],
+    ["renewal", fx => {
+      const [name, raw] = [...fx.secrets][0]!;
+      fx.secrets.set(name, JSON.stringify({ ...JSON.parse(raw), accessToken: "fake-renewed" }));
+    }],
+    ["host id removed", fx => rmSync(join(fx.options.directory, "host.json"))],
+    ["host id replaced", fx => writeFileSync(join(fx.options.directory, "host.json"), JSON.stringify(`urn:uuid:${crypto.randomUUID()}`))],
+  ];
+  for (const [name, change] of changes) {
+    const fx = fixture();
+    expect(await manageChatGPT("login", "test", fx.options)).toBe("saved");
+    let changed: string[] = [];
+    let issued = "";
+    let saved = false;
+    const message = await refused(manageChatGPT("login", "test", {
+      ...fx.options, onLoginSaved() { saved = true; },
+      async receiveCallback(url) {
+        await change(fx);
+        changed = [...fx.secrets.values()];
+        const callback = fx.redirect(url);
+        issued = `fake-refresh-${fx.attempts.length}`;
+        return callback;
+      },
+    }));
+    expect([name, message]).toEqual([name, expect.stringMatching(/changed/)]);
+    expect([name, fx.revoked.at(-1), saved, [...fx.secrets.values()]]).toEqual([name, issued, false, changed]);
+    expect([name, lockHeld(fx.options.directory)]).toEqual([name, false]);
+  }
+});
+
+test("a Settings sign-in that finds the account busy at commit revokes its unsaved grant and reports unconfirmed revocation", async () => {
+  const { options, secrets, revoked, redirect } = fixture();
+  const lock = join(options.directory, "account.lock");
+  let saved = false;
+  const busy = (extra: Partial<HostOptions> = {}) => manageChatGPT("login", "test", {
+    ...options, ...extra, onLoginSaved() { saved = true; },
+    async receiveCallback(url) {
+      mkdirSync(lock);
+      return redirect(url);
+    },
+  });
+  try {
+    expect(await refused(busy())).toMatch(/not saved because the account changed, was busy/);
+    expect([revoked, secrets.size, saved]).toEqual([["fake-refresh-1"], 0, false]);
+    rmdirSync(lock);
+    const request = options.request!;
+    expect(await refused(busy({
+      async request(url, init) {
+        if (url.endsWith("/revoke")) return new Response(null, { status: 503 });
+        return request(url, init);
+      },
+    }))).toMatch(/unconfirmed/);
+    expect([secrets.size, saved]).toEqual([0, false]);
+  } finally {
+    if (existsSync(lock)) rmdirSync(lock);
+  }
+  expect(await manageChatGPT("status", "test", options)).toBe("signed-out");
+});
+
+test("cancelling a Settings sign-in during token exchange revokes the unsaved grant and leaves the account free", async () => {
+  const { options, secrets, revoked, redirect } = fixture();
+  const controller = new AbortController();
+  const request = options.request!;
+  await expect(manageChatGPT("login", "test", {
+    ...options, signal: controller.signal,
+    async receiveCallback(url) { return redirect(url); },
+    async request(url, init) {
+      if (url.endsWith("/oauth/token")) {
+        expect(await manageChatGPT("status", "test", options)).toBe("signed-out");
+        controller.abort();
+      }
+      return request(url, init);
+    },
+  })).rejects.toThrow();
+  expect([revoked, secrets.size, lockHeld(options.directory)]).toEqual([["fake-refresh-1"], 0, false]);
 });

@@ -156,7 +156,7 @@ export function discoverPiPackageDir(which: (command: string) => string | null =
   let entry: string | undefined;
   try { entry = command ? realpathSync(command) : undefined; } catch { /* reported below */ }
   if (!entry?.endsWith(PI_ENTRY)) {
-    throw new ApprovalError(`Could not find a Pi package ending in ${PI_ENTRY.slice(1)}. Pass --pi-package-dir.`);
+    throw new ApprovalError(`Pi must be on the host PATH and resolve to ${PI_ENTRY.slice(1)}. For wrapper scripts, use --pi-package-dir in the CLI.`);
   }
   return entry.slice(0, -PI_ENTRY.length);
 }
@@ -194,7 +194,7 @@ export async function createPlanApproval(input: PlanApprovalInput, options: Host
       let existing: PlanApproval | undefined;
       try { existing = readApproval(path, id); } catch { /* an unreadable approval can never be used; replace it */ }
       if (existing && live(existing, now)) {
-        throw new ApprovalError("A ChatGPT approval is already pending. Use it or run wolfpack chatgpt cancel first.");
+        throw new ApprovalError("A ChatGPT approval is already pending. Use it, run wolfpack chatgpt cancel or wait five minutes.");
       }
       rmSync(path, { force: true });
     }
@@ -254,10 +254,11 @@ export async function consumePlanApproval(directory: string, projectDir: string,
 }
 
 /** Removes pending approvals only. A session already launched from an approval is not affected. */
-export function cancelPlanApprovals(directory: string): number {
+export function cancelPlanApprovals(directory: string, onlyId?: string): number {
   if (!privateStore(directory)) return 0;
   let removed = 0;
   for (const id of pendingIds(directory)) {
+    if (onlyId !== undefined && id !== onlyId) continue;
     try {
       rmSync(join(directory, fileName(id)));
       removed++;

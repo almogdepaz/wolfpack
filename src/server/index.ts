@@ -107,7 +107,8 @@ export function createServerInstance(ctx: ServerContext, options: ServerInstance
     else wsConnectionsByIp.set(ip, current - 1);
   }
 
-  const routes = createRoutes(ctx);
+  const shutdown = new AbortController();
+  const routes = createRoutes(ctx, shutdown.signal);
   const wss = new WebSocketServer({
     noServer: true,
     maxPayload: PTY_WEBSOCKET_MAX_PAYLOAD_BYTES,
@@ -267,6 +268,7 @@ export function createServerInstance(ctx: ServerContext, options: ServerInstance
     }
   });
 
+  server.once("close", () => shutdown.abort());
   return { server, wss, pollRateLimiter, globalRateLimiter, wsUpgradeRateLimiter, wsConnectionsByIp, reserveWsConnection };
 }
 

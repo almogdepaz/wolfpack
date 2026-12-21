@@ -19,7 +19,7 @@ import {
   isValidSessionName,
 } from "../validation.js";
 import { CHATGPT_APPROVAL_ID, SESSION_CREATE_ERROR } from "../session-create-contract.js";
-import { peekPlanApproval } from "../chatgpt/approval.js";
+import { chatgptPickerReady } from "./chatgpt-settings.js";
 import { CHILD_CLEANUP } from "../session-cascade-contract.js";
 import {
   SESSION_OPEN_ERROR,
@@ -354,7 +354,7 @@ function isSettingsBody(body: Record<string, unknown>): body is SettingsBody {
   return validCommandToggle && (body.quietAlerts === undefined || isQuietAlertPolicy(body.quietAlerts));
 }
 
-function listDevProjects(devDir = DEV_DIR): string[] {
+export function listDevProjects(devDir = DEV_DIR): string[] {
   try {
     return readdirSync(devDir)
       .filter((entry) => {
@@ -539,11 +539,8 @@ export function createProjectSettingsRoutes(ctx: ServerContext): Record<string, 
     }
     const name = await uniqueSessionName(selection.value.project, ctx.backend);
     const restrictedPi = await restrictedPiConfigured(selection.value.projectDir);
-    const approval = process.platform === "linux"
-      ? await peekPlanApproval(join(WOLFPACK_DIR, "chatgpt"), selection.value.projectDir) : undefined;
-    json(res, { name, ...(restrictedPi && { restrictedPi }),
-      ...(approval && { chatgptApproval: { id: approval.id, model: approval.model } }),
-    });
+    const chatgpt = await chatgptPickerReady();
+    json(res, { name, ...(restrictedPi && { restrictedPi }), ...(chatgpt && { chatgpt }) });
   },
 
   "POST /api/create": async (req, res) => {

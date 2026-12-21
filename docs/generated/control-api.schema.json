@@ -1642,6 +1642,218 @@
         "404 ErrorEnvelope"
       ]
     },
+    "chatGPTSettings": {
+      "route": "POST /api/chatgpt",
+      "stable": false,
+      "auth": "jwt-when-configured",
+      "requestContentType": "application/json",
+      "request": {
+        "$id": "wolfpack:control-api:http:chatGPTSettings:request",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "chatGPTSettings request",
+        "description": "Same-origin browser only (not an access-control boundary); Linux host. Sign-in, status, models, one picker launch approval and disconnect for the connected profile; 16 KiB maximum.",
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "action": {
+                "const": "begin"
+              },
+              "profile": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_-]{0,31}$"
+              }
+            },
+            "required": [
+              "action",
+              "profile"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "action": {
+                "const": "finish"
+              },
+              "key": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Secret in-memory key for one sign-in attempt. Do not log or persist."
+              },
+              "callback": {
+                "type": "string",
+                "description": "Exact HTTP loopback return URL. Never log or persist."
+              }
+            },
+            "required": [
+              "action",
+              "key",
+              "callback"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "action": {
+                "const": "cancel"
+              },
+              "key": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Secret in-memory key for one sign-in attempt. Do not log or persist."
+              }
+            },
+            "required": [
+              "action",
+              "key"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "action": {
+                "enum": [
+                  "status",
+                  "models",
+                  "logout"
+                ]
+              }
+            },
+            "required": [
+              "action"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "action": {
+                "const": "launch"
+              },
+              "project": {
+                "$ref": "#/$defs/ProjectName"
+              },
+              "model": {
+                "type": "string"
+              },
+              "confirm": {
+                "const": true
+              }
+            },
+            "required": [
+              "action",
+              "project",
+              "model",
+              "confirm"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "response": {
+        "$id": "wolfpack:control-api:http:chatGPTSettings:response",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "chatGPTSettings response",
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "key": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Secret in-memory key for one sign-in attempt. Do not log or persist."
+              },
+              "url": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "key",
+              "url"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "profile": {
+                "type": "string"
+              },
+              "status": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "profile",
+              "status"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "profile": {
+                "type": "string"
+              },
+              "models": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "profile",
+              "models"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                "description": "Select one pending local ChatGPT approval for this project; uses plan quota."
+              },
+              "model": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "model"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "message": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "message"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "errors": [
+        "400 ErrorEnvelope",
+        "403 ErrorEnvelope",
+        "409 ErrorEnvelope",
+        "413 ErrorEnvelope",
+        "415 ErrorEnvelope"
+      ]
+    },
     "listProjects": {
       "route": "GET /api/projects",
       "stable": true,
@@ -1798,23 +2010,9 @@
             "const": true,
             "description": "Host offers restricted Pi for this project; launch rechecks configuration"
           },
-          "chatgptApproval": {
-            "type": "object",
-            "properties": {
-              "id": {
-                "type": "string",
-                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                "description": "Select one pending local ChatGPT approval for this project; uses plan quota."
-              },
-              "model": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "id",
-              "model"
-            ],
-            "additionalProperties": false
+          "chatgpt": {
+            "const": true,
+            "description": "Host has a saved ChatGPT plan login for restricted Pi; launch rechecks it"
           }
         },
         "required": [

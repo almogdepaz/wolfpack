@@ -46,6 +46,7 @@ import { createSessionInspector } from "./session-inspector";
 import { rankProjectNames } from "./project-picker";
 import { createPickerLaunchFlow } from "./picker-launch-flow";
 import { authenticatedFetchWithTimeout, browserAuthFetch, getBrowserAuthToken } from "./browser-auth";
+import { bindChatGPTSettings, chatgptRequest } from "./chatgpt-settings";
 import { SessionLifecycleStreamError, startSessionLifecycleStream } from "./session-lifecycle-stream";
 import { isRequestTimeout } from "./fetch-timeout";
 import { probeBackendStatus } from "./backend-probe";
@@ -3048,12 +3049,15 @@ async function showAgentPicker(): Promise<void> {
   nameInput.classList.remove("invalid");
   nameError.classList.remove("visible");
   await pickerLaunch.loadAgents(selectedPickerProject(), {
-    loaded: ({ suggestedName, cmds, defaultCmd, restrictedPi, chatgptApproval }) => {
+    loaded: ({ suggestedName, cmds, defaultCmd, restrictedPi, chatgpt: chatgptLogin }) => {
       if (!nameInput.value.trim()) nameInput.value = suggestedName;
+      // The launch approval resolves a project name on this host, so peers and browsed directories are excluded.
+      const machine = state.projectMachine;
+      const chatgpt = chatgptLogin && (!machine || machine === LOCAL_MACHINE_IDENTITY) && !state.selectedProjectDir;
       el.innerHTML = cmds.map(cmd => `
     <button type="button" class="card" data-action="create-agent-session" data-command="${escAttr(cmd)}" aria-label="Start ${escAttr(cmd)}">
       <div class="dot ${cmd === defaultCmd ? "brand" : "green"}" title="${cmd === defaultCmd ? "default" : "agent"}"></div>
-      <div class="card-name">${esc(cmd)}${(restrictedPi || chatgptApproval) && cmd === AGENT_KIND.PI.id ? " · Host" : ""}</div>
+      <div class="card-name">${esc(cmd)}${(restrictedPi || chatgpt) && cmd === AGENT_KIND.PI.id ? " · Host" : ""}</div>
     </button>
   `).join("") + (restrictedPi ? `
     <button type="button" class="card" data-action="create-agent-session" data-command="pi" data-restricted aria-label="Start restricted Pi" aria-describedby="restricted-pi-scope">
@@ -3062,14 +3066,15 @@ async function showAgentPicker(): Promise<void> {
         <div class="card-name">Pi · Restricted (experimental)</div>
         <div class="card-meta" id="restricted-pi-scope">Edits live files. Private home, model socket only.</div>
       </div>
-    </button>` : "") + (chatgptApproval ? `
-    <button type="button" class="card" data-action="create-agent-session" data-command="pi" data-restricted data-chatgpt-approval="${escAttr(chatgptApproval.id)}" aria-label="Start restricted Pi with ChatGPT" aria-describedby="chatgpt-pi-scope">
+    </button>` : "") + (chatgpt ? `
+    <button type="button" class="card" data-action="chatgpt-pi" aria-expanded="false" aria-controls="chatgpt-launch" aria-describedby="chatgpt-pi-scope">
       <div class="dot green"></div>
       <div class="card-info">
         <div class="card-name">Pi · Restricted · ChatGPT</div>
-        <div class="card-meta" id="chatgpt-pi-scope">Edits live files. Sends data to ChatGPT and counts toward plan usage. Model: ${esc(chatgptApproval.model)}</div>
+        <div class="card-meta" id="chatgpt-pi-scope">Edits live files. Sends data to ChatGPT and counts toward plan usage.</div>
       </div>
-    </button>` : "");
+    </button>
+    <div class="chatgpt-launch" id="chatgpt-launch" hidden></div>` : "");
     },
     failed: error => { el.innerHTML = `<div class="empty">${esc(errorMessage(error))}</div>`; },
   });
@@ -3395,6 +3400,49 @@ async function createSessionWithAgent(cmd: string, restricted: boolean, chatgptA
       nameInput.focus({ preventScroll: true });
     },
   });
+}
+
+/** Inline model choice under the ChatGPT card; models load only when the person opens it. */
+async function toggleChatGPTLaunch(button: HTMLElement): Promise<void> {
+  const panel = document.getElementById("chatgpt-launch");
+  if (!panel) return;
+  const open = panel.hidden;
+  panel.hidden = !open;
+  button.setAttribute("aria-expanded", String(open));
+  if (!open) return;
+  const project = state.selectedProject;
+  panel.innerHTML = '<div class="empty">Loading models…</div>';
+  try {
+    const { models = [] } = await chatgptRequest({ action: "models" });
+    if (!panel.isConnected || state.selectedProject !== project) return;
+    if (!models.length) {
+      panel.innerHTML = '<div class="empty">No models are listed for this ChatGPT account.</div>';
+      return;
+    }
+    panel.innerHTML = `<label>Model <select id="chatgpt-launch-model">${models.map(model => `<option value="${escAttr(model)}">${esc(model)}</option>`).join("")}</select></label>
+      <p class="card-meta">Pi can edit or delete files in ${esc(project)} and sends project data to ChatGPT. Each model request, including tool calls, counts toward your plan until you stop the session.</p>
+      <button type="button" class="add-cmd-btn" data-action="chatgpt-pi-start">Start</button>`;
+    panel.querySelector<HTMLSelectElement>("select")?.focus({ preventScroll: true });
+  } catch (error) {
+    if (panel.isConnected) panel.innerHTML = `<div class="empty">${esc(errorMessage(error))}</div>`;
+  }
+}
+
+async function startChatGPTPi(button: HTMLButtonElement): Promise<void> {
+  const model = (document.getElementById("chatgpt-launch-model") as HTMLSelectElement | null)?.value;
+  if (!model || button.disabled) return;
+  const createError = document.getElementById("agent-create-error");
+  button.disabled = true;
+  try {
+    // One click approves exactly this project and model, then launches with that approval.
+    const { id } = await chatgptRequest({ action: "launch", project: state.selectedProject, model, confirm: true });
+    if (id) await createSessionWithAgent(AGENT_KIND.PI.id, true, id);
+  } catch (error) {
+    createError.textContent = "Failed to start: " + errorMessage(error);
+    createError.classList.add("visible");
+  } finally {
+    button.disabled = false;
+  }
 }
 
 // ── Desktop Terminal (ghostty-web + /ws/pty binary WS) ──
@@ -5117,7 +5165,9 @@ document.getElementById("new-project-create-name")?.addEventListener("keydown", 
 
 // ── Settings ──
 
+bindChatGPTSettings();
 const SETTINGS_SECTION_IDS = new Set([
+  "settings-chatgpt",
   "settings-effects",
   "settings-terminal",
   "settings-extensions",
@@ -5984,6 +6034,8 @@ function bindHtmlEventListeners(): void {
     selectProject,
     agentRemove: command => { void removeAgent(command); },
     createAgentSession: createSessionWithAgent,
+    chatgptLaunch: button => void toggleChatGPTLaunch(button),
+    chatgptStart: button => void startChatGPTPi(button),
     agentToggle: (command, enabled) => { void toggleAgentEnabled(command, enabled); },
     toggleGrid: (session, machine, event) => {
       const adding = !isSessionInGrid(session, machine);
