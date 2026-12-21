@@ -134,23 +134,35 @@ for (const { localVersion, localOutdated, peerOutdated } of [
 }
 
 test("concurrent forced refresh requests coalesce into one follow-up", async ({ page }) => {
+  // A lifecycle stream connection triggers its own reconciliation, independent of visibility.
+  await page.route("**/api/events?*", route => route.fulfill({ status: 404, body: "" }));
   await page.goto(server.baseUrl);
   await expect(visibleSessionList(page).locator(".card").first()).toBeVisible();
 
   let requestCount = 0;
+  const firstStarted = Promise.withResolvers<void>();
+  const releaseFirst = Promise.withResolvers<void>();
   await page.route("**/api/sessions", async (route) => {
-    requestCount++;
-    await new Promise((resolve) => setTimeout(resolve, 250));
-    await route.continue();
+    if (++requestCount === 1) {
+      firstStarted.resolve();
+      await releaseFirst.promise;
+      return route.continue();
+    }
+    await route.fulfill({ json: { sessions: [{ name: "follow-up", triage: "idle" }] } });
   });
 
-  await page.evaluate(() => {
-    document.dispatchEvent(new Event("visibilitychange"));
-    document.dispatchEvent(new Event("visibilitychange"));
-    document.dispatchEvent(new Event("visibilitychange"));
-  });
-  await expect.poll(() => requestCount).toBe(2);
+  try {
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await firstStarted.promise;
+    await page.evaluate(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+  } finally {
+    releaseFirst.resolve();
+  }
 
+  await expect(page.getByRole("button", { name: "Open follow-up" })).toBeVisible();
   expect(requestCount).toBe(2);
 });
 
