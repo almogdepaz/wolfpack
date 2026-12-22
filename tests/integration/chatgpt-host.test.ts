@@ -1,6 +1,7 @@
 import { afterEach, expect, jest, test } from "bun:test";
 import { generateKeyPairSync, sign } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { dlopen, FFIType } from "bun:ffi";
+import { chmodSync, closeSync, existsSync, openSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AuthorizationError } from "../../src/chatgpt/authorization";
@@ -330,6 +331,7 @@ async function refused(promise: Promise<unknown>) {
 }
 
 const unused = async (): Promise<never> => { throw Error("plan access must not be used"); };
+const linuxOnly = test.skipIf(process.platform !== "linux");
 
 test("a stalled plan keyring read times out, releases the account and ignores its late result", async () => {
   const { options, refreshes, writes } = await planFixture(60 * 60_000);
@@ -349,17 +351,109 @@ test("a stalled plan keyring read times out, releases the account and ignores it
   expect(writes()).toBe(0);
 });
 
-test("plan access uses a fresh saved token under the account lock without contacting the provider", async () => {
+test("plan use does not hold the account lock: status and another use work meanwhile, and sign-out ends it", async () => {
   const { options, refreshes } = await planFixture(60 * 60_000);
-  expect(await withPlanAccess("test", options, async token => {
-    await expect(manageChatGPT("logout", "test", options)).rejects.toThrow(AccountError);
-    expect(await refused(withPlanAccess("test", options, unused))).toMatch(/busy/);
+  expect(await withPlanAccess("test", options, async (token, _login, signal) => {
+    // A model turn can stream for minutes; the account must stay manageable meanwhile.
+    expect(await manageChatGPT("status", "test", options)).toBe("saved");
+    expect(await withPlanAccess("test", options, async other => other)).toBe("fake-access");
+    expect(signal.aborted).toBe(false);
+    expect(await manageChatGPT("logout", "test", options)).toBe("revoked");
+    expect(signal.aborted).toBe(true);
     return token;
   })).toBe("fake-access");
+  expect(await manageChatGPT("status", "test", options)).toBe("signed-out");
+  await expect(withPlanAccess("test", options, unused)).rejects.toThrow(AccountError);
+  expect(refreshes).toEqual([]);
+});
+
+test("plan access fails with its use and contacts no provider for a fresh token", async () => {
+  const { options, refreshes } = await planFixture(60 * 60_000);
   await expect(withPlanAccess("test", options, async () => { throw Error("use failed"); })).rejects.toThrow("use failed");
   expect(refreshes).toEqual([]);
   expect(await manageChatGPT("status", "test", options)).toBe("saved");
 });
+
+// Real processes that hold the lock and are killed at random; recoveries race each other and new arrivals.
+linuxOnly("processes killed while holding the account lock never let two processes hold it at once", async () => {
+  const { options } = await planFixture(60 * 60_000);
+  const { directory } = options;
+  const host = join(import.meta.dir, "../../src/chatgpt/host.ts");
+  const worker = `
+    import { appendFileSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+    const { AccountError, withPlanAccess } = await import(${JSON.stringify(host)});
+    const directory = ${JSON.stringify(directory)}, marker = directory + "/inside", end = Number(process.argv[1]);
+    const record = JSON.stringify({ idToken: "i", accessToken: "g", refreshToken: "r", clientId: "c", subject: "s",
+      expiresAt: Date.now() + 3600e3, scopes: ["openid", "offline_access", "resource.invoke", "chatgpt.tokens.use.direct"] });
+    // Running user code: not a zombie and not exiting (PF_EXITING, set before the kernel drops its locks).
+    const alive = pid => { try { const f = readFileSync("/proc/" + pid + "/stat", "utf8").split(") ")[1].split(" "); return f[0] !== "Z" && f[0] !== "X" && (Number(f[6]) & 4) === 0; } catch { return false; } };
+    const options = { directory, secrets: { async get() { return record; }, async set() {} }, async open() {} };
+    while (Date.now() < end) {
+      try {
+        await withPlanAccess("test", options, async () => {
+          let other = 0;
+          try { other = Number(readFileSync(marker, "utf8")); } catch {}
+          if (other && other !== process.pid && alive(other)) appendFileSync(directory + "/overlaps", process.pid + " with " + other + "\\n");
+          writeFileSync(marker, String(process.pid));
+          if (Math.random() < 0.05) process.kill(process.pid, "SIGKILL");
+          await Bun.sleep(Math.random() * 2);
+          if (readFileSync(marker, "utf8") === String(process.pid)) rmSync(marker, { force: true });
+        }, { exclusive: true });
+        appendFileSync(directory + "/done", ".");
+      } catch (error) {
+        // Busy is the expected loser's outcome; anything else fails this worker visibly.
+        if (!(error instanceof AccountError) || !/busy/.test(error.message)) throw error;
+      }
+    }`;
+  const end = Date.now() + 10_000;
+  let kills = 0;
+  const failures: string[] = [];
+  await Promise.all(Array.from({ length: 6 }, async () => {
+    while (Date.now() < end) {
+      const child = Bun.spawn([process.execPath, "-e", worker, String(end)], { stdout: "ignore", stderr: "pipe" });
+      const [code, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
+      if (child.signalCode === "SIGKILL") kills++;
+      else if (code !== 0) failures.push(stderr.slice(-500));
+    }
+  }));
+  expect(failures).toEqual([]);
+  expect(kills).toBeGreaterThan(20);
+  expect(readFileSync(join(directory, "done"), "utf8").length).toBeGreaterThan(100);
+  expect(existsSync(join(directory, "overlaps")) ? readFileSync(join(directory, "overlaps"), "utf8") : "").toBe("");
+}, 30_000);
+
+test("a lock left by a killed process is recovered; a live or unidentified owner keeps the account busy", async () => {
+  const { options, secrets } = await planFixture(60 * 60_000);
+  const lock = join(options.directory, "account.lock");
+  // A real second process holds the lock inside an account operation, as a server does mid-renewal.
+  const holder = Bun.spawn([process.execPath, "-e", `
+    const { manageChatGPT } = await import(${JSON.stringify(join(import.meta.dir, "../../src/chatgpt/host.ts"))});
+    await manageChatGPT("status", "test", { directory: ${JSON.stringify(options.directory)}, timeoutMs: 600_000,
+      secrets: { get: () => new Promise(() => {}), async set() {} } });`], { stdout: "ignore", stderr: "inherit" });
+  try {
+    // Wait until the live child holds the lock: then the account is busy.
+    const deadline = Date.now() + 10_000;
+    let message = "";
+    while (!/locked/.test(message) && Date.now() < deadline) {
+      message = await manageChatGPT("status", "test", options).then(String, (error: Error) => error.message);
+      if (!/locked/.test(message)) await Bun.sleep(20);
+    }
+    expect(message).toMatch(/locked/);
+    expect(await refused(withPlanAccess("test", options, unused))).toMatch(/busy/);
+  } finally {
+    holder.kill("SIGKILL");
+    await holder.exited;
+  }
+  // An interrupted renewal stays blocked by its own marker, not by the dead owner's lock.
+  const [name, raw] = [...secrets][0]!;
+  secrets.set(name, JSON.stringify({ ...JSON.parse(raw), refreshPending: true }));
+  expect(await manageChatGPT("status", "test", options)).toBe("refresh-uncertain");
+  expect(await refused(withPlanAccess("test", options, unused))).not.toMatch(/busy/);
+  // An older version's directory lock may still be held by that version; it is never taken.
+  mkdirSync(lock);
+  expect(await refused(manageChatGPT("status", "test", options))).toMatch(/locked/);
+  rmdirSync(lock);
+}, 20_000);
 
 test("plan access never signs in or falls back without verified plan credentials", async () => {
   const { options, attempts } = fixture();
@@ -529,7 +623,21 @@ test("cancellation never interrupts an in-flight rotation and prevents use", asy
   expect(refreshes.length).toBe(1);
 });
 
-const lockHeld = (directory: string) => existsSync(join(directory, "account.lock"));
+/** Asks the kernel: a non-blocking flock on the account lock file fails while someone holds it. */
+function lockHeld(directory: string): boolean {
+  const path = join(directory, "account.flock");
+  if (!existsSync(path)) return false;
+  const { symbols } = dlopen(process.platform === "darwin" ? "libSystem.B.dylib" : "libc.so.6",
+    { flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 } });
+  const fd = openSync(path, "r");
+  try {
+    if (symbols.flock(fd, 2 | 4) !== 0) return true;
+    symbols.flock(fd, 8);
+    return false;
+  } finally {
+    closeSync(fd);
+  }
+}
 const settled = async (promise: Promise<unknown>) => {
   let done = false;
   void promise.then(() => { done = true; }, () => { done = true; });

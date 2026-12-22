@@ -163,6 +163,30 @@ def check_mounts():
             sys.exit('Restricted Pi requires a dedicated checkout and package')
 
 
+# Pi thinking level -> provider efforts to try, in order. None hides the level in Pi.
+THINKING = {'off': ['none'], 'minimal': ['minimal', 'low'], 'low': ['low'], 'medium': ['medium'],
+            'high': ['high'], 'xhigh': ['xhigh'], 'max': ['max']}
+
+
+def pi_model(model, limits):
+    """Pi's model entry from the catalog's limits; without them Pi assumes a 128k, non-reasoning model."""
+    entry = {'id': model}
+    if limits.get('contextWindow'):
+        entry['contextWindow'] = limits['contextWindow']
+    levels = limits.get('reasoningLevels') or []
+    if levels:
+        entry['reasoning'] = True
+        entry['thinkingLevelMap'] = {level: next((e for e in efforts if e in levels), None) for level, efforts in THINKING.items()}
+    return entry
+
+
+def pi_settings(limits):
+    """Start at the catalog's default reasoning level."""
+    default = limits.get('defaultReasoning')
+    level = next((level for level, efforts in THINKING.items() if efforts[0] == default), None)
+    return {'defaultThinkingLevel': level} if level else {}
+
+
 # This is a byte bridge, NOT an authorization layer. The whole inference socket
 # is deliberately accessible to the workload. No host TCP destination exists.
 class Bridge(socketserver.BaseRequestHandler):
@@ -246,8 +270,9 @@ if __name__ == '__main__':
     server = socketserver.ThreadingTCPServer(('127.0.0.1', 0), Bridge)
     server.daemon_threads = True  # In-flight requests must never outlive Pi.
     model, api = sys.argv[6:8]
+    limits = json.loads(sys.argv[4]).get('limits', {})
     provider = {'api': api, 'baseUrl': f'http://127.0.0.1:{server.server_address[1]}/v1',
-                'apiKey': 'local-placeholder', 'models': [{'id': model}]}
+                'apiKey': 'local-placeholder', 'models': [pi_model(model, limits)]}
     os.makedirs('/home/pi/.pi/agent')
     if api == 'openai-responses':
         # Pi needs both flags to place local function schemas in additional_tools.
@@ -256,7 +281,7 @@ if __name__ == '__main__':
                               'supportsMidConvoEffort': False, 'promptCacheKeyMode': 'disabled',
                               'supportsLongCacheRetention': False}
         with open('/home/pi/.pi/agent/settings.json', 'x') as f:
-            json.dump({'retry': {'enabled': False, 'provider': {'maxRetries': 0}}}, f)
+            json.dump({'retry': {'enabled': False, 'provider': {'maxRetries': 0}}, **pi_settings(limits)}, f)
     with open('/home/pi/.pi/agent/models.json', 'x') as f:
         json.dump({'providers': {'restricted': provider}}, f)
 
@@ -265,8 +290,10 @@ if __name__ == '__main__':
     child, master = pty.fork()
     if child == 0:
         termios.tcsetwinsize(0, size)
+        # Only skills the host copied and mounted read-only; discovered skills stay off.
+        skills = [arg for name in json.loads(sys.argv[4]).get('skills', []) for arg in ('--skill', f'/opt/skills/{name}')]
         os.execv(NODE, [NODE, CLI, '--offline', '--no-session', '--no-approve', '--no-extensions', '--no-mcp',
-                        '--no-skills', '--no-themes', '--no-context-files', '--no-prompt-templates',
+                        '--no-skills', '--no-themes', '--no-context-files', '--no-prompt-templates', *skills,
                         '--provider', 'restricted', '--model', model])
 
     # bwrap's PID 1 tears down the namespace when this adapter exits, including

@@ -6,6 +6,13 @@ import { homedir } from "node:os";
 import { resolve } from "node:path";
 import { nestedMounts, RestrictedPiError, restrictedPiCommand, restrictedPiConfigured } from "../../src/server/restricted-pi";
 
+/** A minimal valid repository: what host Git needs before it reads the masked root .git. */
+function gitRoot(dir: string) {
+  mkdirSync(`${dir}/.git/objects`, { recursive: true });
+  mkdirSync(`${dir}/.git/refs`);
+  writeFileSync(`${dir}/.git/HEAD`, "ref: refs/heads/main\n");
+}
+
 const configKey = "WOLFPACK_RESTRICTED_PI_CONFIG";
 const original = process.env[configKey];
 
@@ -64,7 +71,7 @@ describe.skipIf(process.platform !== "linux")("restricted Pi policy", () => {
     pkg = `${root}/pi`;
     socket = `${root}/model.sock`;
     file = `${root}/private.json`;
-    mkdirSync(project);
+    gitRoot(project);
     mkdirSync(`${pkg}/dist/bundle`, { recursive: true });
     writeFileSync(`${pkg}/dist/bundle/cli.js`, "throw Error('must not run during preflight')");
     server = createServer(c => c.end()).listen(socket);
@@ -120,9 +127,12 @@ describe.skipIf(process.platform !== "linux")("restricted Pi policy", () => {
   });
 
   test("rejects a symlinked bundle, linked config and unsafe Git source", async () => {
+    rmSync(`${project}/.git`, { recursive: true });
     symlinkSync(root, `${project}/.git`);
     await denied();
     rmSync(`${project}/.git`);
+    // Restore the Git root, so the next refusals are for their own reasons.
+    gitRoot(project);
     linkSync(file, `${project}/secret`);
     await denied();
     rmSync(`${project}/secret`);
@@ -176,7 +186,10 @@ describe.skipIf(process.platform !== "linux")("restricted Pi policy", () => {
     try {
       mkdirSync(`${root}/agent/bin`, { recursive: true, mode: 0o775 });
       writeFileSync(`${root}/agent/bin/rg`, "#!/bin/sh\necho rg-ok\n", { mode: 0o755 });
-      writeFileSync(`${root}/agent/bin/fd`, "#!/bin/sh\necho fd-ok\n", { mode: 0o775 }); // others in the group could swap it
+      writeFileSync(`${root}/agent/bin/fd`, "#!/bin/sh\necho fd-ok\n");
+      // Explicit, because the umask can clear the group bit from a create mode.
+      chmodSync(`${root}/agent/bin`, 0o775);
+      chmodSync(`${root}/agent/bin/fd`, 0o775); // others in the group could swap it
       const argv = await restrictedPiCommand(project);
       const covers = binds(argv);
       const rg = covers.find(c => c.endsWith(" -> /opt/tools/rg"));
@@ -222,6 +235,69 @@ describe.skipIf(process.platform !== "linux")("restricted Pi policy", () => {
     expect(ran.stderr.toString().trim()).toBe('Restricted Pi: unexpected sandbox mount "/home/pi/leak". Try again.');
     const clean = Bun.spawnSync([...argv.slice(0, argv.length - 3), "check"], { cwd: "/", env: {}, timeout: 10000 });
     expect(clean.exitCode, clean.stderr.toString()).toBe(0);
+  });
+
+  describe("skills", () => {
+    const saved = { WOLFPACK_DIR: process.env.WOLFPACK_DIR, PI_CODING_AGENT_DIR: process.env.PI_CODING_AGENT_DIR };
+    beforeEach(() => {
+      process.env.WOLFPACK_DIR = `${root}/state`;
+      process.env.PI_CODING_AGENT_DIR = `${root}/agent`; // no tools: keep these tests about skills
+      mkdirSync(`${root}/state`, { mode: 0o700 });
+    });
+    afterEach(() => {
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    });
+    const listSkills = (skills: unknown) => writeFileSync(`${root}/state/restricted-pi-skills.json`, JSON.stringify({ skills }), { mode: 0o600 });
+
+    test("listed skills are copied read-only, mounted at /opt/skills and passed to Pi; nothing else from their folder", async () => {
+      const skill = `${root}/dotfiles/skills/careful`;
+      mkdirSync(`${skill}/reference`, { recursive: true });
+      writeFileSync(`${skill}/SKILL.md`, "---\nname: careful\ndescription: test\n---\nbody\n");
+      writeFileSync(`${skill}/reference/notes.md`, "notes");
+      writeFileSync(`${root}/private`, "HOST");
+      symlinkSync(`${root}/private`, `${skill}/leak`);
+      mkdirSync(`${skill}/.git`);
+      writeFileSync(`${skill}/.git/config`, "x");
+      listSkills([skill]);
+      const argv = await restrictedPiCommand(project);
+      const mount = binds(argv).find(c => c.endsWith(" -> /opt/skills/careful"));
+      expect(mount).toMatch(new RegExp(`^${root}/state/restricted-skills/careful-[0-9a-f]{32} -> /opt/skills/careful$`));
+      const spec = JSON.parse(argv[argv.indexOf("--") + 10]!);
+      expect(spec.skills).toEqual(["careful"]);
+      expect(spec.mounts).toContain("/opt/skills/careful");
+      const sandbox = argv.slice(0, argv.indexOf("--"));
+      const ran = Bun.spawnSync([...sandbox, "--", "/bin/sh", "-c",
+        "cat /opt/skills/careful/reference/notes.md; ls -A /opt/skills/careful; echo x > /opt/skills/careful/new 2>/dev/null || echo read-only"], { cwd: "/", env: {}, timeout: 5000 });
+      expect(ran.stdout.toString()).toBe("notesSKILL.md\nreference\nread-only\n");
+      // The probe accepted the extra mount: the exact mount check expects it.
+      expect(binds(await restrictedPiCommand(project)).find(c => c.endsWith("/opt/skills/careful"))).toBe(mount);
+      // A tampered copy is rebuilt from the source, not reused.
+      const copy = mount!.split(" -> ")[0]!;
+      chmodSync(`${copy}/reference/notes.md`, 0o600);
+      writeFileSync(`${copy}/reference/notes.md`, "tampered");
+      await restrictedPiCommand(project);
+      expect(readFileSync(`${copy}/reference/notes.md`, "utf8")).toBe("notes");
+    });
+
+    test("no list means no skills; a broken list refuses the launch with a clear reason", async () => {
+      expect(binds(await restrictedPiCommand(project)).filter(c => c.includes("/opt/skills/"))).toEqual([]);
+      mkdirSync(`${root}/notaskill`);
+      for (const [skills, reason] of [
+        [["relative/skill"], "must be an absolute path"],
+        [[`${root}/notaskill`], "has no SKILL.md"],
+        [[`${root}/missing`], "is unavailable"],
+        ["not-a-list", "must list skill folders"],
+      ] as const) {
+        listSkills(skills);
+        const error = await restrictedPiCommand(project).then(() => Error("launched"), (e: unknown) => e as Error);
+        expect(error).toBeInstanceOf(RestrictedPiError);
+        expect(error.message).toContain(reason);
+        expect(error.message).not.toContain(root);
+      }
+    });
   });
 
   test("refuses an oversized cover list with its own reason instead of a generic failure", async () => {
@@ -422,3 +498,22 @@ ns['scan'](project)
     }
   },
 );
+
+test.skipIf(!existsSync("/usr/bin/python3"))("Pi's model entry uses the catalog's window and levels, hiding levels the model lacks", () => {
+  const runtime = resolve(import.meta.dir, "../../src/server/restricted-pi-runtime.py.txt");
+  const entry = (info: unknown) => JSON.parse(Bun.spawnSync(["/usr/bin/python3", "-ISB", "-c", String.raw`
+import json, runpy, sys
+ns = runpy.run_path(sys.argv[1])
+print(json.dumps([ns['pi_model']('gpt-lab', json.loads(sys.argv[2])), ns['pi_settings'](json.loads(sys.argv[2]))]))
+`, runtime, JSON.stringify(info)], { cwd: "/", env: {} }).stdout.toString());
+  expect(entry({ contextWindow: 272000, reasoningLevels: ["low", "medium", "high", "xhigh"], defaultReasoning: "medium" })).toEqual([
+    { id: "gpt-lab", contextWindow: 272000, reasoning: true,
+      thinkingLevelMap: { off: null, minimal: "low", low: "low", medium: "medium", high: "high", xhigh: "xhigh", max: null } },
+    { defaultThinkingLevel: "medium" },
+  ]);
+  expect(entry({ reasoningLevels: ["none", "medium"], defaultReasoning: "none" })).toEqual([
+    { id: "gpt-lab", reasoning: true, thinkingLevelMap: { off: "none", minimal: null, low: null, medium: "medium", high: null, xhigh: null, max: null } },
+    { defaultThinkingLevel: "off" },
+  ]);
+  expect(entry({})).toEqual([{ id: "gpt-lab" }, {}]);
+});

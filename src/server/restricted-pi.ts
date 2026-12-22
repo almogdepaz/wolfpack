@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
-import { chmod, lstat, mkdir, readFile, realpath, rm } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm } from "node:fs/promises";
+import type { ModelLimits } from "../chatgpt/models.js";
 import { writePrivateFile } from "../persistence.js";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { defaultBrokerSocketPath } from "../broker/client.js";
 import { resolveWolfpackDir } from "../wolfpack-dir.js";
 import { DEV_DIR } from "./dev-dir.js";
@@ -70,6 +71,8 @@ export interface RestrictedPlanBinding {
   readonly profile: string;
   readonly model: string;
   readonly modelSocket: string;
+  /** The catalog's context window and reasoning levels for `model`; sizes Pi's model entry. */
+  readonly limits?: ModelLimits;
 }
 
 type ApprovedBinding = RestrictedPlanBinding & {
@@ -141,13 +144,59 @@ async function loadPolicy(projectDir: string, binding?: LaunchBinding) {
     if (err.code !== "ENOENT") throw err;
   });
   requireSafe(!git || git.isDirectory() || git.isFile());
+  const gitProblem = git ? await gitMetadataProblem(projectDir) : GIT_MISSING(projectDir);
   const mask = git?.isDirectory() ? ["--tmpfs", "/project/.git", "--remount-ro", "/project/.git"]
-    : git ? ["--ro-bind", "/dev/null", "/project/.git"] : [];
+    : ["--ro-bind", "/dev/null", "/project/.git"];
 
   // Pin what the broker must actually mount, not just the names we checked here.
   const identity = [project, pkg, socket].map(s => `${s.dev}:${s.ino}`);
   if (approval) requireSafe(approval.projectIdentity === identity[0] && approval.packageIdentity === identity[1]);
-  return { piPackageDir, modelSocket, model, mask, identity };
+  return { piPackageDir, modelSocket, model, mask, identity, gitProblem };
+}
+
+const GIT_MISSING = (projectDir: string) => `Restricted Pi needs the project to be the root folder of a Git repository, so Pi cannot create one that runs commands on this host. Select the repository's root folder, or run git init in ${basename(projectDir)} if it is a dedicated checkout.`;
+const GIT_UNSUPPORTED = "Restricted Pi needs Git metadata the sandbox cannot write: a valid root .git directory, or a .git file that points outside the project. Select the repository's root folder or a dedicated checkout.";
+const GIT_INCLUDE = "Restricted Pi refuses a repository whose Git config uses include or includeIf, because an included file could be in the writable project. Remove those settings or pick another checkout.";
+
+/**
+ * Why the root .git does not protect the host, or undefined. Host Git reads only the masked root .git or
+ * metadata outside the project. An invalid .git is not enough: Git then treats the writable folder itself
+ * as a bare repository. Settings that run project files (core.hooksPath, filters) are not checked here.
+ */
+async function gitMetadataProblem(projectDir: string): Promise<string | undefined> {
+  const masked = join(projectDir, ".git");
+  /** Undefined only when absent; any other failure refuses the layout. */
+  const optional = (path: string) => lstat(path).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "ENOENT") throw error;
+  });
+  try {
+    let gitDir = masked;
+    if ((await lstat(masked)).isFile()) {
+      const pointer = /^gitdir: ([^\n]+)\n?$/.exec(await readFile(masked, "utf8"));
+      if (!pointer) return GIT_UNSUPPORTED;
+      gitDir = await realpath(resolve(projectDir, pointer[1]));
+    }
+    // Git rejects a repository whose HEAD is not a ref or object ID, then falls back to the folder.
+    const head = join(gitDir, "HEAD");
+    if (!(await lstat(head)).isFile() || !/^(ref: refs\/\S+|[0-9a-f]{40}|[0-9a-f]{64})\n?$/.test(await readFile(head, "utf8"))) return GIT_UNSUPPORTED;
+    const common = await optional(join(gitDir, "commondir"))
+      ? await realpath(resolve(gitDir, (await readFile(join(gitDir, "commondir"), "utf8")).trim())) : gitDir;
+    if (!(await lstat(join(common, "objects"))).isDirectory() || !(await lstat(join(common, "refs"))).isDirectory()) return GIT_UNSUPPORTED;
+    const dirs = [...new Set([gitDir, common])];
+    if (dirs.some(dir => contains(projectDir, dir) && !contains(masked, dir))) return GIT_UNSUPPORTED;
+    for (const dir of dirs) {
+      for (const name of ["config", "config.worktree"]) {
+        const config = await optional(join(dir, name));
+        if (!config) continue;
+        // A linked config could be a project file the sandbox writes.
+        if (!config.isFile()) return GIT_UNSUPPORTED;
+        if (/^\s*\[\s*include(if)?\b/im.test(await readFile(join(dir, name), "utf8"))) return GIT_INCLUDE;
+      }
+    }
+    return undefined;
+  } catch {
+    return GIT_UNSUPPORTED;
+  }
 }
 
 /** Picker hint only. Never launch anything or contact the model socket during discovery. */
@@ -246,14 +295,106 @@ async function searchTools(owner: bigint, mounts: string[]): Promise<string[]> {
   return args;
 }
 
+const SKILL_LIMITS = { files: 2000, skillBytes: 16 * 1024 * 1024, totalBytes: 64 * 1024 * 1024 };
+const SKILL_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+
+/** Regular files only, sorted; symlinks, special files and `.git` are left out. */
+async function skillFiles(dir: string, owner: bigint, prefix = ""): Promise<{ path: string; bytes: Buffer }[]> {
+  const out: { path: string; bytes: Buffer }[] = [];
+  for (const entry of (await readdir(join(dir, prefix), { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {
+    const path = prefix ? `${prefix}/${entry.name}` : entry.name;
+    if (entry.isDirectory() && entry.name !== ".git") out.push(...await skillFiles(dir, owner, path));
+    else if (entry.isFile()) {
+      const stat = await lstat(join(dir, path), { bigint: true });
+      if (stat.isFile() && stat.uid === owner) out.push({ path, bytes: await readFile(join(dir, path)) });
+    }
+    if (out.length > SKILL_LIMITS.files) throw new RestrictedPiError("Restricted Pi: a listed skill has too many files.");
+  }
+  return out;
+}
+
+const skillDigest = (files: { path: string; bytes: Buffer }[]) => {
+  const hash = createHash("sha256");
+  for (const file of files) hash.update(`${file.path}\0${file.bytes.length}\0`).update(file.bytes);
+  return hash.digest("hex").slice(0, 32);
+};
+
+/**
+ * Skills the operator lists in `$WOLFPACK_DIR/restricted-pi-skills.json` ({"skills": ["/abs/skill-dir", ...]}).
+ * Each is copied into a private, content-addressed, read-only store and mounted at /opt/skills/<name>; the rest
+ * of its source tree stays hidden. No list means no skills. A broken list refuses the launch so it is noticed.
+ */
+async function restrictedSkills(owner: bigint, mounts: string[]): Promise<{ args: string[]; names: string[] }> {
+  const state = resolveWolfpackDir();
+  let text: string;
+  try {
+    text = await readFile(join(state, "restricted-pi-skills.json"), "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { args: [], names: [] };
+    throw new RestrictedPiError("Restricted Pi: the skill list is unreadable.");
+  }
+  let listed: unknown;
+  try { listed = (JSON.parse(text) as { skills?: unknown }).skills; } catch { listed = undefined; }
+  if (!Array.isArray(listed) || !listed.every(item => typeof item === "string")) {
+    throw new RestrictedPiError("Restricted Pi: the skill list must list skill folders as {\"skills\": [\"/path\", ...]}.");
+  }
+  const store = join(state, "restricted-skills");
+  await mkdir(store, { recursive: true, mode: 0o700 });
+  const dir = await lstat(store, { bigint: true });
+  requireSafe(dir.isDirectory() && dir.uid === owner && (dir.mode & 0o077n) === 0n);
+  const args: string[] = [], names: string[] = [];
+  let total = 0;
+  for (const [index, entry] of (listed as string[]).entries()) {
+    const label = `skill ${index + 1} in the skill list`;
+    if (!isAbsolute(entry)) throw new RestrictedPiError(`Restricted Pi: ${label} must be an absolute path.`);
+    let source: string;
+    try { source = await realpath(entry); } catch { throw new RestrictedPiError(`Restricted Pi: ${label} is unavailable.`); }
+    const name = basename(source);
+    const top = await lstat(source, { bigint: true });
+    const manifest = await lstat(join(source, "SKILL.md"), { bigint: true }).catch(() => undefined);
+    if (!top.isDirectory() || !manifest?.isFile()) throw new RestrictedPiError(`Restricted Pi: ${label} has no SKILL.md.`);
+    if (!SKILL_NAME.test(name) || names.includes(name)) throw new RestrictedPiError(`Restricted Pi: ${label} has an unusable or duplicate folder name.`);
+    const files = await skillFiles(source, owner);
+    const size = files.reduce((sum, file) => sum + file.bytes.length, 0);
+    total += size;
+    if (size > SKILL_LIMITS.skillBytes || total > SKILL_LIMITS.totalBytes) throw new RestrictedPiError(`Restricted Pi: ${label} is too large.`);
+    const digest = skillDigest(files);
+    const copy = join(store, `${name}-${digest}`);
+    // Reuse a copy only when its content still matches its name; otherwise rebuild it.
+    const existing = await lstat(copy, { bigint: true }).catch(() => undefined);
+    const intact = existing?.isDirectory() && existing.uid === owner
+      && await skillFiles(copy, owner).then(skillDigest, () => "") === digest;
+    if (!intact) {
+      if (existing) await rm(copy, { recursive: true, force: true });
+      // Files are read-only; folders stay owner-writable so the store can be cleaned up.
+      // Inside the sandbox the whole copy is a read-only mount.
+      const temp = await mkdtemp(join(store, `.${name}-`));
+      for (const file of files) {
+        await mkdir(join(temp, dirname(file.path)), { recursive: true, mode: 0o700 });
+        writePrivateFile(join(temp, file.path), file.bytes);
+        await chmod(join(temp, file.path), 0o400);
+      }
+      await rename(temp, copy);
+    }
+    args.push("--ro-bind", copy, `/opt/skills/${name}`);
+    mounts.push(`/opt/skills/${name}`);
+    names.push(name);
+  }
+  return { args, names };
+}
+
 async function command(projectDir: string, binding?: LaunchBinding): Promise<string[]> {
-  const { piPackageDir, modelSocket, model, mask, identity } = await loadPolicy(projectDir, binding);
+  const { piPackageDir, modelSocket, model, mask, identity, gitProblem } = await loadPolicy(projectDir, binding);
+  // The root .git is masked read-only; launching refuses layouts where that does not protect host Git.
+  // The picker hint (restrictedPiConfigured) does not, so Start can show this reason.
+  if (gitProblem) throw new RestrictedPiError(gitProblem);
   const covers = await scanProject(projectDir);
   // Every mount point this launch requests; the sandbox refuses any other (bwrap adds its own fixed set).
   const nested = nestedMounts(await readFile("/proc/self/mountinfo", "utf8"),
     [...systemDirs.map(dir => [dir, dir] as const), [piPackageDir, "/opt/pi"] as const]);
-  const mounts = [...systemDirs, ...nested, "/opt/pi", "/run/model.sock", "/project", ...(mask.length ? ["/project/.git"] : [])];
+  const mounts = [...systemDirs, ...nested, "/opt/pi", "/run/model.sock", "/project", "/project/.git"];
   const tools = await searchTools(BigInt(process.geteuid!()), mounts);
+  const skills = await restrictedSkills(BigInt(process.geteuid!()), mounts);
   // Read-only covers first; masks after them so a socket inside a read-only tree is masked too.
   const coverArgs = covers.flatMap(cover => cover.kind === "ro"
     ? ["--ro-bind", join(projectDir, cover.path), `/project/${cover.path}`]
@@ -268,12 +409,18 @@ async function command(projectDir: string, binding?: LaunchBinding): Promise<str
     "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--tmpfs", "/home/pi",
     "--setenv", "HOME", "/home/pi", "--setenv", "PATH", "/opt/tools:/usr/bin:/bin", "--setenv", "LANG", "C.UTF-8",
     "--setenv", "TERM", "xterm-256color", "--setenv", "COLORTERM", "truecolor",
-    "--ro-bind", piPackageDir, "/opt/pi", "--ro-bind", modelSocket, "/run/model.sock", ...tools,
+    "--ro-bind", piPackageDir, "/opt/pi", "--ro-bind", modelSocket, "/run/model.sock", ...tools, ...skills.args,
     "--bind", projectDir, "/project", ...coverArgs, ...mask, "--remount-ro", "/", "--chdir", "/project",
-    "--", "/usr/bin/python3", "-I", "-S", "-B", "-c", runtime, ...identity, JSON.stringify({ covers, mounts }),
+    "--", "/usr/bin/python3", "-I", "-S", "-B", "-c", runtime, ...identity, JSON.stringify({ covers, mounts, skills: skills.names, limits: binding?.limits ?? {} }),
   ];
   await runHelper([...base, "check"], "Restricted Pi sandbox, checkout or model socket unavailable.");
-  return [...base, "run", model, binding ? "openai-responses" : "openai-completions"];
+  // --die-with-parent follows the *thread* that forked bwrap. The broker forks on a tokio blocking
+  // thread that exits after 10 s idle, which killed live sessions. A single-threaded shell parent
+  // lives exactly as long as the session: the broker's kill or a PTY hangup ends it, then bwrap's
+  // parent-death signal tears down the sandbox. The trailing `exit` keeps sh from exec'ing bwrap.
+  // sh exports PWD (the host path), which bwrap's PID 1 would expose in /proc/1/environ.
+  const [env, clear, ...sandbox] = base;
+  return [env, clear, "/bin/sh", "-c", 'unset PWD; "$@"; exit $?', "sh", ...sandbox, "run", model, binding ? "openai-responses" : "openai-completions"];
 }
 
 export async function restrictedPiCommand(projectDir: string, binding?: LaunchBinding): Promise<string[]> {

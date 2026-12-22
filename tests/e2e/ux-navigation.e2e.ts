@@ -910,7 +910,7 @@ test("project picker starts ChatGPT Pi with an inline model choice and one confi
   await page.route("**/api/chatgpt", route => {
     const body = route.request().postDataJSON();
     chatgpt.push(body);
-    if (body.action === "models") return route.fulfill({ json: { profile: "personal", models: ["first", "second"] } });
+    if (body.action === "models") return route.fulfill({ json: { profile: "work", models: ["first", "second"] } });
     if (body.action === "launch") return route.fulfill({ json: { id, model: body.model } });
     return route.fulfill({ json: { profile: "personal", status: "saved" } });
   });
@@ -923,6 +923,7 @@ test("project picker starts ChatGPT Pi with an inline model choice and one confi
   await page.locator("#project-list .card", { hasText: "alpha" }).click();
   const card = page.getByRole("button", { name: /Pi · Restricted · ChatGPT/ });
   await expect(card).toContainText("plan usage");
+  await expect(page.getByRole("button", { name: "Start restricted Pi", exact: true })).toContainText("review before running on this host");
   await expect(page.getByRole("button", { name: "Start pi", exact: true })).toContainText("pi · Host");
   const loaded = chatgpt.length;
   await card.click();
@@ -930,11 +931,15 @@ test("project picker starts ChatGPT Pi with an inline model choice and one confi
   const model = page.getByRole("combobox", { name: "Model" });
   await model.selectOption("second");
   await expect(page.locator("#chatgpt-launch")).toContainText("Pi can edit or delete files in alpha");
+  // The account the models came from is shown, and Start uses exactly that one.
+  await expect(page.locator("#chatgpt-launch")).toContainText("ChatGPT profile work");
+  // Pi's edits are live: whatever runs them later on the host runs them unsandboxed.
+  await expect(page.locator("#chatgpt-launch")).toContainText("Review its changes before you build, test or run Git on this host.");
   expect(chatgpt.slice(loaded)).toEqual([{ action: "models" }]);
   expect(creates).toEqual([]);
   await page.locator("#chatgpt-launch").getByRole("button", { name: "Start" }).click();
   await expect(page.locator("#agent-create-error")).toContainText("Approval expired");
-  expect(chatgpt.slice(loaded)).toEqual([{ action: "models" }, { action: "launch", project: "alpha", model: "second", confirm: true }]);
+  expect(chatgpt.slice(loaded)).toEqual([{ action: "models" }, { action: "launch", project: "alpha", model: "second", confirm: true, profile: "work" }]);
   const request = { project: "alpha", cmd: "pi", sessionName: "alpha", restricted: true };
   expect(creates).toEqual([{ ...request, chatgptApproval: id }]);
   // Plain restricted Pi never carries a ChatGPT approval.

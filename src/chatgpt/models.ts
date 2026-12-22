@@ -3,7 +3,26 @@ import type { HostOptions } from "./host";
 
 // Trusted host only. Never accept a base URL, headers, arbitrary input or tools from a caller.
 type Options = Pick<HostOptions, "request" | "signal">;
-type Model = { slug: string; displayName: string };
+/** What the catalog says about a model. Absent fields mean the catalog gave nothing usable. */
+export type ModelLimits = { contextWindow?: number; reasoningLevels?: string[]; defaultReasoning?: string };
+type Model = { slug: string; displayName: string } & ModelLimits;
+/** Reasoning efforts Pi can map; anything else in the catalog is ignored. */
+export const REASONING_EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
+const MIN_CONTEXT = 1024;
+const MAX_CONTEXT = 10_000_000;
+
+function modelLimits(model: Record<string, unknown>): ModelLimits {
+  const { context_window: window, supported_reasoning_levels: supported, default_reasoning_level: fallback } = model;
+  const levels = Array.isArray(supported) ? [...new Set(supported.flatMap(level => {
+    const effort = level && typeof level === "object" ? (level as Record<string, unknown>).effort : undefined;
+    return typeof effort === "string" && (REASONING_EFFORTS as readonly string[]).includes(effort) ? [effort] : [];
+  }))] : [];
+  return {
+    ...(Number.isSafeInteger(window) && (window as number) >= MIN_CONTEXT && (window as number) <= MAX_CONTEXT && { contextWindow: window as number }),
+    ...(levels.length && { reasoningLevels: levels }),
+    ...(typeof fallback === "string" && levels.includes(fallback) && { defaultReasoning: fallback }),
+  };
+}
 // One bounded plan request. A missing body means the catalog GET; otherwise one streamed POST /v1/responses.
 type Exchange = { label: string; timeoutMs: number; maxBytes: number; body?: string };
 export const MODEL_SLUG = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
@@ -47,7 +66,7 @@ async function* readPlanResponse(token: string, { request = fetch, signal }: Opt
   const headers = new Headers({ authorization: `Bearer ${token}`, accept: type });
   if (!catalog) headers.set("content-type", "application/json");
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
-  // Don't let a stalled stream hold the account lock after cancellation or completion.
+  // Don't let a stalled stream outlive cancellation or completion.
   const close = () => { void reader?.cancel().catch(() => {}); };
   try {
     deadline.throwIfAborted();
@@ -109,7 +128,7 @@ export async function listPlanModels(token: string, options: Options): Promise<M
     if (typeof slug !== "string" || !MODEL_SLUG.test(slug)) continue;
     const safeName = typeof displayName === "string" && displayName.length <= 128 && displayName.trim()
       && !/[\p{C}\p{Zl}\p{Zp}]/u.test(displayName);
-    listed.push({ slug, displayName: safeName ? displayName : slug });
+    listed.push({ slug, displayName: safeName ? displayName : slug, ...modelLimits(model) });
   }
   return listed;
 }
@@ -185,12 +204,12 @@ function usage(value: unknown) {
 }
 
 /**
- * One agent turn for the trusted host under the account lock. The caller already validated `input`.
+ * One agent turn for the trusted host, outside the account lock. The caller already validated `input`.
  * Emits rebuilt Responses events for assistant text and local function calls only; everything else is
  * dropped. Resolves at the first completed response and never retries.
  */
 export async function runPlanResponse(token: string, model: string, input: readonly unknown[], options: TurnOptions,
-  emit: (event: Record<string, unknown>) => void): Promise<void> {
+  emit: (event: Record<string, unknown>) => void, effort?: string): Promise<void> {
   const { request, signal } = options;
   // Never fall back to the global fetch: only the trusted host or a test fixture supplies the provider.
   if (typeof request !== "function" || !(signal instanceof AbortSignal)) {
@@ -281,7 +300,8 @@ export async function runPlanResponse(token: string, model: string, input: reado
     if (signal.aborted) throw new ModelError("ChatGPT response cancelled.");
     emit(event);
   };
-  const body = JSON.stringify({ model, input, store: false, stream: true });
+  // The caller validated `effort` against the catalog; only the effort itself is forwarded.
+  const body = JSON.stringify({ model, input, store: false, stream: true, ...(effort && { reasoning: { effort } }) });
   const exchange = { label: "response", timeoutMs: TURN_TIMEOUT_MS, maxBytes: TURN_MAX_BYTES, body };
   for await (const { event, requestId } of readPlanEvents(token, scoped, exchange, failure)) {
     const failed = failedEvent(event, requestId, "response");

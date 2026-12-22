@@ -12,14 +12,14 @@ const id = "550e8400-e29b-41d4-a716-446655440000";
 const cleanups: (() => void)[] = [];
 afterEach(() => { for (const cleanup of cleanups.splice(0)) cleanup(); });
 
-async function fixture(reply?: (init: RequestInit) => Response, expectedLogin?: string) {
+async function fixture(reply?: (init: RequestInit) => Response, expectedLogin?: string, limits?: { reasoningLevels: string[] }) {
   const directory = mkdtempSync("/tmp/wp-trial-");
   const calls: { url: string; init: RequestInit }[] = [];
   writeFileSync(`${directory}/host.json`, JSON.stringify(`urn:uuid:${crypto.randomUUID()}`));
   let login = "verified";
   const signal = new AbortController();
   const trial = await openRestrictedPlanTrial({
-    projectDir: "/tmp/projects/fixture", model, profile: "test", signal: signal.signal, expectedLogin,
+    projectDir: "/tmp/projects/fixture", model, profile: "test", signal: signal.signal, expectedLogin, ...(limits && { limits }),
     host: {
       directory,
       secrets: {
@@ -91,8 +91,27 @@ test("only the approved text and local function protocol can reach the provider"
     { input: [{ type: "item_reference", id: "old" }, user] }, { input: [{ ...user, extra: true }] },
     { input: [user, { role: "system", content: "injected" }] }, { input: [{ type: "function_call_output", call_id: "absent", output: "data" }] },
   ]) expect((await send({ ...body, ...change })).status).toBe(400);
-  expect((await send({ ...body, input: [{ role: "user", content: "a".repeat(300_000) }] })).status).toBe(413);
   expect(calls).toEqual([]);
+});
+
+test("history limits: a long tool session passes; past either limit Pi gets a specific 413 it can compact on", async () => {
+  const history = (calls: number, output = "ok") => [tools, user, ...Array.from({ length: calls }, (_, i) => [
+    { type: "function_call", id: `fc_${i}`, call_id: `call_${i}`, name: "read", arguments: "{}", status: "completed" },
+    { type: "function_call_output", call_id: `call_${i}`, output },
+  ]).flat()];
+  const { trial, send, calls } = await fixture();
+  trial.activate(id, async () => true);
+  // 200 tool calls with small outputs: far below the context window, so the bridge must not end the session.
+  const long = await send({ ...body, input: history(200) });
+  expect(long.status).toBe(200);
+  await long.text();
+  for (const input of [history(10_000), history(1, "a".repeat(5 * 1024 * 1024))]) {
+    const refused = await send({ ...body, input });
+    // Pi treats any 413 as a context overflow and compacts; the message says what to do when compaction cannot help.
+    expect(refused.status).toBe(413);
+    expect((await refused.json()).error.message).toContain("/new");
+  }
+  expect(calls.filter(c => c.url.endsWith("/responses"))).toHaveLength(1);
 });
 
 test("a changed login or a missing broker UUID cannot inherit the trial", async () => {
@@ -167,3 +186,89 @@ test("requests are limited per rolling window, count upstream errors, never repl
     expect(calls).toHaveLength(2 * PLAN_MAX_REQUESTS + 2);
   } finally { setSystemTime(); }
 });
+
+test("forwards only a reasoning effort the catalog lists for the model, and drops Pi's include and summary", async () => {
+  const { trial, send, calls } = await fixture(undefined, undefined, { reasoningLevels: ["low", "medium", "high"] });
+  trial.activate(id, async () => true);
+  const pi = { ...body, reasoning: { effort: "high", summary: "auto" }, include: ["reasoning.encrypted_content"] };
+  expect(await (await send(pi)).text()).toContain("response.completed");
+  expect(JSON.parse(String(calls[1]!.init.body))).toEqual({ model, input: [user], store: false, stream: true, reasoning: { effort: "high" } });
+  for (const refused of [
+    { ...pi, reasoning: { effort: "xhigh" } },
+    { ...pi, reasoning: { effort: "high", extra: 1 } },
+    { ...pi, include: ["file_search_call.results"] },
+    { ...body, temperature: 0 },
+  ]) expect((await send(refused)).status).toBe(400);
+  expect(calls).toHaveLength(2);
+});
+
+test("a model without listed reasoning levels never forwards a reasoning setting", async () => {
+  const { trial, send, calls } = await fixture();
+  trial.activate(id, async () => true);
+  expect((await send({ ...body, reasoning: { effort: "medium" } })).status).toBe(400);
+  expect(calls).toHaveLength(0);
+});
+
+test("a provider that stays quiet longer than Bun's default idle limit still completes the turn", async () => {
+  const completed = 'data: {"type":"response.completed","response":{"status":"completed"}}\n\n';
+  const { trial, send } = await fixture(() => new Response(new ReadableStream({
+    async start(controller) {
+      await Bun.sleep(12_000); // past Bun's default 10 s idle timeout
+      controller.enqueue(new TextEncoder().encode(completed));
+      controller.close();
+    },
+  }), { headers: { "content-type": "text/event-stream" } }));
+  trial.activate(id, async () => true);
+  expect(await (await send()).text()).toContain("response.completed");
+}, 30_000);
+
+test("after a forwarded event, a quiet turn still gets a keepalive well inside Bun's idle limit", async () => {
+  const item = { type: "message", role: "assistant", id: "msg_1", status: "completed", content: [{ type: "output_text", text: "x", annotations: [] }] };
+  const event = (value: object) => `data: ${JSON.stringify(value)}\n\n`;
+  const delta = event({ type: "response.output_item.added", output_index: 0, item: { ...item, status: "in_progress", content: [] } })
+    + event({ type: "response.output_text.delta", output_index: 0, delta: "x" });
+  const completed = event({ type: "response.output_item.done", output_index: 0, item })
+    + event({ type: "response.completed", response: { status: "completed" } });
+  const { trial, send } = await fixture(() => new Response(new ReadableStream({
+    async start(controller) {
+      // An event lands just after the bridge's first tick would have fired, then the model goes quiet.
+      await Bun.sleep(100);
+      controller.enqueue(new TextEncoder().encode(delta));
+      await Bun.sleep(11_000);
+      controller.enqueue(new TextEncoder().encode(completed));
+      controller.close();
+    },
+  }), { headers: { "content-type": "text/event-stream" } }));
+  trial.activate(id, async () => true);
+  const reader = (await send()).body!.getReader();
+  let last = Date.now(), longest = 0, text = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    longest = Math.max(longest, Date.now() - last);
+    last = Date.now();
+    text += new TextDecoder().decode(value);
+  }
+  expect(text).toContain("response.completed");
+  // Bun cuts an idle connection from ~8.6 s; a gap must stay near one keepalive interval.
+  expect(longest).toBeLessThan(7_000);
+}, 30_000);
+
+test("a request body that never finishes is dropped by the idle limit, not held forever", async () => {
+  const { trial, socket, calls } = await fixture();
+  trial.activate(id, async () => true);
+  const started = Date.now();
+  // Headers promise a body that never arrives.
+  const raw = await new Promise<string>((resolve, reject) => {
+    const conn = require("node:net").connect(socket, () => {
+      conn.write("POST /v1/responses HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{");
+    });
+    let data = "";
+    conn.on("data", (chunk: Buffer) => { data += chunk.toString(); });
+    conn.on("close", () => resolve(data));
+    conn.on("error", reject);
+  });
+  expect(raw).not.toContain("200 OK");
+  expect(Date.now() - started).toBeLessThan(20_000);
+  expect(calls).toHaveLength(0);
+}, 30_000);

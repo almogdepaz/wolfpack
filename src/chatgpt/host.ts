@@ -1,5 +1,6 @@
+import { dlopen, FFIType } from "bun:ffi";
 import { createHash } from "node:crypto";
-import { lstatSync, mkdirSync, readFileSync, rmdirSync } from "node:fs";
+import { closeSync, constants, lstatSync, mkdirSync, openSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { readValidatedJsonFile, writePrivateFile, writePrivateJsonFile } from "../persistence";
 import { AuthorizationError, beginAuthorization, hasPlanAccess, refreshGrant, type Grant, type Registration } from "./authorization";
@@ -96,22 +97,42 @@ const retryKeyOf = (directory: string, key: AccountKey) => `${directory}\0${key.
 /** `refreshPending` is saved before a refresh request and cleared only by a classified outcome or a new sign-in. */
 type Saved = Grant & { refreshPending?: true };
 
-/** Serializes every account operation across processes. A held lock is never stolen. */
+const LOCK_EX = 2, LOCK_NB = 4, LOCK_UN = 8;
+let flock: ((fd: number, operation: number) => number) | undefined;
+/** flock(2) from the C library: an advisory lock the kernel releases when its process dies. */
+function kernelLock(): (fd: number, operation: number) => number {
+  flock ??= dlopen(process.platform === "darwin" ? "/usr/lib/libSystem.B.dylib" : "libc.so.6",
+    { flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 } }).symbols.flock;
+  return flock;
+}
+
+/**
+ * Serializes account operations across processes with flock(2) on a file that is never removed. The
+ * kernel releases it when the holder exits or is killed, so a crash or shutdown mid-operation needs no
+ * recovery step. Any flock failure counts as busy. An older version's lock directory, `account.lock/`,
+ * may still be held by that version and is never taken.
+ */
 async function locked<T>(directory: string, busy: string, run: () => Promise<T>): Promise<T> {
   mkdirSync(directory, { recursive: true, mode: 0o700 });
-  const lock = join(directory, "account.lock");
+  if (lstatSync(join(directory, "account.lock"), { throwIfNoEntry: false })) throw new AccountError(busy);
+  // O_NOFOLLOW: never lock (or create) through a planted link. Bun does not set O_CLOEXEC here, but its
+  // spawn marks inherited descriptors close-on-exec, so executed children never hold the lock.
+  const fd = openSync(join(directory, "account.flock"), constants.O_RDWR | constants.O_CREAT | constants.O_NOFOLLOW, 0o600);
   try {
-    mkdirSync(lock, { mode: 0o700 });
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "EEXIST") throw new AccountError(busy);
-    throw error;
-  }
-  try {
-    return await run();
+    if (kernelLock()(fd, LOCK_EX | LOCK_NB) !== 0) throw new AccountError(busy);
+    try {
+      return await run();
+    } finally {
+      kernelLock()(fd, LOCK_UN);
+    }
   } finally {
-    rmdirSync(lock);
+    closeSync(fd);
   }
 }
+
+/** Signals of plan uses in this process by account, so sign-out can end them. */
+const activeUses = new Map<string, Set<AbortController>>();
+const useKeyOf = (directory: string, profile: string) => `${directory}\0${profile}`;
 
 /** Opaque fingerprint of one interactive sign-in. Refresh retains the verified ID token; a new sign-in has a fresh nonce. */
 const loginOf = (grant: Grant) => createHash("sha256").update(grant.idToken).digest("base64url");
@@ -280,37 +301,60 @@ async function readSavedRecord(key: AccountKey, { secrets, signal }: HostOptions
 }
 
 /**
- * Trusted host-only plan use for one bounded operation, such as listing models or one short probe.
- * Requires a saved, verified plan grant; never signs in or falls back to another credential. The account
- * lock is held until `use` settles, so sign-out, sign-in and other refreshes fail as busy instead of
- * racing a rotating token. The access token is passed to `use` only and never stored elsewhere or logged.
+ * Trusted host-only plan use, such as listing models or one model turn. Requires a saved, verified plan
+ * grant; never signs in or falls back to another credential. The account lock covers only reading and
+ * renewing the grant, so a token is never rotated twice; it is released before `use`, because a turn can
+ * stream for minutes. Sign-out in this process aborts `use`'s signal. The access token is passed to
+ * `use` only and never stored elsewhere or logged.
  */
 export async function withPlanAccess<T>(
   profile: string, options: HostOptions,
-  use: (accessToken: string, login: string) => Promise<T>,
+  use: (accessToken: string, login: string, signal: AbortSignal) => Promise<T>,
+  /** Keep the lock through a short `use` that must not interleave with other account operations (approvals). */
+  { exclusive = false } = {},
 ): Promise<T> {
   if (!PROFILE_NAME.test(profile)) throw Error("Invalid ChatGPT profile");
   options.signal?.throwIfAborted();
-  return locked(options.directory, "ChatGPT account is busy with another operation. Try again when it finishes.", async () => {
-    const signedOut = "No saved ChatGPT credentials for this profile. Run login first.";
-    const hostId = readHostId(options.directory);
-    if (!hostId) throw new AccountError(signedOut);
-    const key = { service: SERVICE, name: `${hostId}:${profile}` };
-    const account = readAccount(await readSavedRecord(key, options, options.timeoutMs ?? KEYRING_READ_TIMEOUT_MS));
-    if (!account || !("idToken" in account)) throw new AccountError(signedOut);
-    const login = loginOf(account);
-    if (options.expectedLogin !== undefined && options.expectedLogin !== login) throw new LoginChangedError();
-    if (account.refreshPending) throw new AccountError(REFRESH_UNCERTAIN);
-    if (!hasPlanAccess(account)) throw new AccountError(PLAN_DISABLED);
-    let grant: Grant = account;
-    if (account.expiresAt - Date.now() <= REFRESH_MARGIN_MS) {
-      options.signal?.throwIfAborted();
-      grant = await rotate(key, account, options);
-      if (!hasPlanAccess(grant)) throw new AccountError(PLAN_DISABLED);
-    }
+  const busy = "ChatGPT account is busy with another operation. Try again when it finishes.";
+  if (exclusive) return locked(options.directory, busy, async () => usePlan(profile, options, await planGrant(profile, options), use));
+  return usePlan(profile, options, await locked(options.directory, busy, () => planGrant(profile, options)), use);
+}
+
+/** Reads and, near expiry, renews the grant. Callers hold the account lock. */
+async function planGrant(profile: string, options: HostOptions) {
+  const signedOut = "No saved ChatGPT credentials for this profile. Run login first.";
+  const hostId = readHostId(options.directory);
+  if (!hostId) throw new AccountError(signedOut);
+  const key = { service: SERVICE, name: `${hostId}:${profile}` };
+  const account = readAccount(await readSavedRecord(key, options, options.timeoutMs ?? KEYRING_READ_TIMEOUT_MS));
+  if (!account || !("idToken" in account)) throw new AccountError(signedOut);
+  const login = loginOf(account);
+  if (options.expectedLogin !== undefined && options.expectedLogin !== login) throw new LoginChangedError();
+  if (account.refreshPending) throw new AccountError(REFRESH_UNCERTAIN);
+  if (!hasPlanAccess(account)) throw new AccountError(PLAN_DISABLED);
+  let grant: Grant = account;
+  if (account.expiresAt - Date.now() <= REFRESH_MARGIN_MS) {
     options.signal?.throwIfAborted();
-    return await use(grant.accessToken, login);
-  });
+    grant = await rotate(key, account, options);
+    if (!hasPlanAccess(grant)) throw new AccountError(PLAN_DISABLED);
+  }
+  return { accessToken: grant.accessToken, login };
+}
+
+async function usePlan<T>(profile: string, options: HostOptions, { accessToken, login }: { accessToken: string; login: string },
+  use: (accessToken: string, login: string, signal: AbortSignal) => Promise<T>): Promise<T> {
+  const signedOut = new AbortController();
+  const key = useKeyOf(options.directory, profile);
+  const uses = activeUses.get(key) ?? new Set();
+  activeUses.set(key, uses.add(signedOut));
+  try {
+    const signal = options.signal ? AbortSignal.any([options.signal, signedOut.signal]) : signedOut.signal;
+    signal.throwIfAborted();
+    return await use(accessToken, login, signal);
+  } finally {
+    uses.delete(signedOut);
+    if (!uses.size) activeUses.delete(key);
+  }
 }
 
 /**
@@ -416,6 +460,8 @@ export async function manageChatGPT(action: AccountAction, profile: string, opti
     }
     const { clientId, subject } = account;
     await secrets.set({ ...key, value: JSON.stringify({ clientId, subject }) });
+    // Model access ends now, not when an in-progress turn finishes.
+    for (const use of activeUses.get(useKeyOf(directory, profile)) ?? []) use.abort(new AccountError("Signed out of ChatGPT."));
     if (!account.refreshToken) return "signed-out";
     const result = await revoke(clientId, account.refreshToken, options.request);
     // A 200 for the previous token cannot confirm revocation of an unknown replacement.

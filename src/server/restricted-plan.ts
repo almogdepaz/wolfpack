@@ -7,8 +7,11 @@ import { AuthorizationError } from "../chatgpt/authorization";
 import { createLogger } from "../log";
 import { RestrictedPiError, type RestrictedPlanBinding } from "./restricted-pi";
 
-const MAX_REQUEST_BYTES = 256 * 1024;
-const MAX_INPUT_ITEMS = 128;
+// Far beyond a 272k-token context window, so Pi's own compaction normally comes first. They only
+// bound host parsing and memory. Bun refuses bodies past twice the byte limit without a message.
+const MAX_REQUEST_BYTES = 4 * 1024 * 1024;
+const MAX_INPUT_ITEMS = 16_384;
+const HISTORY_FULL = `History exceeds the restricted bridge limit (${MAX_REQUEST_BYTES / 1024 / 1024} MiB or ${MAX_INPUT_ITEMS} items). Run /compact, or /new to start over.`;
 const WINDOW_MS = PLAN_MINUTES * 60_000;
 const LOCAL_TOOLS = new Set(["read", "write", "edit", "bash"]);
 const ID = /^[A-Za-z0-9_.:-]{1,256}$/;
@@ -37,11 +40,24 @@ function identifier(value: unknown): value is string {
   return typeof value === "string" && ID.test(value);
 }
 
-/** Pi's text-only Responses dialect. Never forward the HTTP envelope or provider options. */
-function inputForPlan(body: unknown, model: string) {
-  if (!object(body) || !only(body, "model", "input", "stream", "store") || body.model !== model
+const ENCRYPTED_REASONING = "reasoning.encrypted_content";
+const SUMMARIES = ["auto", "concise", "detailed"];
+
+/**
+ * Pi's text-only Responses dialect. Never forward the HTTP envelope or provider options. The one setting
+ * kept is `reasoning.effort`, only for a level the catalog lists for this model. Pi's `include` and
+ * summary request reasoning output this bridge never returns, so they are accepted and dropped.
+ */
+function inputForPlan(body: unknown, model: string, levels: readonly string[]) {
+  if (!object(body) || !only(body, "model", "input", "stream", "store", "reasoning", "include") || body.model !== model
     || body.stream !== true || body.store !== false || !Array.isArray(body.input)
-    || !body.input.length || body.input.length > MAX_INPUT_ITEMS) return;
+    || !body.input.length) return;
+  const { reasoning, include } = body;
+  if (include !== undefined && !(Array.isArray(include) && include.length === 1 && include[0] === ENCRYPTED_REASONING)) return;
+  if (reasoning !== undefined && !(object(reasoning) && only(reasoning, "effort", "summary")
+    && typeof reasoning.effort === "string" && levels.includes(reasoning.effort)
+    && (reasoning.summary === undefined || SUMMARIES.includes(reasoning.summary as string)))) return;
+  const effort = object(reasoning) ? reasoning.effort as string : undefined;
   const input: unknown[] = [];
   const tools = new Set<string>();
   const pending = new Set<string>();
@@ -82,13 +98,18 @@ function inputForPlan(body: unknown, model: string) {
     } else return;
     input.push(item);
   }
-  return user && !pending.size ? { input, tools } : undefined;
+  return user && !pending.size ? { input, tools, effort } : undefined;
 }
 
+/** A model can think for minutes without a forwardable event; an SSE comment keeps the stream inside Bun's idle limit. */
+const KEEPALIVE_MS = 5_000;
+const KEEPALIVE = new TextEncoder().encode(": keepalive\n\n");
+
 const denied = (status: number) => Response.json({ error: { message: "Restricted inference unavailable." } }, { status });
+const historyFull = () => Response.json({ error: { message: HISTORY_FULL } }, { status: 413 });
 
 /** One short-lived launch. Only the trusted host supplies the provider and login binding. */
-export async function openRestrictedPlanTrial({ projectDir, model, profile, signal, host, expectedLogin: approvedLogin }: TrialOptions) {
+export async function openRestrictedPlanTrial({ projectDir, model, profile, signal, host, expectedLogin: approvedLogin, limits = {} }: TrialOptions) {
   const { request, directory, secrets } = host;
   if (!PROFILE_NAME.test(profile) || !MODEL_SLUG.test(model) || typeof request !== "function" || signal.aborted) {
     throw new RestrictedPiError("Invalid restricted model trial.");
@@ -117,8 +138,11 @@ export async function openRestrictedPlanTrial({ projectDir, model, profile, sign
     let streaming = false;
     try {
       const bytes = await req.arrayBuffer();
-      if (bytes.byteLength > MAX_REQUEST_BYTES) return denied(413);
-      const turn = inputForPlan(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)), model);
+      // Pi treats any 413 as a context overflow and compacts before retrying.
+      if (bytes.byteLength > MAX_REQUEST_BYTES) return historyFull();
+      const parsed: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+      if (object(parsed) && Array.isArray(parsed.input) && parsed.input.length > MAX_INPUT_ITEMS) return historyFull();
+      const turn = inputForPlan(parsed, model, limits.reasoningLevels ?? []);
       if (!turn) return denied(400);
       if (!await active.live().catch(() => false) || lifetime.signal.aborted) {
         close();
@@ -128,15 +152,19 @@ export async function openRestrictedPlanTrial({ projectDir, model, profile, sign
       const turnSignal = AbortSignal.any([lifetime.signal, req.signal, cancel.signal]);
       if (turnSignal.aborted) return denied(403);
       dispatched.push(Date.now());
+      let keepalive: ReturnType<typeof setInterval> | undefined;
       const stream = new ReadableStream<Uint8Array>({
         start(controller) {
+          // Every tick, even after recent events: skipping one leaves a gap near Bun's idle limit.
+          keepalive = setInterval(() => controller.enqueue(KEEPALIVE), KEEPALIVE_MS);
           const emit = (event: Record<string, unknown>) => {
             if (object(event.item) && event.item.type === "function_call"
               && (typeof event.item.name !== "string" || !turn.tools.has(event.item.name))) throw Error("Undeclared tool");
             controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`));
           };
           const options = { ...account, expectedLogin, signal: turnSignal };
-          void withPlanAccess(profile, options, token => runPlanResponse(token, model, turn.input, options, emit))
+          // The signal also ends the turn when this profile signs out.
+          void withPlanAccess(profile, options, (token, _, signal) => runPlanResponse(token, model, turn.input, { ...options, signal }, emit, turn.effort))
             .catch((error: unknown) => {
               // Never give the workload provider, credential-store or broker diagnostics. The host log
               // keeps only curated messages (status, stage, request IDs), never provider bodies or tokens.
@@ -145,11 +173,12 @@ export async function openRestrictedPlanTrial({ projectDir, model, profile, sign
               log.warn("restricted inference failed", { model, reason: curated ? error.message : "unclassified" });
               emit({ type: "error", code: "restricted_inference_failed", message: "Restricted inference failed." });
             }).finally(() => {
+              clearInterval(keepalive);
               busy = false;
               if (!cancel.signal.aborted) controller.close();
             });
         },
-        cancel() { cancel.abort(); },
+        cancel() { clearInterval(keepalive); cancel.abort(); },
       });
       streaming = true;
       return new Response(stream, { headers: { "content-type": "text/event-stream", "cache-control": "no-store" } });
@@ -162,11 +191,10 @@ export async function openRestrictedPlanTrial({ projectDir, model, profile, sign
 
   function listen() {
     try {
-      return Bun.serve({ unix: modelSocket, maxRequestBodySize: MAX_REQUEST_BYTES,
-        fetch(req, server) {
-          server.timeout(req, 30);
-          return handle(req);
-        },
+      // Bun's idle limit (10 s) stays: it also drops clients that stall while sending a body. A quiet
+      // turn stays open through KEEPALIVE_MS comments instead. server.timeout() had no effect here.
+      return Bun.serve({ unix: modelSocket, maxRequestBodySize: 2 * MAX_REQUEST_BYTES,
+        fetch: req => handle(req),
         error: () => denied(500),
       });
     } catch {
@@ -187,7 +215,7 @@ export async function openRestrictedPlanTrial({ projectDir, model, profile, sign
     claim(): RestrictedPlanBinding {
       if (claimed || lifetime.signal.aborted) throw new RestrictedPiError("Model trial already claimed or closed.");
       claimed = true;
-      return { projectDir, modelSocket, profile, model };
+      return { projectDir, modelSocket, profile, model, limits };
     },
     activate(id: string, live: () => Promise<boolean>) {
       if (!claimed || active || !id || lifetime.signal.aborted) throw new RestrictedPiError("Model trial unavailable.");
@@ -205,8 +233,8 @@ export type RestrictedPlanTrial = Awaited<ReturnType<typeof openRestrictedPlanTr
 export async function openApprovedPlan(projectDir: string, id: string, host: RestrictedPlanHost, signal: AbortSignal) {
   try {
     const approval = await consumePlanApproval(host.directory, projectDir, id);
-    const { profile, model, expectedLogin, piPackageDir, projectIdentity, packageIdentity } = approval;
-    const trial = await openRestrictedPlanTrial({ projectDir, model, profile, expectedLogin, signal, host });
+    const { profile, model, expectedLogin, piPackageDir, projectIdentity, packageIdentity, limits } = approval;
+    const trial = await openRestrictedPlanTrial({ projectDir, model, profile, expectedLogin, signal, host, limits });
     const binding = { ...trial.claim(), piPackageDir, projectIdentity, packageIdentity };
     return { trial, binding };
   } catch {

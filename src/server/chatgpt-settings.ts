@@ -33,10 +33,14 @@ function browserOrigin(req: IncomingMessage): string | undefined {
 function parseAction(body: Record<string, unknown>) {
   const { action, profile, key, callback, project, model } = body;
   const size = Object.keys(body).length;
-  if (action === "begin" && size === 2 && typeof profile === "string" && PROFILE_NAME.test(profile)) return { action, profile } as const;
-  if (size === 1 && (action === "status" || action === "models" || action === "logout")) return { action } as const;
-  if (action === "launch" && size === 4 && body.confirm === true && typeof model === "string" && MODEL_SLUG.test(model)
-    && typeof project === "string" && !project.startsWith(".") && isValidProjectName(project)) return { action, project, model } as const;
+  const named = typeof profile === "string" && PROFILE_NAME.test(profile);
+  if (action === "begin" && size === 2 && named) return { action, profile } as const;
+  // status and models report the connected profile they used; the page shows it.
+  if (size === 1 && (action === "status" || action === "models")) return { action } as const;
+  // Actions name the profile the page showed, so another tab's sign-in cannot redirect them.
+  if (action === "logout" && size === 2 && named) return { action, profile } as const;
+  if (action === "launch" && size === 5 && named && body.confirm === true && typeof model === "string" && MODEL_SLUG.test(model)
+    && typeof project === "string" && !project.startsWith(".") && isValidProjectName(project)) return { action, profile, project, model } as const;
   if (typeof key !== "string" || !key) return;
   if (action === "finish" && size === 3 && typeof callback === "string" && /^http:\/\/127\.0\.0\.1:\d{1,5}\/auth\/callback\?[^#\s]+$/.test(callback)
     && URL.canParse(callback)) return { action, key, callback: new URL(callback) } as const;
@@ -133,16 +137,17 @@ export function createChatGPTSettings(
         disconnect.signal.addEventListener("abort", () => attempt.controller.abort(), { once: true });
         attempt.callback.resolve(command.callback);
         const status = await attempt.result;
-        if (status === "saved") writePrivateJsonFile(join(host.directory, CONNECTED), attempt.profile);
+        // Also without plan access: Settings then shows this profile and offers plan consent again.
+        if (status === "saved" || status === "plan-disabled") writePrivateJsonFile(join(host.directory, CONNECTED), attempt.profile);
         return json(res, { profile: attempt.profile, status });
       }
       if (action === "status") return json(res, { profile, status: await manageChatGPT("status", profile, signed) });
       if (action === "logout") {
-        const result = await manageChatGPT("logout", profile, signed);
-        rmSync(join(host.directory, CONNECTED), { force: true });
-        return json(res, { profile, status: "signed-out", message: result === "unconfirmed"
+        const result = await manageChatGPT("logout", command.profile, signed);
+        if (connectedProfile(host.directory) === command.profile) rmSync(join(host.directory, CONNECTED), { force: true });
+        return json(res, { profile: command.profile, status: "signed-out", message: result === "unconfirmed"
           ? "Signed out here. Revocation unconfirmed. Disconnect Wolfpack in ChatGPT settings."
-          : "Disconnected. Running sessions are not stopped." });
+          : "Disconnected. Model access for this profile has ended; stop its sessions to close their terminals." });
       }
       if (action === "models") {
         const models = await withPlanAccess(profile, signed, token => listPlanModels(token, signed));
@@ -155,7 +160,7 @@ export function createChatGPTSettings(
       const piPackageDir = discoverPiPackageDir(name => Bun.which(name, { PATH: process.env.PATH }));
       if (launched) cancelPlanApprovals(host.directory, launched);
       launched = undefined;
-      const approval = await createPlanApproval({ profile, model: command.model, projectDir: selection.value.projectDir, piPackageDir }, signed);
+      const approval = await createPlanApproval({ profile: command.profile, model: command.model, projectDir: selection.value.projectDir, piPackageDir }, signed);
       launched = approval.id;
       return json(res, { id: approval.id, model: approval.model });
     } catch (error) {

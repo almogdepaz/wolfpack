@@ -26,7 +26,7 @@ export async function chatgptRequest(body: object): Promise<Reply> {
 const CONNECTED: Record<string, string> = {
   saved: "Connected as {profile}.",
   expired: "Connected as {profile}.",
-  "plan-disabled": "{profile} is signed in without plan access. Disconnect, then sign in again and allow plan use.",
+  "plan-disabled": "{profile} is signed in without plan access. Enable plan use to allow it.",
   "refresh-uncertain": "{profile}: renewal could not be confirmed. Disconnect, remove Wolfpack in ChatGPT settings, then sign in again.",
 };
 
@@ -40,6 +40,8 @@ export function bindChatGPTSettings(): void {
   const profile = field<HTMLInputElement>("profile");
   field("host").textContent = location.host;
   let key: string | undefined;
+  /** The profile this page shows; Disconnect acts on it even if another tab connects a different one. */
+  let shown: string | undefined;
 
   function step(name: "start" | "return" | "plan") {
     for (const id of ["start", "return", "plan"]) field(id).hidden = name !== id;
@@ -52,6 +54,10 @@ export function bindChatGPTSettings(): void {
     const text = reply.status && CONNECTED[reply.status];
     if (!text) return step("start");
     step("plan");
+    shown = reply.profile;
+    // Enable plan use consents again for this profile; disconnecting first would drop its registration.
+    if (shown) profile.value = shown;
+    field("enable").hidden = reply.status !== "plan-disabled";
     field("connected").textContent = text.replace("{profile}", reply.profile || "");
   }
 
@@ -63,7 +69,7 @@ export function bindChatGPTSettings(): void {
     panel.disabled = true;
     status.textContent = action === "status" ? "" : "Working…";
     const data = action === "begin" ? { profile: profile.value } : action === "finish" ? { key, callback: callback.value }
-      : action === "cancel" ? { key } : {};
+      : action === "cancel" ? { key } : action === "logout" ? { profile: shown } : {};
     callback.value = "";
     try {
       const reply = await chatgptRequest({ action, ...data });

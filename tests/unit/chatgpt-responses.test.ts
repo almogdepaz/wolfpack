@@ -312,3 +312,13 @@ test("accepts the live service's event stream without a Content-Type, but refuse
   expect(refused.error).toBeInstanceOf(ModelError);
   expect(refused.events).toEqual([]);
 });
+
+test("forwards only an explicit reasoning effort, and nothing when none is given", async () => {
+  const withEffort = provider(catalog(), stream(sse(...textTurn)));
+  const events: Record<string, unknown>[] = [];
+  await runPlanResponse(TOKEN, "gpt-lab", input, { request: withEffort.request, signal: new AbortController().signal }, e => { events.push(e); }, "high");
+  expect(JSON.parse(String(withEffort.calls[1]!.init.body))).toEqual({ model: "gpt-lab", input, store: false, stream: true, reasoning: { effort: "high" } });
+  const plain = provider(catalog(), stream(sse(...textTurn)));
+  await run(plain);
+  expect(JSON.parse(String(plain.calls[1]!.init.body))).toEqual({ model: "gpt-lab", input, store: false, stream: true });
+});

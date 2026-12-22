@@ -970,7 +970,7 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
         const id = session.id;
         trial.activate(id, async () => {
           const row = await this.inspectSession(id, { exactId: true });
-          return row.ok && row.alive && row.restricted === true && row.harness === "pi" && row.projectPath === cwd;
+          return row.ok && row.alive && row.restricted === true && row.harness === AGENT_KIND.PI.id && row.projectPath === cwd;
         });
       }
       log.info("session created", { name: session.name, id: session.id, cwd, cmd: agentCmd });

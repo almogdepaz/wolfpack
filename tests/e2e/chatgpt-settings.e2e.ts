@@ -18,7 +18,7 @@ test("ChatGPT Settings opens sign-in, clears the return address and only connect
       status: { profile: "personal", status: "signed-out" },
       begin: { key: "pending", url: signIn },
       finish: { profile: "personal", status: "saved" },
-      logout: { profile: "personal", status: "signed-out", message: "Disconnected. Running sessions are not stopped." },
+      logout: { profile: "personal", status: "signed-out", message: "Disconnected. Model access for this profile has ended; stop its sessions to close their terminals." },
     };
     return route.fulfill({ json: replies[body.action as keyof typeof replies] });
   });
@@ -49,17 +49,20 @@ test("ChatGPT Settings opens sign-in, clears the return address and only connect
   await section.getByRole("button", { name: "Disconnect", exact: true }).click();
   await expect(connect).toBeVisible();
   await expect(section).toContainText("Disconnected");
-  expect(calls.at(-1)).toEqual({ action: "logout" });
+  expect(calls.at(-1)).toEqual({ action: "logout", profile: "personal" });
 });
 
-test("a saved login shows on load; a blocked popup offers a link and cancellation clears it", async ({ page }) => {
+test("a login without plan access offers plan consent again; a blocked popup offers a link and cancellation clears it", async ({ page }) => {
   await page.addInitScript(() => { window.open = () => null; });
   const actions: string[] = [];
+  const begins: unknown[] = [];
   let status = "plan-disabled";
   const url = "https://auth.openai.com/api/accounts/authorize?state=synthetic";
   await page.route("**/api/chatgpt", route => {
-    const { action } = route.request().postDataJSON();
+    const body = route.request().postDataJSON();
+    const { action } = body;
     actions.push(action);
+    if (action === "begin") begins.push(body);
     if (action === "status") return route.fulfill({ json: { profile: "work", status } });
     if (action === "logout") { status = "signed-out"; return route.fulfill({ json: { profile: "work", status, message: "Disconnected" } }); }
     if (action === "begin") return route.fulfill({ json: { key: "attempt", url } });
@@ -69,9 +72,9 @@ test("a saved login shows on load; a blocked popup offers a link and cancellatio
   await page.goto(`${server.baseUrl}#settings-chatgpt`);
   const section = page.locator("#settings-chatgpt");
   await expect(section).toContainText("work is signed in without plan access", { timeout: 4000 });
-  await section.getByRole("button", { name: "Disconnect", exact: true }).click();
+  // Consent again for the same profile; disconnecting first would drop the registration it needs.
+  await section.getByRole("button", { name: "Enable plan use", exact: true }).click();
   const connect = section.getByRole("button", { name: "Continue with ChatGPT" });
-  await connect.click();
   await expect(section.getByRole("link", { name: "Open ChatGPT" })).toHaveAttribute("href", url);
   await expect(section).toContainText("lose model access", { timeout: 1500 });
   const field = section.getByLabel("Return address");
@@ -85,5 +88,6 @@ test("a saved login shows on load; a blocked popup offers a link and cancellatio
   await section.getByRole("button", { name: "Finish sign-in" }).click();
   await expect(section).toContainText("rejected the sign-in code");
   await expect(connect).toBeVisible();
-  expect(actions).toEqual(["status", "logout", "begin", "cancel", "begin", "finish"]);
+  expect(actions).toEqual(["status", "begin", "cancel", "begin", "finish"]);
+  expect(begins).toEqual([{ action: "begin", profile: "work" }, { action: "begin", profile: "work" }]);
 });

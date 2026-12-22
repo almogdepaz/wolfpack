@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { once } from "node:events";
-import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { resolve } from "node:path";
 import { BrokerClient } from "../../src/broker/client";
@@ -20,8 +20,19 @@ node = subprocess.check_output(['/usr/bin/node', '--version']).decode().strip().
 sys.exit(sys.version_info < (3, 11) or tuple(map(int, node.split('.'))) < (22, 19))
 `], { cwd: "/", env: {} }).success;
 
+/** A minimal valid repository: what host Git needs before it reads the masked root .git. */
+function gitRoot(dir: string) {
+  mkdirSync(`${dir}/.git/objects`, { recursive: true });
+  mkdirSync(`${dir}/.git/refs`);
+  writeFileSync(`${dir}/.git/HEAD`, "ref: refs/heads/main\n");
+}
+
+
+// Opt-in: make the scripted provider stay silent this long before a text reply (real-Pi quiet-turn check).
+const QUIET_MS = Number(process.env.WOLFPACK_TEST_QUIET_MS ?? 0);
+
 async function until(condition: () => boolean | Promise<boolean>) {
-  const deadline = Date.now() + 4000;
+  const deadline = Date.now() + 4000 + 2 * QUIET_MS;
   while (!(await condition())) {
     if (Date.now() > deadline) throw Error(`timeout: ${condition}`);
     await Bun.sleep(15);
@@ -55,7 +66,7 @@ test.skipIf(!supported)("restricted Pi: private broker PTY, live checkout, isola
   const proc = privateBroker(root, socketPath);
   let client = new BrokerClient({ socketPath });
   try {
-    mkdirSync(`${projectDir}/.git`, { recursive: true });
+    gitRoot(projectDir);
     writeFileSync(`${projectDir}/.git/config`, "untouched");
     symlinkSync(config, `${projectDir}/outside`);
     mkdirSync(`${piPackageDir}/dist/bundle`, { recursive: true });
@@ -79,6 +90,8 @@ const fs = require('node:fs'), assert = require('node:assert/strict');
   assert.throws(() => fs.writeFileSync('node_modules/new.js', 'x'));
   assert(!Object.keys(process.env).some(k => k === 'HOST_ONLY' || k.startsWith('WOLFPACK_')));
   assert(!fs.readFileSync('/proc/1/environ').includes('fixture-marker'));
+  // Not even the host shell's PWD: the sandbox must not learn host paths.
+  assert(!fs.readFileSync('/proc/1/environ', 'utf8').includes(${JSON.stringify(root)}));
   assert.deepEqual(Object.keys(require('node:os').networkInterfaces()), ['lo']);
   const cfg = JSON.parse(fs.readFileSync(process.env.HOME + '/.pi/agent/models.json'));
   const provider = cfg.providers[argv[argv.indexOf('--provider') + 1]];
@@ -112,7 +125,7 @@ const fs = require('node:fs'), assert = require('node:assert/strict');
     mkdirSync(`${projectDir}/node_modules/pkg`, { recursive: true });
     linkSync(`${root}/store.js`, `${projectDir}/node_modules/pkg/index.js`);
     const command = await restrictedPiCommand(projectDir);
-    expect(command.slice(0, 3)).toEqual(["/usr/bin/env", "-i", "/usr/bin/bwrap"]);
+    expect(command.slice(0, 7)).toEqual(["/usr/bin/env", "-i", "/bin/sh", "-c", 'unset PWD; "$@"; exit $?', "sh", "/usr/bin/bwrap"]);
     expect(requests).toEqual([]);
     client.start();
     await until(() => client.isConnected());
@@ -210,6 +223,121 @@ if (process.send) {
   }
 }, 20000);
 
+// Pi could otherwise create a root .git whose config later runs commands in a plain host `git status`.
+test.skipIf(!supported)("a project without its own root .git is refused until it is a Git repository", async () => {
+  const root = mkdtempSync("/tmp/wp-rpi-git-");
+  const projectDir = `${root}/checkout`;
+  const piPackageDir = `${root}/package`;
+  const modelSocket = `${root}/inference.sock`;
+  const config = `${root}/private.json`;
+  const original = process.env.WOLFPACK_RESTRICTED_PI_CONFIG;
+  process.env.WOLFPACK_RESTRICTED_PI_CONFIG = config;
+  const endpoint = Bun.serve({ unix: modelSocket, fetch: () => new Response("unused", { status: 403 }) });
+  try {
+    mkdirSync(projectDir);
+    mkdirSync(`${piPackageDir}/dist/bundle`, { recursive: true });
+    writeFileSync(`${piPackageDir}/dist/bundle/cli.js`, "");
+    writeFileSync(config, JSON.stringify({ projectDir, piPackageDir, modelSocket, model: "sample/local-model" }), { mode: 0o600 });
+    await expect(restrictedPiCommand(projectDir)).rejects.toThrow(/git init/);
+    const git = (cwd: string, ...args: string[]) => {
+      const run = Bun.spawnSync(["/usr/bin/git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args], { cwd, env: { PATH: "/usr/bin", HOME: root } });
+      if (!run.success) throw Error(run.stderr.toString());
+    };
+    // Layouts where the host's later `git status` would read metadata Pi can write, all refused:
+    // an invalid .git makes Git treat the writable folder itself as a bare repository.
+    mkdirSync(`${projectDir}/.git`);
+    await expect(restrictedPiCommand(projectDir)).rejects.toThrow(/Git metadata/);
+    rmSync(`${projectDir}/.git`, { recursive: true });
+    git(root, "init", "-q", "--separate-git-dir", `${projectDir}/meta`, projectDir);
+    await expect(restrictedPiCommand(projectDir)).rejects.toThrow(/Git metadata/);
+    rmSync(`${projectDir}/.git`);
+    rmSync(`${projectDir}/meta`, { recursive: true });
+    git(projectDir, "init", "-q");
+    git(projectDir, "config", "include.path", "../.gitconfig");
+    await expect(restrictedPiCommand(projectDir)).rejects.toThrow(/include/);
+    git(projectDir, "config", "--unset", "include.path");
+    // Git rejects a corrupt HEAD and falls back to the writable folder; a linked config can point into it.
+    const head = readFileSync(`${projectDir}/.git/HEAD`, "utf8");
+    writeFileSync(`${projectDir}/.git/HEAD`, "");
+    await expect(restrictedPiCommand(projectDir)).rejects.toThrow(/Git metadata/);
+    writeFileSync(`${projectDir}/.git/HEAD`, head);
+    renameSync(`${projectDir}/.git/config`, `${projectDir}/gitconfig`);
+    symlinkSync(`${projectDir}/gitconfig`, `${projectDir}/.git/config`);
+    await expect(restrictedPiCommand(projectDir)).rejects.toThrow(/Git metadata/);
+    rmSync(`${projectDir}/.git/config`);
+    renameSync(`${projectDir}/gitconfig`, `${projectDir}/.git/config`);
+    // Unreadable metadata is not treated as absent.
+    chmodSync(`${projectDir}/.git/config`, 0);
+    if (process.getuid!() !== 0) await expect(restrictedPiCommand(projectDir)).rejects.toThrow(/Git metadata/);
+    chmodSync(`${projectDir}/.git/config`, 0o644);
+    // A plain repository and a worktree whose metadata is outside the project are masked and allowed.
+    expect((await restrictedPiCommand(projectDir)).length).toBeGreaterThan(0);
+    rmSync(`${projectDir}/.git`, { recursive: true });
+    git(root, "init", "-q", "origin");
+    git(`${root}/origin`, "commit", "-q", "--allow-empty", "-m", "base");
+    rmSync(projectDir, { recursive: true });
+    git(`${root}/origin`, "worktree", "add", "-q", projectDir);
+    expect((await restrictedPiCommand(projectDir)).length).toBeGreaterThan(0);
+  } finally {
+    await endpoint.stop(true);
+    if (original === undefined) delete process.env.WOLFPACK_RESTRICTED_PI_CONFIG;
+    else process.env.WOLFPACK_RESTRICTED_PI_CONFIG = original;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// The broker forks sessions on a tokio blocking thread that exits after 10 s idle, and
+// --die-with-parent follows the forking *thread*. The sandbox must not die with it.
+test.skipIf(!supported)("a restricted session outlives the idle broker thread that launched it", async () => {
+  const root = mkdtempSync("/tmp/wp-rpi-idle-");
+  const projectDir = `${root}/checkout`;
+  const piPackageDir = `${root}/package`;
+  const modelSocket = `${root}/inference.sock`;
+  const socketPath = `${root}/broker.sock`;
+  const config = `${root}/private.json`;
+  const original = process.env.WOLFPACK_RESTRICTED_PI_CONFIG;
+  process.env.WOLFPACK_RESTRICTED_PI_CONFIG = config;
+  const endpoint = Bun.serve({ unix: modelSocket, fetch: () => new Response("unused", { status: 403 }) });
+  const proc = privateBroker(root, socketPath);
+  const client = new BrokerClient({ socketPath });
+  try {
+    gitRoot(projectDir);
+    mkdirSync(`${piPackageDir}/dist/bundle`, { recursive: true });
+    writeFileSync(config, JSON.stringify({ projectDir, piPackageDir, modelSocket, model: "sample/local-model" }), { mode: 0o600 });
+    writeFileSync(`${piPackageDir}/dist/bundle/cli.js`, `
+console.log('ready');
+process.stdin.on('data', data => { if (data.toString().includes('ping')) console.log('pong'); });`);
+    await until(() => existsSync(socketPath));
+    client.start();
+    await until(() => client.isConnected());
+    const response = await client.request("create_session", {
+      command: await restrictedPiCommand(projectDir), name: "idle", cwd: projectDir, env: [], cols: 80, rows: 24,
+    });
+    const id = (response.payload?.session as { id: string }).id;
+    let output = "";
+    client.subscribeOutput(id, f => { output += Buffer.from(f.data).toString(); });
+    await client.subscribe(id, { sinceSeq: 0n });
+    await until(() => output.includes("ready"));
+    // No control requests: the launching broker thread idles out (tokio keep-alive is 10 s).
+    await Bun.sleep(12_000);
+    client.writeInput(id, Buffer.from("ping\r"));
+    await until(() => output.includes("pong")).catch(e => { throw Error(`${e}: session died while idle: ${output}`); });
+    expect((await client.request("kill_session", { session_id: id, signal: 1 })).status).toBe("ok");
+    await until(async () => {
+      const sessions = (await client.request("list_sessions", {})).payload?.sessions as { id: string; alive: boolean }[];
+      return !sessions.some(s => s.id === id && s.alive);
+    });
+  } finally {
+    client.close();
+    proc.kill();
+    await proc.exited;
+    await endpoint.stop(true);
+    if (original === undefined) delete process.env.WOLFPACK_RESTRICTED_PI_CONFIG;
+    else process.env.WOLFPACK_RESTRICTED_PI_CONFIG = original;
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 30000);
+
 test.skipIf(!supported)("a Responses policy requires a matching private launch binding and cannot fall back to a configured socket", async () => {
   const root = mkdtempSync("/tmp/wp-rpi-bind-");
   const projectDir = `${root}/checkout`;
@@ -222,7 +350,7 @@ test.skipIf(!supported)("a Responses policy requires a matching private launch b
   const socket = createServer(peer => peer.end()).listen(modelSocket);
   try {
     await once(socket, "listening");
-    mkdirSync(projectDir);
+    gitRoot(projectDir);
     mkdirSync(`${piPackageDir}/dist/bundle`, { recursive: true });
     writeFileSync(`${piPackageDir}/dist/bundle/cli.js`, "");
     process.env.WOLFPACK_RESTRICTED_PI_CONFIG = config;
@@ -272,10 +400,14 @@ function offlinePlan(root: string, model: string, calls: string[]) {
       },
       async request(url, init) {
         expect(new Headers(init.headers).get("authorization")).toBe("Bearer synthetic-access");
-        if (url === "https://api.openai.com/v1/models") return Response.json({ models: [{ slug: model, display_name: model, visibility: "list" }] });
+        if (url === "https://api.openai.com/v1/models") return Response.json({ models: [{ slug: model, display_name: model, visibility: "list",
+          context_window: 272000, supported_reasoning_levels: ["low", "medium", "high"].map(effort => ({ effort })), default_reasoning_level: "high" }] });
         expect(url).toBe("https://api.openai.com/v1/responses");
         const body = JSON.parse(String(init.body));
         expect(body).toMatchObject({ model, stream: true, store: false });
+        // Pi starts at the catalog's default level; only the effort reaches the provider.
+        expect(body.reasoning).toEqual({ effort: "high" });
+        expect(body.include).toBeUndefined();
         expect(body.input[0].type).toBe("additional_tools");
         expect(body.input[1].role).toBe("developer");
         const last = body.input.at(-1);
@@ -285,6 +417,7 @@ function offlinePlan(root: string, model: string, calls: string[]) {
           return new Response(new ReadableStream(), { headers: { "content-type": "text/event-stream" } });
         }
         const tool = calls.length === 1;
+        if (QUIET_MS && !tool) await Bun.sleep(QUIET_MS);
         const text = `OfflineReply${calls.length}`;
         const item = tool ? { type: "function_call", id: "fc_1", name: "write", call_id: "call_edit", status: "completed",
           arguments: JSON.stringify({ path: "edited.txt", content: "written by restricted Pi" }) }
@@ -314,7 +447,7 @@ test.skipIf(process.platform !== "linux")("a disconnect during plan admission bu
     ...host, async open() { throw Error("unexpected login"); },
   });
   try {
-    mkdirSync(projectDir);
+    gitRoot(projectDir);
     mkdirSync(`${piPackageDir}/dist/bundle`, { recursive: true });
     writeFileSync(`${piPackageDir}/dist/bundle/cli.js`, "");
     const approval = await approve();
@@ -365,7 +498,7 @@ for (const failure of ["activation", "identity"]) test.skipIf(!supported)(`an in
     await until(() => existsSync(socketPath));
     client.start();
     await until(() => client.isConnected());
-    mkdirSync(projectDir);
+    gitRoot(projectDir);
     mkdirSync(`${piPackageDir}/dist/bundle`, { recursive: true });
     writeFileSync(`${piPackageDir}/dist/bundle/cli.js`, "require('node:fs').writeFileSync('ready', 'yes'); setInterval(() => {}, 1000)");
     process.env.WOLFPACK_RESTRICTED_PI_CONFIG = config;
@@ -444,20 +577,24 @@ for (const protocol of ["completions", "responses"]) test.skipIf(!installedPi)(`
       sessionIdentityStore: () => identities, restrictedPlanHost: client === owner ? plan?.host : undefined,
     });
   }
+  let startup = "";
   async function turn(id: string, prompt: string, reply: string) {
     let output = "";
     client.subscribeOutput(id, frame => { output += Buffer.from(frame.data).toString(); });
     await client.subscribe(id, { sinceSeq: 0n });
     // Pi 1.10 publishes idle before its editor accepts input. Wait for the
     // completed startup screen, not a sleep or just the OSC status.
-    if (calls.length === 0) await until(() => output.includes("full startup help") && output.includes(model));
+    if (calls.length === 0) {
+      await until(() => output.includes("full startup help") && output.includes(model));
+      startup = Bun.stripANSI(output);
+    }
     client.writeInput(id, Buffer.from(`${prompt}\r`));
     await until(() => Bun.stripANSI(output).includes(reply)).catch(error => {
       throw Error(`${error}: waiting for ${reply}, roles=${calls.join(",")}\n${Bun.stripANSI(output).slice(-1200)}`);
     });
   }
   try {
-    mkdirSync(projectDir);
+    gitRoot(projectDir);
     let chatgptApproval: string | undefined;
     if (plan) {
       delete process.env.WOLFPACK_RESTRICTED_PI_CONFIG;
@@ -475,6 +612,8 @@ for (const protocol of ["completions", "responses"]) test.skipIf(!installedPi)(`
       backend, project: "checkout", projectDir, command: "pi", restricted: true, chatgptApproval, loadSettings: () => ({ agentCmd: "shell" }),
     });
     await turn(sessionId, "Edit the fixture", "OfflineReply2");
+    // The catalog's context window, not Pi's 128k default for unknown models.
+    if (plan) expect(startup).toContain("/272k");
     expect(readFileSync(`${projectDir}/edited.txt`, "utf8")).toBe("written by restricted Pi");
     // The trial authority stays on its original control connection while a fresh viewer attaches.
     if (plan) await client.unsubscribe(sessionId);
@@ -510,4 +649,4 @@ for (const protocol of ["completions", "responses"]) test.skipIf(!installedPi)(`
     else process.env.WOLFPACK_RESTRICTED_PI_CONFIG = original;
     rmSync(root, { recursive: true, force: true });
   }
-}, 30000);
+}, 30000 + 3 * QUIET_MS);

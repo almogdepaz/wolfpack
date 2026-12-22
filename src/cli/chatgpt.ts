@@ -91,6 +91,25 @@ export function operatorDirectory(path: string, kind: string): string {
 const isAccountAction = (action: string): action is AccountAction => action === "login" || action === "status" || action === "logout";
 const shellWord = (value: string) => /^[A-Za-z0-9_./:@%+=,-]+$/.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`;
 
+/**
+ * What `approve` prints. The printed command is the supported way to use a CLI approval: the picker's
+ * Start creates its own approval, and a pending CLI approval makes it refuse until used or cancelled.
+ */
+export function approvalSummary(approval: { profile: string; model: string; projectDir: string; piPackageDir: string; id: string; expiresAt: number }): string[] {
+  const { profile, model, projectDir, piPackageDir, id } = approval;
+  return [
+    `${profile}: approved one restricted Pi session with ${model} for ${projectDir}`,
+    `Pi package: ${piPackageDir}`,
+    `Approval ${id} expires at ${new Date(approval.expiresAt).toLocaleTimeString()} (${APPROVAL_MINUTES} minutes) or when used.`,
+    "Any authorized Wolfpack client can start it once, for this project only, with:",
+    `  wolfpack session create --project-dir ${shellWord(projectDir)} --harness pi --restricted --chatgpt-approval ${id}`,
+    `The session can send checkout data to ChatGPT and consume plan usage until it stops: at most ${PLAN_MAX_REQUESTS}`
+      + ` model requests in any ${PLAN_MINUTES} minutes, including tool turns.`,
+    "Remove it before use: wolfpack chatgpt cancel",
+    "Check usage: https://chatgpt.com/settings/usage",
+  ];
+}
+
 export async function chatGPTCommand(args: readonly string[]): Promise<number> {
   const [action, profile, model, confirmation] = args;
   if (args.length === 1 && ["help", "--help", "-h"].includes(action)) {
@@ -134,16 +153,7 @@ export async function chatGPTCommand(args: readonly string[]): Promise<number> {
       const projectDir = operatorDirectory(approval.projectDir, "project");
       const piPackageDir = approval.piPackageDir ? operatorDirectory(approval.piPackageDir, "Pi package") : discoverPiPackageDir();
       const created = await createPlanApproval({ profile, model, projectDir, piPackageDir }, options);
-      const expires = new Date(created.expiresAt).toLocaleTimeString();
-      print(`${profile}: approved one restricted Pi session with ${model} for ${projectDir}`);
-      print(`Pi package: ${piPackageDir}`);
-      print(`Approval ${created.id} expires at ${expires} (${APPROVAL_MINUTES} minutes) or when used.`);
-      print("Any authorized Wolfpack client can start it once, for this project only, from the session picker or with:");
-      print(`  wolfpack session create --project-dir ${shellWord(projectDir)} --harness pi --restricted --chatgpt-approval ${created.id}`);
-      print(`The session can send checkout data to ChatGPT and consume plan usage until it stops: at most ${PLAN_MAX_REQUESTS}`
-        + ` model requests in any ${PLAN_MINUTES} minutes, including tool turns.`);
-      print("Remove it before use: wolfpack chatgpt cancel");
-      print("Check usage: https://chatgpt.com/settings/usage");
+      for (const line of approvalSummary({ ...created, piPackageDir })) print(line);
       return 0;
     }
     if (action === "models") {

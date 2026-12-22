@@ -3064,7 +3064,7 @@ async function showAgentPicker(): Promise<void> {
       <div class="dot green"></div>
       <div class="card-info">
         <div class="card-name">Pi · Restricted (experimental)</div>
-        <div class="card-meta" id="restricted-pi-scope">Edits live files. Private home, model socket only.</div>
+        <div class="card-meta" id="restricted-pi-scope">Edits live files; review before running on this host. Private home, model socket only.</div>
       </div>
     </button>` : "") + (chatgpt ? `
     <button type="button" class="card" data-action="chatgpt-pi" aria-expanded="false" aria-controls="chatgpt-launch" aria-describedby="chatgpt-pi-scope">
@@ -3413,14 +3413,17 @@ async function toggleChatGPTLaunch(button: HTMLElement): Promise<void> {
   const project = state.selectedProject;
   panel.innerHTML = '<div class="empty">Loading models…</div>';
   try {
-    const { models = [] } = await chatgptRequest({ action: "models" });
+    const { models = [], profile = "" } = await chatgptRequest({ action: "models" });
     if (!panel.isConnected || state.selectedProject !== project) return;
+    // Start uses the profile these models came from, even if another tab connects a different one.
+    panel.dataset.profile = profile;
     if (!models.length) {
       panel.innerHTML = '<div class="empty">No models are listed for this ChatGPT account.</div>';
       return;
     }
     panel.innerHTML = `<label>Model <select id="chatgpt-launch-model">${models.map(model => `<option value="${escAttr(model)}">${esc(model)}</option>`).join("")}</select></label>
-      <p class="card-meta">Pi can edit or delete files in ${esc(project)} and sends project data to ChatGPT. Each model request, including tool calls, counts toward your plan until you stop the session.</p>
+      <p class="card-meta">Uses ChatGPT profile ${esc(profile)}. Pi can edit or delete files in ${esc(project)} and sends project data to ChatGPT. Each model request, including tool calls, counts toward your plan until you stop the session.</p>
+      <p class="card-meta">Review its changes before you build, test or run Git on this host.</p>
       <button type="button" class="add-cmd-btn" data-action="chatgpt-pi-start">Start</button>`;
     panel.querySelector<HTMLSelectElement>("select")?.focus({ preventScroll: true });
   } catch (error) {
@@ -3435,7 +3438,8 @@ async function startChatGPTPi(button: HTMLButtonElement): Promise<void> {
   button.disabled = true;
   try {
     // One click approves exactly this project and model, then launches with that approval.
-    const { id } = await chatgptRequest({ action: "launch", project: state.selectedProject, model, confirm: true });
+    const profile = document.getElementById("chatgpt-launch")?.dataset.profile;
+    const { id } = await chatgptRequest({ action: "launch", project: state.selectedProject, model, confirm: true, profile });
     if (id) await createSessionWithAgent(AGENT_KIND.PI.id, true, id);
   } catch (error) {
     createError.textContent = "Failed to start: " + errorMessage(error);

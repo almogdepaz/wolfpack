@@ -7,7 +7,7 @@ import { isAbsolute, join } from "node:path";
 import { writePrivateJsonFile } from "../persistence";
 import { CHATGPT_APPROVAL_ID as ID } from "../session-create-contract";
 import { PROFILE_NAME, withPlanAccess, type HostOptions } from "./host";
-import { listPlanModels, MODEL_SLUG, ModelError } from "./models";
+import { listPlanModels, MODEL_SLUG, ModelError, REASONING_EFFORTS, type ModelLimits } from "./models";
 
 export interface PlanApproval {
   /** Lowercase `crypto.randomUUID()`; also names the approval file. */
@@ -24,6 +24,8 @@ export interface PlanApproval {
   /** Epoch milliseconds. */
   createdAt: number;
   expiresAt: number;
+  /** The catalog's window and reasoning levels for `model` when approved; sizes Pi and bounds the bridge. */
+  limits: ModelLimits;
 }
 
 export type PlanApprovalInput = Pick<PlanApproval, "profile" | "model" | "projectDir" | "piPackageDir">;
@@ -42,7 +44,19 @@ const FILE = /^plan-approval-([0-9a-f-]{36})\.json$/;
 const LOGIN = /^[A-Za-z0-9_-]{43}$/;
 const IDENTITY = /^\d{1,20}:\d{1,20}$/;
 const KEYS = ["id", "projectDir", "piPackageDir", "profile", "model", "expectedLogin", "projectIdentity", "packageIdentity",
-  "createdAt", "expiresAt"].sort();
+  "createdAt", "expiresAt", "limits"].sort();
+
+function validLimits(value: unknown): value is ModelLimits {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const { contextWindow, reasoningLevels, defaultReasoning, ...rest } = value as Record<string, unknown>;
+  const efforts: readonly unknown[] = REASONING_EFFORTS;
+  const levels = reasoningLevels === undefined ? [] : reasoningLevels;
+  return !Object.keys(rest).length
+    && (contextWindow === undefined || (Number.isSafeInteger(contextWindow) && (contextWindow as number) >= 1024 && (contextWindow as number) <= 10_000_000))
+    && Array.isArray(levels) && levels.length <= efforts.length && new Set(levels).size === levels.length && levels.every(level => efforts.includes(level))
+    && (reasoningLevels === undefined || levels.length > 0)
+    && (defaultReasoning === undefined || levels.includes(defaultReasoning));
+}
 const UNAVAILABLE = "No matching ChatGPT approval for this project. Run wolfpack chatgpt approve again.";
 const UNSAFE_STORE = "The ChatGPT state directory must be a private directory owned by you, outside the project.";
 
@@ -103,7 +117,8 @@ function validRecord(value: unknown, id: string): value is PlanApproval {
     && typeof record.projectIdentity === "string" && IDENTITY.test(record.projectIdentity)
     && typeof record.packageIdentity === "string" && IDENTITY.test(record.packageIdentity)
     && Number.isSafeInteger(createdAt) && Number.isSafeInteger(expiresAt)
-    && (expiresAt as number) - (createdAt as number) === PLAN_APPROVAL_TTL_MS;
+    && (expiresAt as number) - (createdAt as number) === PLAN_APPROVAL_TTL_MS
+    && validLimits(record.limits);
 }
 
 const live = (approval: PlanApproval, now = Date.now()) => approval.createdAt - CLOCK_SKEW_MS <= now && now < approval.expiresAt;
@@ -184,8 +199,11 @@ export async function createPlanApproval(input: PlanApprovalInput, options: Host
   if ([projectDir, piPackageDir].some(dir => contains(dir, store) || contains(store, dir))) throw new ApprovalError(UNSAFE_STORE);
 
   return withPlanAccess(profile, options, async (token, expectedLogin) => {
-    const listed = await listPlanModels(token, options);
-    if (!listed.some(entry => entry.slug === model)) throw new ModelError("Model not listed for this ChatGPT account.");
+    const entry = (await listPlanModels(token, options)).find(listed => listed.slug === model);
+    if (!entry) throw new ModelError("Model not listed for this ChatGPT account.");
+    const { contextWindow, reasoningLevels, defaultReasoning } = entry;
+    const limits: ModelLimits = { ...(contextWindow && { contextWindow }), ...(reasoningLevels && { reasoningLevels }),
+      ...(defaultReasoning && { defaultReasoning }) };
     options.signal?.throwIfAborted();
     privateStore(directory);
     const now = Date.now();
@@ -200,12 +218,12 @@ export async function createPlanApproval(input: PlanApprovalInput, options: Host
     }
     const approval: PlanApproval = {
       id: crypto.randomUUID(), projectDir, piPackageDir, profile, model, expectedLogin,
-      projectIdentity, packageIdentity, createdAt: now, expiresAt: now + PLAN_APPROVAL_TTL_MS,
+      projectIdentity, packageIdentity, createdAt: now, expiresAt: now + PLAN_APPROVAL_TTL_MS, limits,
     };
     checkIdentity(approval);
     writePrivateJsonFile(join(directory, fileName(approval.id)), approval);
     return approval;
-  });
+  }, { exclusive: true });
 }
 
 /**

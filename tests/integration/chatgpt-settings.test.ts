@@ -28,13 +28,16 @@ async function fixture() {
   cleanup.push(() => { process.env.PATH = original; });
   const revoked: string[] = [];
   let catalog = 0;
-  let record: string | null = null;
+  const records = new Map<string, string>();
+  /** Off: ChatGPT returns an identity-only grant (the person declined plan use). */
+  let planAccess = true;
+  let signIns = 0;
   let auth: URLSearchParams;
   const stop = new AbortController();
   const host: Parameters<typeof createChatGPTSettings>[2] = {
     directory, secrets: {
-      async get() { return record; },
-      async set({ value }) { record = String(value); },
+      async get({ name }) { return records.get(name) ?? null; },
+      async set({ name, value }) { records.set(name, String(value)); },
     },
     async request(url, init) {
       if (url === "https://auth.openai.com/.well-known/jwks.json") {
@@ -42,7 +45,7 @@ async function fixture() {
       }
       if (url === "https://api.openai.com/v1/models") {
         catalog++;
-        return Response.json({ models: [{ visibility: "list", slug: "offline" }, { visibility: "hidden", slug: "other" }] });
+        return Response.json({ models: [{ visibility: "list", slug: "offline", context_window: 200000, supported_reasoning_levels: [{ effort: "low" }, { effort: "high" }], default_reasoning_level: "high" }, { visibility: "hidden", slug: "other" }] });
       }
       const form = new URLSearchParams(String(init.body));
       if (url === "https://auth.openai.com/api/accounts/oauth/revoke") {
@@ -56,7 +59,8 @@ async function fixture() {
         iss: "https://auth.openai.com", aud: "oaiapp_test", nonce: auth.get("nonce"), sub: "example", iat: now, exp: now + 600,
       });
       return Response.json({ id_token: jwt + "." + sign("RSA-SHA256", Buffer.from(jwt), privateKey).toString("base64url"),
-        access_token: "synthetic-access", refresh_token: "synthetic-refresh", scope: auth.get("scope"), token_type: "Bearer", expires_in: 3600 });
+        access_token: "synthetic-access", refresh_token: `synthetic-refresh-${++signIns}`, token_type: "Bearer", expires_in: 3600,
+        scope: planAccess ? auth.get("scope") : "openid profile email offline_access" });
     },
   };
   const handler = createChatGPTSettings({ devDir }, stop.signal, host);
@@ -81,7 +85,7 @@ async function fixture() {
     callback.search = new URLSearchParams({ state: auth.get("state")!, code: "synthetic-code", client_id: "oaiapp_test" }).toString();
     return { action: "finish", key: result.key, callback: callback.href };
   }
-  return { post, start, host, directory, project, runtime, revoked, catalog: () => catalog };
+  return { post, start, host, directory, project, runtime, revoked, catalog: () => catalog, setPlanAccess(on: boolean) { planAccess = on; } };
 }
 
 linux("Settings sign-in saves the login; status, models and one confirmed launch approval need no tab key", async () => {
@@ -98,7 +102,7 @@ linux("Settings sign-in saves the login; status, models and one confirmed launch
   expect(f.catalog()).toBe(0);
   expect(await f.post({ action: "status" })).toEqual({ profile: "personal", status: "saved" });
   expect(await f.post({ action: "models" })).toEqual({ profile: "personal", models: ["offline"] });
-  const launch = { action: "launch", model: "offline", project: "demo" };
+  const launch = { action: "launch", model: "offline", project: "demo", profile: "personal" };
   await f.post(launch, 400);
   await f.post({ ...launch, confirm: true, project: "../demo" }, 400);
   await f.post({ ...launch, confirm: true, key: "x" }, 400);
@@ -108,9 +112,10 @@ linux("Settings sign-in saves the login; status, models and one confirmed launch
   // A retry replaces the picker's own unclaimed approval instead of being refused as pending.
   const second = await f.post({ ...launch, confirm: true });
   await expect(consumePlanApproval(f.directory, f.project, first.id)).rejects.toThrow();
-  expect(await consumePlanApproval(f.directory, f.project, second.id)).toMatchObject({ profile: "personal", model: "offline", piPackageDir: f.runtime });
-  expect((await f.post({ action: "logout" })).status).toBe("signed-out");
-  expect(f.revoked).toEqual(["synthetic-refresh"]);
+  expect(await consumePlanApproval(f.directory, f.project, second.id)).toMatchObject({ profile: "personal", model: "offline", piPackageDir: f.runtime,
+    limits: { contextWindow: 200000, reasoningLevels: ["low", "high"], defaultReasoning: "high" } });
+  expect((await f.post({ action: "logout", profile: "personal" })).status).toBe("signed-out");
+  expect(f.revoked).toEqual(["synthetic-refresh-1"]);
   expect(await chatgptPickerReady(f.host)).toBe(false);
   await f.post({ action: "models" }, 409);
 });
@@ -119,8 +124,42 @@ linux("the picker launches with the profile last connected in Settings", async (
   const f = await fixture();
   expect(await f.post(await f.start("work"))).toEqual({ profile: "work", status: "saved" });
   expect((await f.post({ action: "status" })).profile).toBe("work");
-  const { id } = await f.post({ action: "launch", model: "offline", project: "demo", confirm: true });
+  const { id } = await f.post({ action: "launch", model: "offline", project: "demo", confirm: true, profile: "work" });
   expect((await consumePlanApproval(f.directory, f.project, id)).profile).toBe("work");
+});
+
+linux("a sign-in without plan access becomes the shown profile, and plan use is enabled again without disconnecting", async () => {
+  const f = await fixture();
+  expect(await f.post(await f.start("personal"))).toEqual({ profile: "personal", status: "saved" });
+  f.setPlanAccess(false);
+  expect(await f.post(await f.start("work"))).toEqual({ profile: "work", status: "plan-disabled" });
+  // Settings shows and acts on the profile just signed in, not the previous one.
+  expect(await f.post({ action: "status" })).toEqual({ profile: "work", status: "plan-disabled" });
+  f.setPlanAccess(true);
+  expect(await f.post(await f.start("work"))).toEqual({ profile: "work", status: "saved" });
+  expect(await f.post({ action: "status" })).toEqual({ profile: "work", status: "saved" });
+  expect(f.revoked).toEqual([]);
+});
+
+linux("Disconnect and Start act on the profile the page showed, even after another tab connects a different one", async () => {
+  const f = await fixture();
+  expect(await f.post(await f.start("personal"))).toEqual({ profile: "personal", status: "saved" });
+  const shown = (await f.post({ action: "models" })).profile;
+  expect(shown).toBe("personal");
+  // Another tab connects a second account meanwhile.
+  expect(await f.post(await f.start("work"))).toEqual({ profile: "work", status: "saved" });
+  const launch = { action: "launch", model: "offline", project: "demo", confirm: true };
+  await f.post(launch, 400);
+  const { id } = await f.post({ ...launch, profile: shown });
+  expect((await consumePlanApproval(f.directory, f.project, id)).profile).toBe("personal");
+  // Disconnecting the shown profile leaves the other tab's connection in place.
+  await f.post({ action: "logout" }, 400);
+  expect((await f.post({ action: "logout", profile: shown })).profile).toBe("personal");
+  expect(f.revoked).toEqual(["synthetic-refresh-1"]);
+  expect(await f.post({ action: "status" })).toEqual({ profile: "work", status: "saved" });
+  await f.post({ ...launch, profile: "personal" }, 409);
+  expect((await f.post({ action: "logout", profile: "work" })).status).toBe("signed-out");
+  expect(await f.post({ action: "status" })).toEqual({ profile: "personal", status: "signed-out" });
 });
 
 linux("incorrect, cancelled and superseded callbacks save nothing", async () => {

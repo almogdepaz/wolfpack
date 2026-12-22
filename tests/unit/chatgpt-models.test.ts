@@ -153,3 +153,17 @@ test("limits catalog and stream data, and stops before sending when cancelled", 
   await expect(probePlanModel("synthetic", "gpt-lab", { ...api, signal: AbortSignal.abort() })).rejects.toThrow("cancelled");
   expect(api.calls).toHaveLength(0);
 });
+
+test("keeps each model's context window and reasoning levels from the catalog, and drops malformed values", async () => {
+  const levels = (...efforts: unknown[]) => efforts.map(effort => ({ effort, description: "x" }));
+  const api = provider(Response.json({ models: [
+    { ...visible, context_window: 272000, supported_reasoning_levels: levels("low", "medium", "high", "xhigh"), default_reasoning_level: "medium" },
+    { ...visible, slug: "odd", context_window: "big", supported_reasoning_levels: levels("medium", "turbo", "medium", 7), default_reasoning_level: "turbo" },
+    { ...visible, slug: "tiny", context_window: 12 },
+  ] }));
+  expect(await listPlanModels("synthetic", api)).toEqual([
+    { slug: "gpt-lab", displayName: "Lab", contextWindow: 272000, reasoningLevels: ["low", "medium", "high", "xhigh"], defaultReasoning: "medium" },
+    { slug: "odd", displayName: "Lab", reasoningLevels: ["medium"] },
+    { slug: "tiny", displayName: "Lab" },
+  ]);
+});
