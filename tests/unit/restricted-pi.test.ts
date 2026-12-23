@@ -50,6 +50,10 @@ for stalled in (False, True):
   },
 );
 
+// Launch-path tests run the real sandbox self-check; CI images without a usable bwrap skip them.
+const sandboxTest = test.skipIf(process.platform !== "linux" || !existsSync("/usr/bin/bwrap")
+  || !Bun.spawnSync(["/usr/bin/bwrap", "--unshare-user", "--ro-bind", "/", "/", "/bin/true"]).success);
+
 describe.skipIf(process.platform !== "linux")("restricted Pi policy", () => {
   let root: string, project: string, pkg: string, socket: string, file: string;
   let server: Server;
@@ -146,7 +150,7 @@ describe.skipIf(process.platform !== "linux")("restricted Pi policy", () => {
     return argv.flatMap((arg, i) => arg === "--ro-bind" ? [[argv[i + 1], argv[i + 2]].join(" -> ")] : []);
   }
 
-  test("hides sockets and makes files shared with outside read-only, instead of refusing the project", async () => {
+  sandboxTest("hides sockets and makes files shared with outside read-only, instead of refusing the project", async () => {
     // Links kept inside the project, like Cargo output, need nothing.
     mkdirSync(`${project}/target/release/deps`, { recursive: true });
     writeFileSync(`${project}/target/release/deps/tool-0123`, "binary");
@@ -179,7 +183,7 @@ describe.skipIf(process.platform !== "linux")("restricted Pi policy", () => {
     }
   });
 
-  test("copies Pi's own fd and ripgrep into a private store and runs them in the sandbox; skips unsafe ones", async () => {
+  sandboxTest("copies Pi's own fd and ripgrep into a private store and runs them in the sandbox; skips unsafe ones", async () => {
     const env = { WOLFPACK_DIR: process.env.WOLFPACK_DIR, PI_CODING_AGENT_DIR: process.env.PI_CODING_AGENT_DIR };
     process.env.WOLFPACK_DIR = `${root}/state`;
     process.env.PI_CODING_AGENT_DIR = `${root}/agent`;
@@ -223,7 +227,7 @@ describe.skipIf(process.platform !== "linux")("restricted Pi policy", () => {
     }
   });
 
-  test("the sandbox refuses any mount it did not request, such as a cover redirected outside the project", async () => {
+  sandboxTest("the sandbox refuses any mount it did not request, such as a cover redirected outside the project", async () => {
     writeFileSync(`${root}/secret`, "HOST-SECRET");
     const argv = await restrictedPiCommand(project);
     const end = argv.indexOf("--");
@@ -252,7 +256,7 @@ describe.skipIf(process.platform !== "linux")("restricted Pi policy", () => {
     });
     const listSkills = (skills: unknown) => writeFileSync(`${root}/state/restricted-pi-skills.json`, JSON.stringify({ skills }), { mode: 0o600 });
 
-    test("listed skills are copied read-only, mounted at /opt/skills and passed to Pi; nothing else from their folder", async () => {
+    sandboxTest("listed skills are copied read-only, mounted at /opt/skills and passed to Pi; nothing else from their folder", async () => {
       const skill = `${root}/dotfiles/skills/careful`;
       mkdirSync(`${skill}/reference`, { recursive: true });
       writeFileSync(`${skill}/SKILL.md`, "---\nname: careful\ndescription: test\n---\nbody\n");
@@ -282,7 +286,7 @@ describe.skipIf(process.platform !== "linux")("restricted Pi policy", () => {
       expect(readFileSync(`${copy}/reference/notes.md`, "utf8")).toBe("notes");
     });
 
-    test("no list means no skills; a broken list refuses the launch with a clear reason", async () => {
+    sandboxTest("no list means no skills; a broken list refuses the launch with a clear reason", async () => {
       expect(binds(await restrictedPiCommand(project)).filter(c => c.includes("/opt/skills/"))).toEqual([]);
       mkdirSync(`${root}/notaskill`);
       for (const [skills, reason] of [
