@@ -36,10 +36,6 @@ function object(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
 
-function only(value: Record<string, unknown>, ...keys: string[]) {
-  return Object.keys(value).every(key => keys.includes(key));
-}
-
 function identifier(value: unknown): value is string {
   return typeof value === "string" && ID.test(value);
 }
@@ -47,62 +43,133 @@ function identifier(value: unknown): value is string {
 const ENCRYPTED_REASONING = "reasoning.encrypted_content";
 const SUMMARIES = ["auto", "concise", "detailed"];
 
+/** Why a request is outside Pi's dialect. Names positions and field names, never values. */
+class UnsupportedRequest extends Error {}
+
+function need(condition: unknown, reason: string): asserts condition {
+  if (!condition) throw new UnsupportedRequest(reason);
+}
+
+/** An object with only these fields. A new Pi version most likely fails here, so the field is named. */
+function fields(value: unknown, at: string, ...allowed: string[]): Record<string, unknown> {
+  need(object(value), `${at} is not an object`);
+  const unknown = Object.keys(value).find(key => !allowed.includes(key));
+  need(unknown === undefined, `${at} has unknown field "${unknown?.replace(/[^A-Za-z0-9_.-]/g, "?").slice(0, 40)}"`);
+  return value;
+}
+
 /**
  * Pi's text-only Responses dialect. Never forward the HTTP envelope or provider options. The one setting
  * kept is `reasoning.effort`, only for a level the catalog lists for this model. Pi's `include` and
  * summary request reasoning output this bridge never returns, so they are accepted and dropped.
  */
-function inputForPlan(body: unknown, model: string, levels: readonly string[]) {
-  if (!object(body) || !only(body, "model", "input", "stream", "store", "reasoning", "include") || body.model !== model
-    || body.stream !== true || body.store !== false || !Array.isArray(body.input)
-    || !body.input.length) return;
-  const { reasoning, include } = body;
-  if (include !== undefined && !(Array.isArray(include) && include.length === 1 && include[0] === ENCRYPTED_REASONING)) return;
-  if (reasoning !== undefined && !(object(reasoning) && only(reasoning, "effort", "summary")
-    && typeof reasoning.effort === "string" && levels.includes(reasoning.effort)
-    && (reasoning.summary === undefined || SUMMARIES.includes(reasoning.summary as string)))) return;
-  const effort = object(reasoning) ? reasoning.effort as string : undefined;
+function inputForPlan(raw: unknown, model: string, levels: readonly string[]) {
+  const body = fields(raw, "request", "model", "input", "stream", "store", "reasoning", "include");
+  need(body.model === model, "request.model is not the approved model");
+  need(body.stream === true, "request.stream must be true");
+  need(body.store === false, "request.store must be false");
+  need(Array.isArray(body.input) && body.input.length, "request.input is not a non-empty list");
+  const { include } = body;
+  need(include === undefined || (Array.isArray(include) && include.length === 1 && include[0] === ENCRYPTED_REASONING),
+    `request.include is not exactly ${ENCRYPTED_REASONING}`);
+  const effort = body.reasoning === undefined ? undefined : reasoningEffort(body.reasoning, levels);
+
   const input: unknown[] = [];
   const tools = new Set<string>();
   const pending = new Set<string>();
   let user = false;
-  for (const item of body.input) {
-    if (!object(item)) return;
+  for (const [index, item] of body.input.entries()) {
+    const at = `input[${index}]`;
+    need(object(item), `${at} is not an object`);
     if (item.type === "additional_tools") {
-      if (input.length || !only(item, "type", "role", "tools") || item.role !== "developer" || !Array.isArray(item.tools)
-        || !item.tools.length || item.tools.length > LOCAL_TOOLS.size) return;
-      for (const tool of item.tools) {
-        if (!object(tool) || !only(tool, "type", "name", "description", "parameters") || tool.type !== "function"
-          || typeof tool.name !== "string" || !LOCAL_TOOLS.has(tool.name) || tools.has(tool.name)
-          || typeof tool.description !== "string" || !object(tool.parameters) || tool.parameters.type !== "object") return;
-        tools.add(tool.name);
-      }
+      need(!input.length, `${at}: tools must come first`);
+      declaredTools(item, at, tools);
     } else if (item.type === "function_call") {
-      if (!user || !only(item, "type", "name", "id", "call_id", "arguments", "status") || item.status !== "completed"
-        || !identifier(item.id) || !identifier(item.call_id) || pending.has(item.call_id) || typeof item.arguments !== "string"
-        || typeof item.name !== "string" || !tools.has(item.name)) return;
-      pending.add(item.call_id);
+      need(user, `${at}: a tool call before any user message`);
+      pending.add(toolCall(item, at, tools, pending));
     } else if (item.type === "function_call_output") {
-      if (!only(item, "type", "call_id", "output") || !identifier(item.call_id) || !pending.delete(item.call_id)
-        || typeof item.output !== "string") return;
+      fields(item, at, "type", "call_id", "output");
+      need(typeof item.output === "string", `${at}.output is not text`);
+      need(identifier(item.call_id) && pending.delete(item.call_id), `${at}.call_id matches no open tool call`);
     } else if (item.type === "message" && item.role === "assistant") {
-      if (!user || !only(item, "type", "role", "id", "status", "content", "phase") || item.status !== "completed" || !identifier(item.id)
-        || (item.phase !== undefined && item.phase !== "commentary" && item.phase !== "final_answer")
-        || !Array.isArray(item.content) || !item.content.every(part => object(part) && only(part, "type", "text", "annotations")
-          && part.type === "output_text" && typeof part.text === "string" && Array.isArray(part.annotations) && !part.annotations.length)) return;
-    } else if (item.role === "user" && only(item, "role", "content")) {
-      if (!Array.isArray(item.content) || !item.content.length || !item.content.every(part => object(part)
-        && only(part, "type", "text") && part.type === "input_text" && typeof part.text === "string")) return;
+      need(user, `${at}: an assistant message before any user message`);
+      assistantMessage(item, at);
+    } else if (item.type === undefined && item.role === "user") {
+      userMessage(item, at);
       user = true;
-    } else if ((item.role === "system" || item.role === "developer") && only(item, "role", "content")
-      && typeof item.content === "string" && input.length === Number(tools.size > 0)) {
+    } else if (item.type === undefined && (item.role === "system" || item.role === "developer")) {
       // Pi 1.10 emits a leading system instruction even with developer-role support enabled.
+      fields(item, at, "role", "content");
+      need(typeof item.content === "string", `${at}.content is not text`);
+      need(input.length === Number(tools.size > 0), `${at}: instructions may only follow the tools at the start`);
       input.push({ role: "developer", content: item.content });
       continue;
-    } else return;
+    } else need(false, `${at} has an unsupported type or role`);
     input.push(item);
   }
-  return user && !pending.size ? { input, tools, effort } : undefined;
+  need(user, "there is no user message");
+  need(!pending.size, "a tool call has no result");
+  return { input, tools, effort };
+}
+
+function reasoningEffort(value: unknown, levels: readonly string[]): string {
+  const { effort, summary } = fields(value, "request.reasoning", "effort", "summary");
+  need(typeof effort === "string" && levels.includes(effort), "request.reasoning.effort is not listed for this model");
+  need(summary === undefined || SUMMARIES.includes(summary as string), "request.reasoning.summary is not supported");
+  return effort;
+}
+
+function declaredTools(item: Record<string, unknown>, at: string, tools: Set<string>): void {
+  fields(item, at, "type", "role", "tools");
+  need(item.role === "developer", `${at}.role is not developer`);
+  need(Array.isArray(item.tools) && item.tools.length && item.tools.length <= LOCAL_TOOLS.size, `${at}.tools is not a list of 1-${LOCAL_TOOLS.size} tools`);
+  for (const [index, raw] of item.tools.entries()) {
+    const where = `${at}.tools[${index}]`;
+    const tool = fields(raw, where, "type", "name", "description", "parameters");
+    need(tool.type === "function", `${where}.type is not function`);
+    need(typeof tool.name === "string" && LOCAL_TOOLS.has(tool.name), `${where}.name is not one of ${[...LOCAL_TOOLS].join(", ")}`);
+    need(!tools.has(tool.name), `${where}.name is declared twice`);
+    need(typeof tool.description === "string", `${where}.description is not text`);
+    need(object(tool.parameters) && tool.parameters.type === "object", `${where}.parameters is not an object schema`);
+    tools.add(tool.name);
+  }
+}
+
+/** Returns the call ID, which must get exactly one result. */
+function toolCall(item: Record<string, unknown>, at: string, tools: ReadonlySet<string>, pending: ReadonlySet<string>): string {
+  fields(item, at, "type", "name", "id", "call_id", "arguments", "status");
+  need(item.status === "completed", `${at}.status is not completed`);
+  need(identifier(item.id), `${at}.id is not an identifier`);
+  need(identifier(item.call_id), `${at}.call_id is not an identifier`);
+  need(!pending.has(item.call_id), `${at}.call_id is already open`);
+  need(typeof item.arguments === "string", `${at}.arguments is not text`);
+  need(typeof item.name === "string" && tools.has(item.name), `${at}.name is not a declared tool`);
+  return item.call_id;
+}
+
+function assistantMessage(item: Record<string, unknown>, at: string): void {
+  fields(item, at, "type", "role", "id", "status", "content", "phase");
+  need(item.status === "completed", `${at}.status is not completed`);
+  need(identifier(item.id), `${at}.id is not an identifier`);
+  need(item.phase === undefined || item.phase === "commentary" || item.phase === "final_answer", `${at}.phase is not supported`);
+  need(Array.isArray(item.content), `${at}.content is not a list`);
+  for (const [index, raw] of item.content.entries()) {
+    const where = `${at}.content[${index}]`;
+    const part = fields(raw, where, "type", "text", "annotations");
+    need(part.type === "output_text" && typeof part.text === "string", `${where} is not output text`);
+    need(Array.isArray(part.annotations) && !part.annotations.length, `${where}.annotations is not empty`);
+  }
+}
+
+function userMessage(item: Record<string, unknown>, at: string): void {
+  fields(item, at, "role", "content");
+  need(Array.isArray(item.content) && item.content.length, `${at}.content is not a non-empty list`);
+  for (const [index, raw] of item.content.entries()) {
+    const where = `${at}.content[${index}]`;
+    need(object(raw) && raw.type === "input_text", `${where} is not input text`);
+    fields(raw, where, "type", "text");
+    need(typeof raw.text === "string", `${where}.text is not text`);
+  }
 }
 
 /** A model can think for minutes without a forwardable event; an SSE comment keeps the stream inside Bun's idle limit. */
@@ -140,15 +207,16 @@ export async function openRestrictedPlanTrial({ projectDir, model, profile, sign
 
   const refusalLog = new Map<string, { at: number; suppressed: number }>();
   /**
-   * A local refusal: a specific message for Pi. The host log gets only the reason code, at most once per
-   * reason per minute with the count suppressed meanwhile, so the workload cannot flood it.
+   * A local refusal: a specific message for Pi. The host log gets the reason code, and for "format" which check
+   * failed (positions and sanitized field names, never values), at most once per reason per minute with the
+   * count suppressed meanwhile, so the workload cannot flood it.
    */
-  function refuse(status: number, reason: keyof typeof REFUSAL | "rate" | "history", message: string = REFUSAL[reason as keyof typeof REFUSAL]) {
+  function refuse(status: number, reason: keyof typeof REFUSAL | "rate" | "history", message: string = REFUSAL[reason as keyof typeof REFUSAL], detail?: string) {
     const now = Date.now();
     const last = refusalLog.get(reason);
     if (last && now - last.at < REFUSAL_LOG_MS) last.suppressed++;
     else {
-      log.info("restricted inference refused", { reason, ...(last?.suppressed && { suppressed: last.suppressed }) });
+      log.info("restricted inference refused", { reason, ...(detail && { detail }), ...(last?.suppressed && { suppressed: last.suppressed }) });
       refusalLog.set(reason, { at: now, suppressed: 0 });
     }
     return Response.json({ error: { message } }, { status });
@@ -175,7 +243,6 @@ export async function openRestrictedPlanTrial({ projectDir, model, profile, sign
       const parsed: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
       if (object(parsed) && Array.isArray(parsed.input) && parsed.input.length > MAX_INPUT_ITEMS) return refuse(413, "history", HISTORY_FULL);
       const turn = inputForPlan(parsed, model, limits.reasoningLevels ?? []);
-      if (!turn) return refuse(400, "format");
       if (!await active.live().catch(() => false) || lifetime.signal.aborted) {
         // Revoke now, but let this refusal reach Pi before the socket closes.
         close(true);
@@ -230,8 +297,9 @@ export async function openRestrictedPlanTrial({ projectDir, model, profile, sign
       });
       streaming = true;
       return new Response(stream, { headers: { "content-type": "text/event-stream", "cache-control": "no-store" } });
-    } catch {
-      return refuse(400, "format");
+    } catch (error) {
+      const detail = error instanceof UnsupportedRequest ? error.message : "request is not valid JSON";
+      return refuse(400, "format", `${REFUSAL.format} Failed check: ${detail}. If Pi was just updated, this version may not be supported yet.`, detail);
     } finally {
       if (!streaming) busy = false;
     }

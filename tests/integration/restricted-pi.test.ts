@@ -10,6 +10,7 @@ import { openRestrictedPlanTrial, type RestrictedPlanHost } from "../../src/serv
 import { createPlanApproval } from "../../src/chatgpt/approval";
 import { createTopLevelSession } from "../../src/server/session-create";
 import { SessionIdentityStore } from "../../src/server/session-identity";
+import { RestrictedGitGuard } from "../../src/server/restricted-git";
 
 const broker = ["debug", "release"].map(mode => resolve(import.meta.dir, `../../broker/target/${mode}/wolfpack-broker`)).find(p => existsSync(p));
 // Integration hosts need suitable *system* runtimes, not just a Node on PATH.
@@ -90,6 +91,9 @@ const fs = require('node:fs'), assert = require('node:assert/strict');
   assert.throws(() => fs.writeFileSync('node_modules/new.js', 'x'));
   assert(!Object.keys(process.env).some(k => k === 'HOST_ONLY' || k.startsWith('WOLFPACK_')));
   assert(!fs.readFileSync('/proc/1/environ').includes('fixture-marker'));
+  // A repository that existed at launch: host Git would run commands named in its config.
+  assert.throws(() => fs.writeFileSync('vendored/.git/config', 'oops'));
+  assert.throws(() => fs.renameSync('vendored/.git', 'vendored/moved'));
   // Not even the host shell's PWD: the sandbox must not learn host paths.
   assert(!fs.readFileSync('/proc/1/environ', 'utf8').includes(${JSON.stringify(root)}));
   assert.deepEqual(Object.keys(require('node:os').networkInterfaces()), ['lo']);
@@ -121,6 +125,8 @@ const fs = require('node:fs'), assert = require('node:assert/strict');
     await until(() => existsSync(socketPath));
     // A live control socket and a package-store file shared with outside: covered, not refused.
     linkSync(socketPath, `${projectDir}/unintended.sock`);
+    gitRoot(`${projectDir}/vendored`);
+    writeFileSync(`${projectDir}/vendored/.git/config`, "[core]\n");
     writeFileSync(`${root}/store.js`, "store");
     mkdirSync(`${projectDir}/node_modules/pkg`, { recursive: true });
     linkSync(`${root}/store.js`, `${projectDir}/node_modules/pkg/index.js`);
@@ -680,9 +686,12 @@ for (const protocol of ["completions", "responses"]) test.skipIf(!installedPi)(`
     await until(() => client.isConnected());
     const identities = new SessionIdentityStore(undefined, "memory");
     return new BrokerBackend(client, undefined, {
-      sessionIdentityStore: () => identities, restrictedPlanHost: client === owner ? plan?.host : undefined,
+      sessionIdentityStore: () => identities, restrictedPlanHost: client === owner ? plan?.host : undefined, restrictedGit: guard,
     });
   }
+  const disabled: string[] = [];
+  const guard = new RestrictedGitGuard({ directory: `${root}/restricted-git`,
+    live: async () => ownerBackend?.restrictedProjects(), notify: ({ heads }) => { disabled.push(...heads); } });
   let startup = "";
   async function turn(id: string, prompt: string, reply: string) {
     let output = "";
@@ -721,6 +730,10 @@ for (const protocol of ["completions", "responses"]) test.skipIf(!installedPi)(`
     // The catalog's context window, not Pi's 128k default for unknown models.
     if (plan) expect(startup).toContain("/272k");
     expect(readFileSync(`${projectDir}/edited.txt`, "utf8")).toBe("written by restricted Pi");
+    // Production wiring: this launch is guarded, and a repository that appears during it is disabled.
+    gitRoot(`${projectDir}/planted`);
+    await guard.check();
+    expect(disabled).toEqual(["planted/.git/HEAD.wolfpack-disabled"]);
     // The trial authority stays on its original control connection while a fresh viewer attaches.
     if (plan) await client.unsubscribe(sessionId);
     else client.close();
@@ -746,6 +759,7 @@ for (const protocol of ["completions", "responses"]) test.skipIf(!installedPi)(`
     await until(async () => !(await recovered.list()).length);
   } finally {
     ownerBackend?.handleBrokerDisconnected();
+    guard.stop();
     if (owner !== client) owner.close();
     client.close();
     proc.kill();

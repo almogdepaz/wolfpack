@@ -10,6 +10,7 @@ import type { EventBody } from "../broker/codec.js";
 import type { BrokerVersionInfo } from "../broker/hello.js";
 import { negotiateBrokerHandshake } from "../broker/handshake.js";
 import { createBrokerBackend, type BrokerBackend, type BrokerBackendOptions, type BrokerClientApi } from "./broker-backend.js";
+import { RestrictedGitGuard, type RestrictedGitNotice } from "./restricted-git.js";
 import { SessionIdentityStore } from "./session-identity.js";
 import { createChildEvents } from "./child-events.js";
 import { createSessionDeath } from "./session-death.js";
@@ -36,11 +37,13 @@ export function checkBrokerSocketExists(socketPath: string = defaultBrokerSocket
 }
 
 type SupervisedBroker = SessionBackend & PtyBackendMethods & SessionPromptBackendMethods & Pick<BrokerBackend,
-  "ingestEvent" | "revokeRestrictedPlan" | "handleBrokerConnected" | "handleBrokerDisconnected" | "handleReplayTruncated" | "handleResubscribeError">;
+  "ingestEvent" | "revokeRestrictedPlan" | "restrictedProjects" | "handleBrokerConnected" | "handleBrokerDisconnected" | "handleReplayTruncated" | "handleResubscribeError">;
 type SupervisorClient = BrokerClientApi & Pick<BrokerClient, "close" | "isConnected" | "start">;
 
 export interface BrokerSupervisorOptions extends Pick<BrokerBackendOptions, "childEvents" | "sessionDeath" | "viewerInput" | "claudeManagedSettingsDropIn"> {
   readonly start?: boolean;
+  /** Tells the owner about Git repositories a restricted session created in its project. */
+  readonly onRestrictedRepositories?: (notice: RestrictedGitNotice) => void;
   readonly events?: EventBus;
   readonly sessionIdentityStore?: () => SessionIdentityStore;
   readonly socketPath?: string;
@@ -65,6 +68,12 @@ export class BrokerSupervisor {
   private connectionGeneration = 0;
 
   private identityStore?: SessionIdentityStore;
+  /** Outlives broker reconnects; while the broker is unavailable it keeps checking and forgets nothing. */
+  private readonly restrictedGit = process.platform === "linux" ? new RestrictedGitGuard({
+    directory: join(WOLFPACK_DIR, "restricted-git"),
+    live: async () => this.isBrokerReady() ? this.broker?.restrictedProjects() : undefined,
+    notify: notice => this.options.onRestrictedRepositories?.(notice),
+  }) : undefined;
   private closed = false;
   readonly childEvents: ReturnType<typeof createChildEvents>;
   readonly sessionDeath: ReturnType<typeof createSessionDeath>;
@@ -85,6 +94,8 @@ export class BrokerSupervisor {
     }
     this.startBrokerClient();
     this._brokerAvailable = true;
+    // Also covers sessions, and projects still owed a final check, from before this server started.
+    this.restrictedGit?.resume();
     // Watchdog runs for the lifetime of the router so we recover from a
     // mid-life broker wedge (verifyBrokerHandshake tears the client down,
     // and the next tick brings it back).
@@ -151,6 +162,7 @@ export class BrokerSupervisor {
       restrictedPlanHost: process.platform === "linux" ? {
         directory: join(WOLFPACK_DIR, "chatgpt"), secrets: credentialStore(join(WOLFPACK_DIR, "chatgpt")), request: fetch,
       } : undefined,
+      restrictedGit: this.restrictedGit,
       claudeManagedSettingsDropIn: this.options.claudeManagedSettingsDropIn,
       sessionDeath: this.sessionDeath,
       viewerInput: this.viewerInput,
@@ -185,6 +197,7 @@ export class BrokerSupervisor {
 
   close(): void {
     this.closed = true;
+    this.restrictedGit?.stop();
     this.stopWatchdog?.();
     this.stopWatchdog = null;
     this.teardownBrokerClient();

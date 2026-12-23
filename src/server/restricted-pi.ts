@@ -246,13 +246,25 @@ function validCover(value: unknown): value is Cover {
  * Sockets, pipes and devices in the checkout are masked; files hard-linked outside it become read-only.
  * The scan only reads metadata on the host. The sandbox re-checks every cover, including identity.
  */
-async function scanProject(projectDir: string): Promise<Cover[]> {
+export async function scanProject(projectDir: string): Promise<{ covers: Cover[]; repositories: string[] }> {
   const output = await runHelper(["/usr/bin/python3", "-I", "-S", "-B", "-c", runtime, "scan", projectDir],
     "Restricted Pi could not check the project.");
-  let covers: unknown;
-  try { covers = JSON.parse(output); } catch { covers = undefined; }
+  let scan: { covers?: unknown; repositories?: unknown } = {};
+  try { scan = JSON.parse(output); } catch { /* refused below */ }
+  const { covers, repositories } = scan;
   requireSafe(Array.isArray(covers) && covers.every(validCover));
-  return covers;
+  requireSafe(Array.isArray(repositories) && repositories.every(id => typeof id === "string" && /^\d{1,20}:\d{1,20}$/.test(id)));
+  return { covers, repositories };
+}
+
+/** What a project contained at launch, by identity (`device:inode`): its own folder and nested repositories. */
+export interface ProjectBaseline { readonly root: string; readonly repositories: readonly string[] }
+
+/** Renames HEAD of every nested repository not in the baseline. See RestrictedGitGuard. */
+export async function disableRepositories(projectDir: string, { root, repositories }: ProjectBaseline):
+Promise<{ replaced: boolean; disabled: string[]; total: number; unchecked: number }> {
+  return JSON.parse(await runHelper(["/usr/bin/python3", "-I", "-S", "-B", "-c", runtime, "sweep", projectDir, root, JSON.stringify(repositories)],
+    "Restricted Pi could not check the project for new repositories."));
 }
 
 const MAX_TOOL_BYTES = 64 * 1024 * 1024;
@@ -418,12 +430,12 @@ async function restrictedSkills(owner: bigint, mounts: string[]): Promise<{ args
   return { args, names };
 }
 
-async function command(projectDir: string, binding?: LaunchBinding): Promise<string[]> {
+async function command(projectDir: string, binding?: LaunchBinding, admit?: (baseline: ProjectBaseline) => Promise<void>): Promise<string[]> {
   const { piPackageDir, modelSocket, model, mask, identity, gitProblem } = await loadPolicy(projectDir, binding);
   // The root .git is masked read-only; launching refuses layouts where that does not protect host Git.
   // The picker hint (restrictedPiConfigured) does not, so Start can show this reason.
   if (gitProblem) throw new RestrictedPiError(gitProblem);
-  const covers = await scanProject(projectDir);
+  const { covers, repositories } = await scanProject(projectDir);
   // Every mount point this launch requests; the sandbox refuses any other (bwrap adds its own fixed set).
   const system = [...requiredSystemDirs];
   for (const dir of optionalSystemDirs) if ((await lstat(dir).catch(() => undefined))?.isDirectory()) system.push(dir);
@@ -451,6 +463,8 @@ async function command(projectDir: string, binding?: LaunchBinding): Promise<str
     "--", "/usr/bin/python3", "-I", "-S", "-B", "-c", runtime, ...identity, JSON.stringify({ covers, mounts, skills: skills.names, limits: binding?.limits ?? {} }),
   ];
   await runHelper([...base, "check"], "Restricted Pi sandbox, checkout or model socket unavailable.");
+  // Only once every check passed, and before the broker can run Pi: later repositories are the session's own.
+  await admit?.({ root: identity[0], repositories });
   // --die-with-parent follows the *thread* that forked bwrap. The broker forks on a tokio blocking
   // thread that exits after 10 s idle, which killed live sessions. A single-threaded shell parent
   // lives exactly as long as the session: the broker's kill or a PTY hangup ends it, then bwrap's
@@ -460,9 +474,9 @@ async function command(projectDir: string, binding?: LaunchBinding): Promise<str
   return [env, clear, "/bin/sh", "-c", 'unset PWD; "$@"; exit $?', "sh", ...sandbox, "run", model, binding ? "openai-responses" : "openai-completions"];
 }
 
-export async function restrictedPiCommand(projectDir: string, binding?: LaunchBinding): Promise<string[]> {
+export async function restrictedPiCommand(projectDir: string, binding?: LaunchBinding, admit?: (baseline: ProjectBaseline) => Promise<void>): Promise<string[]> {
   try {
-    return await command(projectDir, binding);
+    return await command(projectDir, binding, admit);
   } catch (error) {
     if (error instanceof RestrictedPiError) throw error;
     throw new RestrictedPiError("Restricted Pi is unavailable. Check the server configuration and sandbox prerequisites.");

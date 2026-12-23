@@ -63,6 +63,7 @@ function createTestRouter(opts: { brokerMock?: MockBackend; backends?: MockBacke
     createBackend: () => Object.assign(opts.backends?.[backendIndex++] ?? brokerMock, {
       ingestEvent() {}, handleBrokerConnected() {}, handleBrokerDisconnected() {},
       revokeRestrictedPlan() { planAccess.abort(); },
+      async restrictedProjects() { return new Set<string>(); },
       handleReplayTruncated() {}, handleResubscribeError() {},
     }),
   });

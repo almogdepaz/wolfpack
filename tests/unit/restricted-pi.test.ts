@@ -508,7 +508,7 @@ ns['scan'].__globals__['files'] = swapped
 ns['scan'](project)
 `, runtime, project, root], { cwd: "/", env: {}, timeout: 5000 });
       expect(ran.exitCode, ran.stderr.toString()).toBe(0);
-      const covers: unknown = JSON.parse(ran.stdout.toString());
+      const { covers }: { covers: unknown } = JSON.parse(ran.stdout.toString());
       expect(covers).toEqual([
         { path: "node_modules", kind: "ro", type: "dir", id: `${before.dir.dev}:${before.dir.ino}` },
         { path: "z/creds.txt", kind: "ro", type: "file", id: `${before.file.dev}:${before.file.ino}` },

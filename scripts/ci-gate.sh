@@ -111,7 +111,7 @@ stage_restricted() {
   fi
   local log
   log=$(mktemp)
-  WOLFPACK_TEST_QUIET_MS=15000 bun test tests/integration/restricted-pi.test.ts tests/integration/restricted-plan.test.ts \
+  WOLFPACK_TEST_QUIET_MS=15000 bun test tests/integration/restricted-pi.test.ts tests/integration/restricted-plan.test.ts tests/integration/restricted-git.test.ts \
     tests/unit/restricted-pi.test.ts 2>&1 | tee "$log"
   # Count lines too: some environments print only the "N skip" total, not "(skip)" lines.
   if grep -q '^(skip)' "$log" || grep -Eq '^ *[1-9][0-9]* skip$' "$log"; then

@@ -73,7 +73,8 @@ import {
   supportsModelSelection,
 } from "../agent-kind.js";
 import { SHELL } from "./shell.js";
-import { RestrictedPiError, restrictedPiCommand, type RestrictedPlanBinding } from "./restricted-pi.js";
+import { RestrictedPiError, restrictedPiCommand, type ProjectBaseline, type RestrictedPlanBinding } from "./restricted-pi.js";
+import type { RestrictedGitGuard } from "./restricted-git.js";
 import { openApprovedPlan, type RestrictedPlanHost, type RestrictedPlanTrial } from "./restricted-plan.js";
 import { CLAUDE_INTEGRATION } from "../claude-integration.js";
 import { claudeTaskIntegrationState } from "../config.js";
@@ -144,6 +145,8 @@ export interface BrokerBackendOptions {
   /** Synthetic pre-provisioned trials are separate from operator-approved launches. */
   readonly restrictedPlanTrial?: RestrictedPlanTrial;
   readonly restrictedPlanHost?: RestrictedPlanHost;
+  /** Disables Git repositories a restricted session creates in its project. */
+  readonly restrictedGit?: RestrictedGitGuard;
   readonly claudeManagedSettingsDropIn?: ClaudeManagedSettingsDropIn;
   readonly childEvents?: ReturnType<typeof createChildEvents>;
   readonly sessionDeath?: ReturnType<typeof createSessionDeath>;
@@ -925,6 +928,12 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
     this.planTrial?.close();
   }
 
+  /** Projects with a live restricted session, from the broker's own table. */
+  async restrictedProjects(): Promise<Set<string>> {
+    const sessions = await this.brokerSessions();
+    return new Set(sessions.filter(s => s.alive && envValue(s.env, RESTRICTED_PI_ENV) === "1").map(s => s.cwd));
+  }
+
   restrictedPlanAccess(): RestrictedPlanAccess | undefined {
     const trial = this.planTrial;
     const sessionId = trial && !trial.closed ? trial.sessionId : undefined;
@@ -978,7 +987,12 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
     const binding = approved?.binding ?? trial?.claim();
     let created: BrokerSessionInfo | undefined;
     try {
-      const { session, agentCmd, agentKind } = await this.launchSession(name, cwd, cmd, loadSettings, options, binding);
+      const launch = (admit?: (baseline: ProjectBaseline) => Promise<void>) =>
+        this.launchSession(name, cwd, cmd, loadSettings, options, binding, admit);
+      const guard = options?.restricted ? this.options.restrictedGit : undefined;
+      const { session, agentCmd, agentKind } = await (guard
+        // The broker rejects a duplicate name before it spawns anything.
+        ? guard.launch(cwd, launch, error => error instanceof DuplicateSessionError) : launch());
       created = session;
       const identity = this.captureCreatedSession(session, cwd, agentKind, options);
       if (trial) {
@@ -1004,7 +1018,7 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
 
   private async launchSession(
     name: string, cwd: string, cmd: string | undefined, loadSettings: () => { agentCmd: string },
-    options?: SessionLaunchOptions, binding?: RestrictedPlanBinding,
+    options?: SessionLaunchOptions, binding?: RestrictedPlanBinding, admit?: (baseline: ProjectBaseline) => Promise<void>,
   ) {
     const agentCmd = cmd || loadSettings().agentCmd || AGENT_KIND.CLAUDE.id;
     const agentKind = options?.agentKind ?? inferAgentKind(agentCmd);
@@ -1012,7 +1026,7 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
     if (options?.restricted) {
       // The broker must exec the boundary itself, never a host login shell or fallback.
       launch = {
-        command: await restrictedPiCommand(cwd, binding),
+        command: await restrictedPiCommand(cwd, binding, admit),
         env: [["WOLFPACK_AGENT_KIND", agentKind], [RESTRICTED_PI_ENV, "1"]],
       };
     } else {

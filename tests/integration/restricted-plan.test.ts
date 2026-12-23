@@ -333,3 +333,40 @@ test("the model catalog is checked at most every 10 minutes, measured from the l
     expect(catalog()).toBe(2);
   } finally { setSystemTime(); }
 });
+
+test("an unsupported request names the condition that failed, to Pi and in the host log, never its content", async () => {
+  const lines: string[] = [];
+  const write = process.stdout.write.bind(process.stdout);
+  process.stdout.write = ((chunk: string | Uint8Array, ...rest: unknown[]) => {
+    if (String(chunk).includes("restricted inference refused")) { lines.push(String(chunk)); return true; }
+    return (write as (...args: unknown[]) => boolean)(chunk, ...rest);
+  }) as typeof process.stdout.write;
+  try {
+    const { trial, send, calls } = await fixture();
+    trial.activate(id, async () => true);
+    const call = { type: "function_call", id: "fc_1", call_id: "call_1", name: "read", arguments: "{}", status: "completed" };
+    const cases: [object, string][] = [
+      [{ text_verbosity: "low" }, 'request has unknown field "text_verbosity"'],
+      [{ ["x".repeat(500)]: 1 }, "request has unknown field"],
+      [{ model: "other" }, "request.model is not the approved model"],
+      [{ reasoning: { effort: "max" } }, "request.reasoning.effort is not listed for this model"],
+      [{ include: ["secret-content"] }, "request.include"],
+      [{ input: [{ ...tools, tools: [{ ...tool, strict: true }] }, user] }, 'input[0].tools[0] has unknown field "strict"'],
+      [{ input: [{ ...tools, tools: [{ ...tool, name: "grep" }] }, user] }, "input[0].tools[0].name"],
+      [{ input: [user, { type: "reasoning", id: "rs_1", encrypted_content: "secret-content" }] }, "input[1] has an unsupported type or role"],
+      [{ input: [tools, user, { ...call, status: "in_progress" }] }, "input[2].status"],
+      [{ input: [tools, user, call] }, "a tool call has no result"],
+      [{ input: [tools] }, "there is no user message"],
+      [{ input: [{ role: "user", content: [{ type: "input_image", image_url: "secret-content" }] }] }, "input[0].content[0]"],
+    ];
+    for (const [change, reason] of cases) {
+      const refused = await send({ ...body, ...change });
+      const { message } = (await refused.json()).error;
+      expect([refused.status, message]).toEqual([400, expect.stringContaining(reason)]);
+      expect(message).not.toContain("secret-content");
+      expect(message.length).toBeLessThan(400);
+    }
+    expect(calls).toHaveLength(0);
+    expect(JSON.parse(lines[0])).toMatchObject({ reason: "format", detail: 'request has unknown field "text_verbosity"' });
+  } finally { process.stdout.write = write; }
+});

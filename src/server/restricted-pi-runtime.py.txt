@@ -1,6 +1,6 @@
-# Embedded as data in the server binary. `scan` runs on the host before launch and reads metadata
-# only; everything else runs only after bwrap isolation.
-import errno, json, os, pty, re, select, shutil, socket, socketserver, stat, subprocess, sys, termios, threading, tty
+# Embedded as data in the server binary. On the host, `scan` reads metadata before launch and `sweep`
+# only renames HEAD of repositories created since; everything else runs only after bwrap isolation.
+import errno, json, os, pty, re, select, shutil, socket, socketserver, stat, subprocess, sys, termios, threading, time, tty
 
 MODEL_SOCKET = '/run/model.sock'
 NODE = '/usr/bin/node'
@@ -20,15 +20,27 @@ def show(path):
     return json.dumps(path if len(path) <= 80 else '...' + path[-77:])
 
 
-def files(root, skip_git, dirs_named=None):
+def is_repository(dirs, names):
+    """Whether a directory with these entries could be a repository, whatever its name. Broad on purpose."""
+    entries = {*dirs, *names}
+    return 'HEAD' in entries and ('commondir' in entries or {'objects', 'refs'} <= entries)
+
+
+def identity(fd):
+    s = os.fstat(fd)
+    return f'{s.st_dev}:{s.st_ino}'
+
+
+def files(root, skip_git, node_modules=None, repositories=None):
     """Every non-directory entry as (relative path, full path, lstat). Never follows symlinks.
-    With `dirs_named`, also records the walk-time identity of directories with that name."""
+    Records walk-time identities of node_modules directories and nested repositories when asked."""
     for directory, dirs, names, fd in os.fwalk(root, onerror=sys.exit):
         if skip_git and directory == root and '.git' in dirs:
             dirs.remove('.git')  # The launch masks it.
-        if dirs_named is not None and os.path.basename(directory) == 'node_modules':
-            s = os.fstat(fd)
-            dirs_named[os.path.relpath(directory, root)] = f'{s.st_dev}:{s.st_ino}'
+        if node_modules is not None and os.path.basename(directory) == 'node_modules':
+            node_modules[os.path.relpath(directory, root)] = identity(fd)
+        if repositories is not None and directory != root and is_repository(dirs, names):
+            repositories[os.path.relpath(directory, root)] = identity(fd)
         for name in names:
             if skip_git and directory == root and name == '.git':
                 continue
@@ -40,10 +52,11 @@ def scan(root):
     """Host, before launch: what the sandbox must cover so the writable checkout cannot reach outside.
     Sockets, pipes and devices are masked with /dev/null. A file hard-linked to one outside the project
     would let the workload write through to it, so it becomes read-only: the outermost node_modules that
-    holds it (package stores do this), otherwise the file itself. Identities are recorded during the walk,
+    holds it (package stores do this), otherwise the file itself. Nested repositories become read-only
+    too, because host Git runs commands named in their config. Identities are recorded during the walk,
     never by a later path lookup that could follow a swapped symlink; the sandbox refuses any mismatch."""
-    masks, links, ids, node_modules = [], {}, {}, {}
-    for path, _, s in files(root, True, node_modules):
+    masks, links, ids, node_modules, repositories = [], {}, {}, {}, {}
+    for path, _, s in files(root, True, node_modules, repositories):
         if stat.S_ISLNK(s.st_mode):
             continue
         if not stat.S_ISREG(s.st_mode):
@@ -53,7 +66,10 @@ def scan(root):
             ids[path] = f'{s.st_dev}:{s.st_ino}'
     # Every name of a shared file must be covered, not just the first one found.
     shared = [path for nlink, paths in links.values() if len(paths) != nlink for path in paths]
-    readonly = {}
+    if len(repositories) > MAX_COVERS:
+        sys.exit(f'Restricted Pi: too many nested Git repositories in the project (for example {show(next(iter(repositories)))}).'
+                 ' Pick another project.')
+    readonly = {path: ('dir', id) for path, id in repositories.items()}
     for path in shared:
         parts = path.split('/')
         top = next((i for i, part in enumerate(parts[:-1]) if part == 'node_modules'), None)
@@ -66,7 +82,7 @@ def scan(root):
             readonly[folder] = ('dir', node_modules[folder])
     chosen = sorted(p for p in readonly if not any(p.startswith(q + '/') for q in readonly))
     if len(chosen) > MAX_COVERS:
-        sys.exit(f'Restricted Pi: too many files are hard-linked outside the project (for example {show(shared[0])}).'
+        sys.exit(f'Restricted Pi: too many files are hard-linked outside the project (for example {show((shared or chosen)[0])}).'
                  ' Reinstall them as copies, or pick another project.')
     if len(masks) > MAX_COVERS:
         sys.exit(f'Restricted Pi: too many sockets or special files in the project (for example {show(masks[0])}).'
@@ -74,10 +90,61 @@ def scan(root):
     covers = [{'path': path, 'kind': 'ro', 'type': readonly[path][0], 'id': readonly[path][1]} for path in chosen]
     # Masks are mounted after read-only covers, so they also apply inside them.
     covers += [{'path': path, 'kind': 'mask'} for path in masks]
-    output = json.dumps(covers)
+    output = json.dumps({'covers': covers, 'repositories': list(repositories.values())})
     if len(output) > MAX_SPEC_BYTES:
         sys.exit('Restricted Pi: the project needs too many covers. Remove sockets or hard-linked files, or pick another project.')
     print(output)
+
+
+def git_accepts(fd):
+    """Asks host Git whether this open directory is a repository. This only validates the layout; it reads
+    no config and runs no hooks. Never imitate Git's rules here: ordinary files can look similar."""
+    return subprocess.run(['/usr/bin/git', 'rev-parse', '--resolve-git-dir', f'/proc/self/fd/{fd}'], pass_fds=[fd], cwd='/',
+                          env={'PATH': '/usr/bin:/bin', 'HOME': '/', 'GIT_CONFIG_NOSYSTEM': '1'}, stdin=subprocess.DEVNULL,
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5).returncode == 0
+
+
+def sweep(root, expected, known):
+    """Host, during and after a session: renames HEAD of every repository not in `known` (identities), so
+    host Git no longer reads its config. Works only on the admitted project folder itself, and each rename
+    uses the directory opened by the walk, so a replaced path or swapped symlink cannot redirect it.
+    The root .git is masked in the sandbox and skipped here."""
+    disabled, unchecked, deadline = [], 0, time.monotonic() + 20
+
+    def failed(error):
+        nonlocal unchecked
+        unchecked += error.errno not in (errno.ENOENT, errno.ENOTDIR)
+
+    try:
+        top = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except (FileNotFoundError, NotADirectoryError):
+        top = None
+    if top is None or identity(top) != expected:
+        print(json.dumps({'replaced': True, 'disabled': [], 'total': 0, 'unchecked': 0}))
+        return
+    for directory, dirs, names, fd in os.fwalk('.', onerror=failed, dir_fd=top):
+        if directory == '.':
+            if '.git' in dirs:
+                dirs.remove('.git')
+            continue
+        if not is_repository(dirs, names):
+            continue
+        if identity(fd) in known:
+            dirs.clear()  # Read-only in the sandbox.
+            continue
+        name = 'HEAD.wolfpack-disabled'
+        entries = {*dirs, *names}
+        while name in entries:
+            name += '-'
+        try:
+            if time.monotonic() > deadline:
+                unchecked += 1  # Report, before the caller's own time limit discards everything.
+            elif git_accepts(fd):
+                os.rename('HEAD', name, src_dir_fd=fd, dst_dir_fd=fd)
+                disabled.append(os.path.relpath(os.path.join(directory, name), '.'))
+        except (OSError, subprocess.SubprocessError):
+            unchecked += 1
+    print(json.dumps({'replaced': False, 'disabled': disabled[:100], 'total': len(disabled), 'unchecked': unchecked}))
 
 
 def no_symlink_components(root, path):
@@ -288,6 +355,9 @@ def relay(child, master):
 if __name__ == '__main__':
     if sys.argv[1] == 'scan':
         scan(sys.argv[2])
+        sys.exit(0)
+    if sys.argv[1] == 'sweep':
+        sweep(sys.argv[2], sys.argv[3], set(json.loads(sys.argv[4])))
         sys.exit(0)
     check_mounts()
     if sys.argv[5] == 'check':
