@@ -183,6 +183,22 @@ describe.skipIf(process.platform !== "linux")("restricted Pi policy", () => {
     }
   });
 
+  sandboxTest("a named pipe where a tool should be is skipped at once, not waited on", async () => {
+    const env = { WOLFPACK_DIR: process.env.WOLFPACK_DIR, PI_CODING_AGENT_DIR: process.env.PI_CODING_AGENT_DIR };
+    process.env.WOLFPACK_DIR = `${root}/state`;
+    process.env.PI_CODING_AGENT_DIR = `${root}/agent`;
+    try {
+      mkdirSync(`${root}/agent/bin`, { recursive: true });
+      expect(Bun.spawnSync(["/usr/bin/mkfifo", `${root}/agent/bin/rg`]).exitCode).toBe(0);
+      // No writer ever opens the pipe; preparing the launch must not block on it.
+      const argv = await Promise.race([restrictedPiCommand(project), Bun.sleep(5000).then(() => undefined)]);
+      expect(argv).toBeDefined();
+      expect(argv!.join(" ")).not.toContain("/opt/tools/rg");
+    } finally {
+      for (const [key, value] of Object.entries(env)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
+    }
+  });
+
   sandboxTest("copies Pi's own fd and ripgrep into a private store and runs them in the sandbox; skips unsafe ones", async () => {
     const env = { WOLFPACK_DIR: process.env.WOLFPACK_DIR, PI_CODING_AGENT_DIR: process.env.PI_CODING_AGENT_DIR };
     process.env.WOLFPACK_DIR = `${root}/state`;
@@ -521,3 +537,17 @@ print(json.dumps([ns['pi_model']('gpt-lab', json.loads(sys.argv[2])), ns['pi_set
   ]);
   expect(entry({})).toEqual([{ id: "gpt-lab" }, {}]);
 });
+
+test.skipIf(!existsSync("/usr/bin/python3"))("the model is told which common tools the sandbox lacks, and not to install them", () => {
+  const runtime = resolve(import.meta.dir, "../../src/server/restricted-pi-runtime.py.txt");
+  const run = Bun.spawnSync(["/usr/bin/python3", "-ISB", "-c", String.raw`
+import json, runpy, sys
+ns = runpy.run_path(sys.argv[1])
+print(json.dumps([ns['COMMON_TOOLS'], ns['sandbox_note'](['cc', 'bun'])]))
+`, runtime], { cwd: "/", env: {} });
+  const [tools, note] = JSON.parse(run.stdout.toString());
+  expect(tools).toEqual(expect.arrayContaining(["awk", "cc", "make", "git", "bun", "rg"]));
+  expect(note).toContain("not available: cc, bun");
+  expect(note).toContain("no network access");
+});
+

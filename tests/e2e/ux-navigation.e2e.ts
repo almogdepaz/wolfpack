@@ -932,7 +932,8 @@ test("project picker starts ChatGPT Pi with an inline model choice and one confi
   await model.selectOption("second");
   await expect(page.locator("#chatgpt-launch")).toContainText("Pi can edit or delete files in alpha");
   // The account the models came from is shown, and Start uses exactly that one.
-  await expect(page.locator("#chatgpt-launch")).toContainText("ChatGPT profile work");
+  await expect(page.locator("#chatgpt-launch")).toContainText("Using ChatGPT plan, profile work (Manage usage).");
+  await expect(page.locator("#chatgpt-launch").getByRole("link", { name: "Manage usage" })).toHaveAttribute("href", "https://chatgpt.com/settings/usage");
   // Pi's edits are live: whatever runs them later on the host runs them unsandboxed.
   await expect(page.locator("#chatgpt-launch")).toContainText("Review its changes before you build, test or run Git on this host.");
   expect(chatgpt.slice(loaded)).toEqual([{ action: "models" }]);

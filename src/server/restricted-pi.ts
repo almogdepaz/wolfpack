@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm } from "node:fs/promises";
+import { constants } from "node:fs";
+import { chmod, lstat, mkdir, mkdtemp, open, readdir, readFile, realpath, rename, rm } from "node:fs/promises";
 import type { ModelLimits } from "../chatgpt/models.js";
 import { writePrivateFile } from "../persistence.js";
 import { homedir } from "node:os";
@@ -11,7 +12,13 @@ import runtime from "./restricted-pi-runtime.py.txt" with { type: "text" };
 
 export class RestrictedPiError extends Error {}
 
-const systemDirs = ["/usr/bin", "/usr/lib", "/usr/lib64", "/usr/share/terminfo"];
+const requiredSystemDirs = ["/usr/bin", "/usr/lib", "/usr/lib64", "/usr/share/terminfo"];
+/**
+ * Mounted read-only when present, so common build and text tools work: /etc/alternatives holds the
+ * awk, cc, c++ and vi links in /usr/bin; /usr/libexec holds compiler stages; /usr/include, C headers.
+ */
+const optionalSystemDirs = ["/etc/alternatives", "/usr/libexec", "/usr/include"];
+const systemDirs = [...requiredSystemDirs, ...optionalSystemDirs];
 
 function requireSafe(condition: unknown): asserts condition {
   if (!condition) throw new RestrictedPiError("Restricted Pi configuration or project is unsafe or invalid.");
@@ -248,8 +255,32 @@ async function scanProject(projectDir: string): Promise<Cover[]> {
   return covers;
 }
 
-const SEARCH_TOOLS = ["rg", "fd"] as const;
 const MAX_TOOL_BYTES = 64 * 1024 * 1024;
+
+/** The bytes of an owner-only-writable executable regular file, read through one non-following descriptor. */
+async function readOwnedExecutable(path: string, owner: bigint, limit: number): Promise<Buffer | undefined> {
+  // O_NONBLOCK: a named pipe in place of a tool must not wait for a writer before the type check refuses it.
+  const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const stat = await handle.stat({ bigint: true });
+    if (!stat.isFile() || stat.uid !== owner || (stat.mode & 0o022n) !== 0n || (stat.mode & 0o100n) === 0n
+      || stat.size > BigInt(limit)) return undefined;
+    const bytes = Buffer.alloc(Number(stat.size));
+    let offset = 0;
+    while (offset < bytes.length) {
+      const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset);
+      if (bytesRead === 0) return undefined;
+      offset += bytesRead;
+    }
+    // Grown since the check: refuse rather than copy a different file than the one checked.
+    if ((await handle.read(Buffer.alloc(1), 0, 1, offset)).bytesRead !== 0) return undefined;
+    return bytes;
+  } finally {
+    await handle.close();
+  }
+}
+/** Bun is a single ~80 MB executable. */
+const MAX_BUN_BYTES = 256 * 1024 * 1024;
 
 /**
  * Pi downloads ripgrep and fd into its own bin folder, which stays hidden from the sandbox. Mount a
@@ -258,6 +289,12 @@ const MAX_TOOL_BYTES = 64 * 1024 * 1024;
  */
 async function searchTools(owner: bigint, mounts: string[]): Promise<string[]> {
   const source = join(process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent"), "bin");
+  // Bun from the server's PATH (the login-shell PATH under the managed service), copied the same way.
+  const bun = Bun.which("bun", { PATH: process.env.PATH ?? "" });
+  const tools: [name: string, path: string, limit: number][] = [
+    ["rg", join(source, "rg"), MAX_TOOL_BYTES], ["fd", join(source, "fd"), MAX_TOOL_BYTES],
+    ...(bun ? [["bun", await realpath(bun).catch(() => bun), MAX_BUN_BYTES] as [string, string, number]] : []),
+  ];
   const store = join(resolveWolfpackDir(), "restricted-tools");
   try {
     await mkdir(store, { recursive: true, mode: 0o700 });
@@ -267,13 +304,11 @@ async function searchTools(owner: bigint, mounts: string[]): Promise<string[]> {
     return [];
   }
   const args: string[] = [];
-  for (const name of SEARCH_TOOLS) {
+  for (const [name, path, limit] of tools) {
     try {
-      const path = join(source, name);
-      const stat = await lstat(path, { bigint: true });
-      if (!stat.isFile() || stat.uid !== owner || (stat.mode & 0o022n) !== 0n || (stat.mode & 0o100n) === 0n
-        || stat.size > BigInt(MAX_TOOL_BYTES)) continue;
-      const bytes = await readFile(path);
+      // Check and read one opened file, never the path twice: a link or a swap after the check is refused.
+      const bytes = await readOwnedExecutable(path, owner, limit);
+      if (!bytes) continue;
       const copy = join(store, `${name}-${createHash("sha256").update(bytes).digest("hex").slice(0, 32)}`);
       const digest = (data: Uint8Array) => createHash("sha256").update(data).digest("hex").slice(0, 32);
       const existing = await lstat(copy, { bigint: true }).catch(() => undefined);
@@ -390,9 +425,11 @@ async function command(projectDir: string, binding?: LaunchBinding): Promise<str
   if (gitProblem) throw new RestrictedPiError(gitProblem);
   const covers = await scanProject(projectDir);
   // Every mount point this launch requests; the sandbox refuses any other (bwrap adds its own fixed set).
+  const system = [...requiredSystemDirs];
+  for (const dir of optionalSystemDirs) if ((await lstat(dir).catch(() => undefined))?.isDirectory()) system.push(dir);
   const nested = nestedMounts(await readFile("/proc/self/mountinfo", "utf8"),
-    [...systemDirs.map(dir => [dir, dir] as const), [piPackageDir, "/opt/pi"] as const]);
-  const mounts = [...systemDirs, ...nested, "/opt/pi", "/run/model.sock", "/project", "/project/.git"];
+    [...system.map(dir => [dir, dir] as const), [piPackageDir, "/opt/pi"] as const]);
+  const mounts = [...system, ...nested, "/opt/pi", "/run/model.sock", "/project", "/project/.git"];
   const tools = await searchTools(BigInt(process.geteuid!()), mounts);
   const skills = await restrictedSkills(BigInt(process.geteuid!()), mounts);
   // Read-only covers first; masks after them so a socket inside a read-only tree is masked too.
@@ -404,7 +441,7 @@ async function command(projectDir: string, binding?: LaunchBinding): Promise<str
     // Keep bwrap's PID 1 reaper: --as-pid-1 can lose parent-death teardown on exec.
     "/usr/bin/env", "-i", "/usr/bin/bwrap", "--unshare-all", "--unshare-user", "--disable-userns",
     "--cap-drop", "ALL", "--new-session", "--die-with-parent", "--clearenv",
-    ...systemDirs.flatMap(dir => ["--ro-bind", dir, dir]),
+    ...system.flatMap(dir => ["--ro-bind", dir, dir]),
     "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64",
     "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--tmpfs", "/home/pi",
     "--setenv", "HOME", "/home/pi", "--setenv", "PATH", "/opt/tools:/usr/bin:/bin", "--setenv", "LANG", "C.UTF-8",

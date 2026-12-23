@@ -24,7 +24,7 @@
  */
 import type { ClaudeManagedSettingsDropIn } from "../claude-integration.js";
 import { createViewerInput } from "./viewer-input.js";
-import { DuplicateSessionError, SESSION_KILL_DISPOSITION, UnsupportedTerminalKeyError } from "./backend-contract.js";
+import { DuplicateSessionError, SESSION_KILL_DISPOSITION, UnsupportedTerminalKeyError, type RestrictedPlanAccess } from "./backend-contract.js";
 import type {
   CapturePaneOptions,
   SessionKillDisposition,
@@ -923,6 +923,21 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
   revokeRestrictedPlan(): void {
     this.pendingPlan?.abort();
     this.planTrial?.close();
+  }
+
+  restrictedPlanAccess(): RestrictedPlanAccess | undefined {
+    const trial = this.planTrial;
+    const sessionId = trial && !trial.closed ? trial.sessionId : undefined;
+    if (!trial || !sessionId) return undefined;
+    const session = this.idToInfo.get(sessionId)?.name;
+    return { sessionId, ...(session && { session }), model: trial.model, profile: trial.profile };
+  }
+
+  stopRestrictedPlan(sessionId: string, graceful = false): boolean {
+    const trial = this.planTrial;
+    if (!trial || trial.closed || trial.sessionId !== sessionId) return false;
+    trial.close(graceful);
+    return true;
   }
 
   private async claimPlan(cwd: string, id: string) {

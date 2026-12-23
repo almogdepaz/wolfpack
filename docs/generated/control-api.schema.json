@@ -1651,7 +1651,7 @@
         "$id": "wolfpack:control-api:http:chatGPTSettings:request",
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "title": "chatGPTSettings request",
-        "description": "Same-origin browser only (not an access-control boundary); Linux host. Sign-in, status, models, one picker launch approval and disconnect for the connected profile; 16 KiB maximum.",
+        "description": "Same-origin browser only (not an access-control boundary); Linux host. Sign-in, status, models, model access status and stop, one picker launch approval and disconnect. logout and launch act on the profile the page showed; 16 KiB maximum.",
         "oneOf": [
           {
             "type": "object",
@@ -1718,7 +1718,7 @@
                 "enum": [
                   "status",
                   "models",
-                  "logout"
+                  "access"
                 ]
               }
             },
@@ -1731,7 +1731,45 @@
             "type": "object",
             "properties": {
               "action": {
+                "const": "logout"
+              },
+              "profile": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_-]{0,31}$"
+              }
+            },
+            "required": [
+              "action",
+              "profile"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "action": {
+                "const": "stop"
+              },
+              "sessionId": {
+                "type": "string",
+                "description": "Exact broker UUID of the session whose model access to end; its terminal keeps running."
+              }
+            },
+            "required": [
+              "action",
+              "sessionId"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "action": {
                 "const": "launch"
+              },
+              "profile": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_-]{0,31}$"
               },
               "project": {
                 "$ref": "#/$defs/ProjectName"
@@ -1745,6 +1783,7 @@
             },
             "required": [
               "action",
+              "profile",
               "project",
               "model",
               "confirm"
@@ -1785,6 +1824,10 @@
               "status": {
                 "type": "string"
               },
+              "summary": {
+                "type": "string",
+                "description": "Host-worded line for a connected profile."
+              },
               "message": {
                 "type": "string"
               }
@@ -1792,6 +1835,65 @@
             "required": [
               "profile",
               "status"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "access": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "sessionId": {
+                        "type": "string"
+                      },
+                      "session": {
+                        "type": "string"
+                      },
+                      "model": {
+                        "type": "string"
+                      },
+                      "profile": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "sessionId",
+                      "model",
+                      "profile"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "access",
+              "message"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "stopped": {
+                "type": "boolean"
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "stopped",
+              "message"
             ],
             "additionalProperties": false
           },

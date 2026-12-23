@@ -7,9 +7,13 @@ interface Reply {
   message?: string;
   profile?: string;
   status?: string;
+  /** Host-worded account line for a connected profile; absent when signed out. */
+  summary?: string;
   models?: string[];
   id?: string;
   model?: string;
+  access?: { sessionId: string; session?: string; model: string; profile: string } | null;
+  stopped?: boolean;
 }
 
 /** Same-origin ChatGPT request to this host. Rejects with the host's message on failure. */
@@ -23,13 +27,6 @@ export async function chatgptRequest(body: object): Promise<Reply> {
   return reply;
 }
 
-const CONNECTED: Record<string, string> = {
-  saved: "Connected as {profile}.",
-  expired: "Connected as {profile}.",
-  "plan-disabled": "{profile} is signed in without plan access. Enable plan use to allow it.",
-  "refresh-uncertain": "{profile}: renewal could not be confirmed. Disconnect, remove Wolfpack in ChatGPT settings, then sign in again.",
-};
-
 /** The sign-in attempt key stays in this page, never storage, navigation or terminal input. */
 export function bindChatGPTSettings(): void {
   const panel = document.querySelector<HTMLFieldSetElement>("#settings-chatgpt")!;
@@ -42,6 +39,23 @@ export function bindChatGPTSettings(): void {
   let key: string | undefined;
   /** The profile this page shows; Disconnect acts on it even if another tab connects a different one. */
   let shown: string | undefined;
+  /** The session whose model access this page shows; Stop acts on exactly it. */
+  let accessSession: string | undefined;
+
+  /** Which restricted session has ChatGPT model access (the host words the line); unknown on failure. */
+  let reads = 0;
+  // Only the newest read may update the line: an older, slower reply must not hide Stop.
+  const refreshAccess = refreshChatGPTAccess = (read = ++reads) => chatgptRequest({ action: "access" }).then(({ access, message }) => {
+    if (read !== reads) return;
+    accessSession = access?.sessionId;
+    field("access").textContent = message ?? "";
+    field("stop").hidden = !access;
+  }, () => {
+    if (read !== reads) return;
+    accessSession = undefined;
+    field("access").textContent = "Model access: unknown.";
+    field("stop").hidden = true;
+  });
 
   function step(name: "start" | "return" | "plan") {
     for (const id of ["start", "return", "plan"]) field(id).hidden = name !== id;
@@ -51,14 +65,14 @@ export function bindChatGPTSettings(): void {
   }
 
   function show(reply: Reply) {
-    const text = reply.status && CONNECTED[reply.status];
+    const text = reply.summary;
     if (!text) return step("start");
     step("plan");
     shown = reply.profile;
     // Enable plan use consents again for this profile; disconnecting first would drop its registration.
     if (shown) profile.value = shown;
     field("enable").hidden = reply.status !== "plan-disabled";
-    field("connected").textContent = text.replace("{profile}", reply.profile || "");
+    field("connected").textContent = text;
   }
 
   async function run(action: string): Promise<void> {
@@ -69,7 +83,7 @@ export function bindChatGPTSettings(): void {
     panel.disabled = true;
     status.textContent = action === "status" ? "" : "Working…";
     const data = action === "begin" ? { profile: profile.value } : action === "finish" ? { key, callback: callback.value }
-      : action === "cancel" ? { key } : action === "logout" ? { profile: shown } : {};
+      : action === "cancel" ? { key } : action === "logout" ? { profile: shown } : action === "stop" ? { sessionId: accessSession } : {};
     callback.value = "";
     try {
       const reply = await chatgptRequest({ action, ...data });
@@ -80,6 +94,8 @@ export function bindChatGPTSettings(): void {
         link.href = reply.url;
         popup?.location.replace(reply.url);
       } else if (action === "cancel") step("start");
+      else if (action === "stop") await refreshAccess();
+      else if (action === "logout") { show(reply); void refreshAccess(); }
       else show(reply);
     } catch (error) {
       popup?.close();
@@ -95,4 +111,8 @@ export function bindChatGPTSettings(): void {
     if (!panel.disabled && event.target instanceof HTMLButtonElement) void run(event.target.value);
   };
   void run("status");
+  void refreshAccess();
 }
+
+/** Settings calls this each time it opens: a session may have gained or lost access since. */
+export let refreshChatGPTAccess = (): Promise<void> => Promise.resolve();

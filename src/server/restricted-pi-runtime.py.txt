@@ -1,6 +1,6 @@
 # Embedded as data in the server binary. `scan` runs on the host before launch and reads metadata
 # only; everything else runs only after bwrap isolation.
-import errno, json, os, pty, re, select, socket, socketserver, stat, subprocess, sys, termios, threading, tty
+import errno, json, os, pty, re, select, shutil, socket, socketserver, stat, subprocess, sys, termios, threading, tty
 
 MODEL_SOCKET = '/run/model.sock'
 NODE = '/usr/bin/node'
@@ -180,6 +180,15 @@ def pi_model(model, limits):
     return entry
 
 
+COMMON_TOOLS = ('awk', 'sed', 'grep', 'diff', 'tar', 'git', 'make', 'cc', 'python3', 'node', 'npm', 'bun', 'rg', 'fd')
+
+
+def sandbox_note(missing):
+    """System-prompt note listing tools this sandbox lacks. It has no network, so installs fail."""
+    return ('Restricted sandbox: these commands are not available: ' + ', '.join(missing)
+            + '. There is no network access, so do not try to install them; use what is available.')
+
+
 def pi_settings(limits):
     """Start at the catalog's default reasoning level."""
     default = limits.get('defaultReasoning')
@@ -189,10 +198,36 @@ def pi_settings(limits):
 
 # This is a byte bridge, NOT an authorization layer. The whole inference socket
 # is deliberately accessible to the workload. No host TCP destination exists.
+# Provider-neutral: the same relay serves ChatGPT plan sessions and configured local models.
+ENDED = ('Model access for this session has ended: the Wolfpack server restarted or stopped it. '
+         'Start a new session; this conversation does not carry over.')
+
+
 class Bridge(socketserver.BaseRequestHandler):
+    def ended(self):
+        """The host socket is gone. Answer Pi with the reason instead of resetting its connection."""
+        body = json.dumps({'error': {'message': ENDED}}).encode()
+        try:
+            self.request.sendall(b'HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\n'
+                                 b'Connection: close\r\nContent-Length: %d\r\n\r\n' % len(body) + body)
+            self.request.shutdown(socket.SHUT_WR)
+            # Drain the unread request (bounded), so closing does not reset the reply away.
+            self.request.settimeout(2)
+            received = 0
+            while received < 8 * 1024 * 1024:
+                data = self.request.recv(65536)
+                if not data:
+                    break
+                received += len(data)
+        except OSError:
+            pass
+
     def handle(self):
         with socket.socket(socket.AF_UNIX) as upstream:
-            upstream.connect(MODEL_SOCKET)
+            try:
+                upstream.connect(MODEL_SOCKET)
+            except OSError:
+                return self.ended()
             peers = {upstream: self.request, self.request: upstream}
             while peers:
                 for src in select.select(list(peers), [], [])[0]:
@@ -292,7 +327,10 @@ if __name__ == '__main__':
         termios.tcsetwinsize(0, size)
         # Only skills the host copied and mounted read-only; discovered skills stay off.
         skills = [arg for name in json.loads(sys.argv[4]).get('skills', []) for arg in ('--skill', f'/opt/skills/{name}')]
-        os.execv(NODE, [NODE, CLI, '--offline', '--no-session', '--no-approve', '--no-extensions', '--no-mcp',
+        # Tell the model what is missing, so it does not spend requests trying tools or installs.
+        missing = [tool for tool in COMMON_TOOLS if not shutil.which(tool, path='/opt/tools:/usr/bin:/bin')]
+        note = ['--append-system-prompt', sandbox_note(missing)] if missing else []
+        os.execv(NODE, [NODE, CLI, *note, '--offline', '--no-session', '--no-approve', '--no-extensions', '--no-mcp',
                         '--no-skills', '--no-themes', '--no-context-files', '--no-prompt-templates', *skills,
                         '--provider', 'restricted', '--model', model])
 

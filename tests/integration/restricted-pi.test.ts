@@ -286,6 +286,112 @@ test.skipIf(!supported)("a project without its own root .git is refused until it
   }
 });
 
+// Common build and text tools must work in the sandbox, so the model does not burn requests on workarounds.
+const buildTools = ["/usr/bin/cc", "/usr/bin/make", "/usr/bin/awk"].every(path => existsSync(path)) && Bun.which("bun");
+test.skipIf(!supported || !buildTools)("a C project builds and runs with cc and make, and awk and Bun work inside the sandbox", async () => {
+  const root = mkdtempSync("/tmp/wp-rpi-tools-");
+  const projectDir = `${root}/checkout`;
+  const piPackageDir = `${root}/package`;
+  const modelSocket = `${root}/inference.sock`;
+  const socketPath = `${root}/broker.sock`;
+  const config = `${root}/private.json`;
+  const original = process.env.WOLFPACK_RESTRICTED_PI_CONFIG;
+  process.env.WOLFPACK_RESTRICTED_PI_CONFIG = config;
+  const endpoint = Bun.serve({ unix: modelSocket, fetch: () => new Response("unused", { status: 403 }) });
+  const proc = privateBroker(root, socketPath);
+  const client = new BrokerClient({ socketPath });
+  try {
+    gitRoot(projectDir);
+    writeFileSync(`${projectDir}/main.c`, "#include <stdio.h>\nint main(void) { puts(\"c-ok\"); return 0; }\n");
+    writeFileSync(`${projectDir}/Makefile`, "main: main.c\n\tcc -o main main.c\n");
+    mkdirSync(`${piPackageDir}/dist/bundle`, { recursive: true });
+    writeFileSync(config, JSON.stringify({ projectDir, piPackageDir, modelSocket, model: "sample/local-model" }), { mode: 0o600 });
+    writeFileSync(`${piPackageDir}/dist/bundle/cli.js`, `
+const { execSync } = require('node:child_process');
+const run = command => { try { return execSync(command, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim(); } catch (e) { return 'FAILED ' + command + ': ' + String(e.stderr || e.message).slice(0, 300); } };
+console.log('tools: ' + JSON.stringify([run('make -s && ./main'), run("echo a b | awk '{print $2}'"), run('bun -e "console.log(40 + 2)"')]));
+setInterval(() => {}, 1000);`);
+    await until(() => existsSync(socketPath));
+    client.start();
+    await until(() => client.isConnected());
+    const response = await client.request("create_session", {
+      command: await restrictedPiCommand(projectDir), name: "tools", cwd: projectDir, env: [], cols: 200, rows: 24,
+    });
+    const id = (response.payload?.session as { id: string }).id;
+    let output = "";
+    client.subscribeOutput(id, f => { output += Buffer.from(f.data).toString(); });
+    await client.subscribe(id, { sinceSeq: 0n });
+    await until(() => output.includes("tools: ")).catch(e => { throw Error(`${e}: ${output}`); });
+    await until(() => /tools: \[.*\]/.test(Bun.stripANSI(output)));
+    expect(JSON.parse(/tools: (\[.*\])/.exec(Bun.stripANSI(output))![1])).toEqual(["c-ok", "b", "42"]);
+    await client.request("kill_session", { session_id: id, signal: 1 });
+  } finally {
+    client.close();
+    proc.kill();
+    await proc.exited;
+    await endpoint.stop(true);
+    if (original === undefined) delete process.env.WOLFPACK_RESTRICTED_PI_CONFIG;
+    else process.env.WOLFPACK_RESTRICTED_PI_CONFIG = original;
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 30000);
+
+// After a server restart the host socket is gone; Pi must get a reason, not a reset connection.
+test.skipIf(!supported)("when the host's model socket is gone, Pi gets a 503 that says model access ended", async () => {
+  const root = mkdtempSync("/tmp/wp-rpi-ended-");
+  const projectDir = `${root}/checkout`;
+  const piPackageDir = `${root}/package`;
+  const modelSocket = `${root}/inference.sock`;
+  const socketPath = `${root}/broker.sock`;
+  const config = `${root}/private.json`;
+  const original = process.env.WOLFPACK_RESTRICTED_PI_CONFIG;
+  process.env.WOLFPACK_RESTRICTED_PI_CONFIG = config;
+  const endpoint = Bun.serve({ unix: modelSocket, fetch: () => new Response("unused", { status: 403 }) });
+  const proc = privateBroker(root, socketPath);
+  const client = new BrokerClient({ socketPath });
+  try {
+    gitRoot(projectDir);
+    mkdirSync(`${piPackageDir}/dist/bundle`, { recursive: true });
+    writeFileSync(config, JSON.stringify({ projectDir, piPackageDir, modelSocket, model: "sample/local-model" }), { mode: 0o600 });
+    writeFileSync(`${piPackageDir}/dist/bundle/cli.js`, `
+const cfg = require(process.env.HOME + '/.pi/agent/models.json');
+const { baseUrl } = Object.values(cfg.providers)[0];
+console.log('ready');
+process.stdin.on('data', async () => {
+  try {
+    const response = await fetch(baseUrl + '/responses', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+    console.log('reply ' + response.status + ' ' + (await response.text()));
+  } catch (e) { console.log('reply error ' + e.message); }
+});`);
+    await until(() => existsSync(socketPath));
+    client.start();
+    await until(() => client.isConnected());
+    const response = await client.request("create_session", {
+      command: await restrictedPiCommand(projectDir), name: "ended", cwd: projectDir, env: [], cols: 200, rows: 24,
+    });
+    const id = (response.payload?.session as { id: string }).id;
+    let output = "";
+    client.subscribeOutput(id, f => { output += Buffer.from(f.data).toString(); });
+    await client.subscribe(id, { sinceSeq: 0n });
+    await until(() => output.includes("ready"));
+    await endpoint.stop(true);
+    rmSync(modelSocket, { force: true });
+    client.writeInput(id, Buffer.from("go\r"));
+    await until(() => output.includes("reply ")).catch(e => { throw Error(`${e}: ${output}`); });
+    expect(Bun.stripANSI(output)).toMatch(/reply 503 .*Model access for this session has ended/);
+    expect(Bun.stripANSI(output)).not.toMatch(/ChatGPT/);
+    await client.request("kill_session", { session_id: id, signal: 1 });
+  } finally {
+    client.close();
+    proc.kill();
+    await proc.exited;
+    await endpoint.stop(true);
+    if (original === undefined) delete process.env.WOLFPACK_RESTRICTED_PI_CONFIG;
+    else process.env.WOLFPACK_RESTRICTED_PI_CONFIG = original;
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 30000);
+
 // The broker forks sessions on a tokio blocking thread that exits after 10 s idle, and
 // --die-with-parent follows the forking *thread*. The sandbox must not die with it.
 test.skipIf(!supported)("a restricted session outlives the idle broker thread that launched it", async () => {

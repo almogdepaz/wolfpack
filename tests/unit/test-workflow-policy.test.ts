@@ -209,6 +209,33 @@ describe("pull request CI job topology", () => {
     expect(e2e.some(step => step.run === "scripts/ci-gate.sh assets")).toBe(false);
   });
 
+  test("runs restricted Pi with a real sandbox and real Pi from pinned, verified downloads, failing on any skip", () => {
+    const job = requireJob("restricted");
+    expect([job.needs].flat()).toContain("broker");
+    const steps = job.steps ?? [];
+    const download = brokerDownload(job);
+    expect(download?.with).toMatchObject({ name: BROKER_ARTIFACT, path: "broker/target/release" });
+    const chmod = steps.findIndex(step => step.run?.includes(`chmod +x ${BROKER_PATH}`));
+    const setup = steps.findIndex(step => step.run === "scripts/ci-gate.sh restricted-setup");
+    const run = steps.findIndex(step => step.run === "scripts/ci-gate.sh restricted");
+    expect(chmod).toBeGreaterThan(steps.indexOf(download!));
+    expect(setup).toBeGreaterThan(chmod);
+    expect(run).toBeGreaterThan(setup);
+    // System downloads are pinned and checksum-verified over HTTPS; Pi is pinned to an exact version.
+    expect(gateSource).toMatch(/BWRAP_DEB_URL=https:\/\//);
+    expect(gateSource).toMatch(/BWRAP_DEB_SHA256=[0-9a-f]{64}\n/);
+    expect(gateSource).toMatch(/NODE_TAR_SHA256=[0-9a-f]{64}\n/);
+    expect(gateSource).toMatch(/PI_PACKAGE=@earendil-works\/pi-coding-agent@\d+\.\d+\.\d+\n/);
+    expect(gateSource.match(/sha256sum -c -/g)).toHaveLength(2);
+    expect(gateSource).toContain("grep -q '^(skip)'");
+  });
+
+  test("never runs the sudo setup stage in a default local gate run", () => {
+    const stages = /^stages=\(([^)]*)\)$/m.exec(gateSource)![1]!.split(" ");
+    expect(stages).not.toContain("restricted-setup");
+    expect(stages).not.toContain("restricted");
+  });
+
   test("keeps fast checks independent of the broker build", () => {
     const checks = requireJob("checks");
     expect(checks.needs).toBeUndefined();

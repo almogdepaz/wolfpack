@@ -79,7 +79,22 @@ export interface SessionSnapshotCapture {
   readonly rows: number;
 }
 
+/** The one restricted session that currently has ChatGPT model access. */
+export interface RestrictedPlanAccess {
+  readonly sessionId: string;
+  readonly session?: string;
+  readonly model: string;
+  readonly profile: string;
+}
+
 export interface SessionBackend {
+  /** Broker backends only: the session with ChatGPT model access, if any. */
+  restrictedPlanAccess?(): RestrictedPlanAccess | undefined;
+  /**
+   * Broker backends only: ends that session's model access, keeping its terminal. False if it is not the active
+   * one. Graceful lets a response being written (such as an "access ended" event) reach Pi first.
+   */
+  stopRestrictedPlan?(sessionId: string, graceful?: boolean): boolean;
   /** Live-only session names for terminal attach/control consumers. */
   list(): Promise<string[]>;
   /** Authoritative complete session table for canonical runtime projection. */

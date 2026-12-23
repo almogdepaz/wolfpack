@@ -1,6 +1,6 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { consumePlanApproval } from "../chatgpt/approval";
-import { AccountError, PROFILE_NAME, withPlanAccess, type HostOptions } from "../chatgpt/host";
+import { AccessEndedError, AccountError, PROFILE_NAME, withPlanAccess, type HostOptions } from "../chatgpt/host";
 import { PLAN_MAX_REQUESTS, PLAN_MINUTES } from "../session-create-contract";
 import { MODEL_SLUG, ModelError, runPlanResponse } from "../chatgpt/models";
 import { AuthorizationError } from "../chatgpt/authorization";
@@ -11,8 +11,12 @@ import { RestrictedPiError, type RestrictedPlanBinding } from "./restricted-pi";
 // bound host parsing and memory. Bun refuses bodies past twice the byte limit without a message.
 const MAX_REQUEST_BYTES = 4 * 1024 * 1024;
 const MAX_INPUT_ITEMS = 16_384;
+/** Refusals are workload-triggered and unmetered; log each reason at most this often. */
+const REFUSAL_LOG_MS = 60_000;
 const HISTORY_FULL = `History exceeds the restricted bridge limit (${MAX_REQUEST_BYTES / 1024 / 1024} MiB or ${MAX_INPUT_ITEMS} items). Run /compact, or /new to start over.`;
 const WINDOW_MS = PLAN_MINUTES * 60_000;
+/** A catalog check before every turn doubled requests; a removed model also fails at the provider. */
+const CATALOG_RECHECK_MS = 10 * 60_000;
 const LOCAL_TOOLS = new Set(["read", "write", "edit", "bash"]);
 const ID = /^[A-Za-z0-9_.:-]{1,256}$/;
 const encoder = new TextEncoder();
@@ -106,7 +110,13 @@ const KEEPALIVE_MS = 5_000;
 const KEEPALIVE = new TextEncoder().encode(": keepalive\n\n");
 
 const denied = (status: number) => Response.json({ error: { message: "Restricted inference unavailable." } }, { status });
-const historyFull = () => Response.json({ error: { message: HISTORY_FULL } }, { status: 413 });
+/** Messages Pi shows for a local refusal: what happened and what to do. Never provider or host details. */
+const REFUSAL = {
+  ended: "ChatGPT model access for this session is not active or has ended. Start a new session from the project picker; this conversation does not carry over.",
+  busy: "Another model request from this session is still running. Wait for it, or press Escape to cancel it.",
+  format: "This request is not supported by the restricted bridge: only text and Pi's read, write, edit and bash tools are.",
+  route: "Only POST /v1/responses with JSON is supported by the restricted bridge.",
+} as const;
 
 /** One short-lived launch. Only the trusted host supplies the provider and login binding. */
 export async function openRestrictedPlanTrial({ projectDir, model, profile, signal, host, expectedLogin: approvedLogin, limits = {} }: TrialOptions) {
@@ -125,32 +135,55 @@ export async function openRestrictedPlanTrial({ projectDir, model, profile, sign
   let busy = false;
   /** Dispatch times inside the rolling window. Model access otherwise lasts as long as the session. */
   let dispatched: number[] = [];
+  /** Until then, turns skip the model catalog check; only a successful turn extends it. */
+  let catalogValidUntil = 0;
+
+  const refusalLog = new Map<string, { at: number; suppressed: number }>();
+  /**
+   * A local refusal: a specific message for Pi. The host log gets only the reason code, at most once per
+   * reason per minute with the count suppressed meanwhile, so the workload cannot flood it.
+   */
+  function refuse(status: number, reason: keyof typeof REFUSAL | "rate" | "history", message: string = REFUSAL[reason as keyof typeof REFUSAL]) {
+    const now = Date.now();
+    const last = refusalLog.get(reason);
+    if (last && now - last.at < REFUSAL_LOG_MS) last.suppressed++;
+    else {
+      log.info("restricted inference refused", { reason, ...(last?.suppressed && { suppressed: last.suppressed }) });
+      refusalLog.set(reason, { at: now, suppressed: 0 });
+    }
+    return Response.json({ error: { message } }, { status });
+  }
 
   async function handle(req: Request): Promise<Response> {
     const url = new URL(req.url);
-    if (!active || lifetime.signal.aborted || req.method !== "POST" || url.pathname !== "/v1/responses"
-      || url.search || req.headers.get("content-type")?.split(";")[0] !== "application/json") return denied(403);
-    if (busy) return denied(409);
+    if (!active || lifetime.signal.aborted) return refuse(403, "ended");
+    if (req.method !== "POST" || url.pathname !== "/v1/responses" || url.search
+      || req.headers.get("content-type")?.split(";")[0] !== "application/json") return refuse(403, "route");
+    if (busy) return refuse(409, "busy");
     const now = Date.now();
     dispatched = dispatched.filter(at => at > now - WINDOW_MS);
-    if (dispatched.length >= PLAN_MAX_REQUESTS) return denied(429);
+    if (dispatched.length >= PLAN_MAX_REQUESTS) {
+      const minutes = Math.max(1, Math.ceil((dispatched[0] + WINDOW_MS - now) / 60_000));
+      return refuse(429, "rate", `${PLAN_MAX_REQUESTS} model requests in ${PLAN_MINUTES} minutes. Try again in about ${minutes} minutes. This is Wolfpack's guard, not your ChatGPT plan limit.`);
+    }
     busy = true;
     let streaming = false;
     try {
       const bytes = await req.arrayBuffer();
       // Pi treats any 413 as a context overflow and compacts before retrying.
-      if (bytes.byteLength > MAX_REQUEST_BYTES) return historyFull();
+      if (bytes.byteLength > MAX_REQUEST_BYTES) return refuse(413, "history", HISTORY_FULL);
       const parsed: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
-      if (object(parsed) && Array.isArray(parsed.input) && parsed.input.length > MAX_INPUT_ITEMS) return historyFull();
+      if (object(parsed) && Array.isArray(parsed.input) && parsed.input.length > MAX_INPUT_ITEMS) return refuse(413, "history", HISTORY_FULL);
       const turn = inputForPlan(parsed, model, limits.reasoningLevels ?? []);
-      if (!turn) return denied(400);
+      if (!turn) return refuse(400, "format");
       if (!await active.live().catch(() => false) || lifetime.signal.aborted) {
-        close();
-        return denied(403);
+        // Revoke now, but let this refusal reach Pi before the socket closes.
+        close(true);
+        return refuse(403, "ended");
       }
       const cancel = new AbortController();
       const turnSignal = AbortSignal.any([lifetime.signal, req.signal, cancel.signal]);
-      if (turnSignal.aborted) return denied(403);
+      if (turnSignal.aborted) return refuse(403, "ended");
       dispatched.push(Date.now());
       let keepalive: ReturnType<typeof setInterval> | undefined;
       const stream = new ReadableStream<Uint8Array>({
@@ -164,11 +197,26 @@ export async function openRestrictedPlanTrial({ projectDir, model, profile, sign
           };
           const options = { ...account, expectedLogin, signal: turnSignal };
           // The signal also ends the turn when this profile signs out.
-          void withPlanAccess(profile, options, (token, _, signal) => runPlanResponse(token, model, turn.input, { ...options, signal }, emit, turn.effort))
+          const catalogChecked = Date.now() < catalogValidUntil;
+          let useSignal: AbortSignal | undefined;
+          void withPlanAccess(profile, options, (token, _, signal) => {
+            useSignal = signal;
+            return runPlanResponse(token, model, turn.input, { ...options, signal, catalogChecked }, emit, turn.effort);
+          })
+            // Only a real check restarts the window, so busy use still rechecks every 10 minutes.
+            .then(() => { if (!catalogChecked) catalogValidUntil = Date.now() + CATALOG_RECHECK_MS; })
             .catch((error: unknown) => {
               // Never give the workload provider, credential-store or broker diagnostics. The host log
               // keeps only curated messages (status, stage, request IDs), never provider bodies or tokens.
               if (cancel.signal.aborted) return;
+              if (error instanceof AccessEndedError || useSignal?.reason instanceof AccessEndedError) {
+                // Signed out, plan disabled or login replaced: this trial can never work again. Retire it,
+                // so Settings stops reporting access and a new launch is not blocked.
+                log.warn("restricted inference failed", { model, reason: "access ended" });
+                emit({ type: "error", code: "restricted_access_ended", message: REFUSAL.ended });
+                close(true);
+                return;
+              }
               const curated = error instanceof ModelError || error instanceof AccountError || error instanceof AuthorizationError;
               log.warn("restricted inference failed", { model, reason: curated ? error.message : "unclassified" });
               emit({ type: "error", code: "restricted_inference_failed", message: "Restricted inference failed." });
@@ -183,7 +231,7 @@ export async function openRestrictedPlanTrial({ projectDir, model, profile, sign
       streaming = true;
       return new Response(stream, { headers: { "content-type": "text/event-stream", "cache-control": "no-store" } });
     } catch {
-      return denied(400);
+      return refuse(400, "format");
     } finally {
       if (!streaming) busy = false;
     }
@@ -203,12 +251,14 @@ export async function openRestrictedPlanTrial({ projectDir, model, profile, sign
     }
   }
   const server = listen();
-  signal.addEventListener("abort", close, { once: true });
-  function close() {
+  const onAbort = () => close();
+  signal.addEventListener("abort", onAbort, { once: true });
+  /** Ends model access. Graceful lets the response being written finish; the default also cuts it. */
+  function close(graceful = false) {
     if (lifetime.signal.aborted) return;
     lifetime.abort();
-    signal.removeEventListener("abort", close);
-    void server.stop(true);
+    signal.removeEventListener("abort", onAbort);
+    void server.stop(!graceful);
     rmSync(root, { recursive: true, force: true });
   }
   return {
@@ -222,6 +272,8 @@ export async function openRestrictedPlanTrial({ projectDir, model, profile, sign
       active = { id, live };
     },
     get sessionId() { return active?.id; },
+    model,
+    profile,
     get closed() { return lifetime.signal.aborted; },
     close,
   };

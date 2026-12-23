@@ -6,13 +6,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { consumePlanApproval } from "../../src/chatgpt/approval";
 import { chatgptPickerReady, createChatGPTSettings } from "../../src/server/chatgpt-settings";
+import { BrokerBackend } from "../../src/server/broker-backend";
+import { openRestrictedPlanTrial } from "../../src/server/restricted-plan";
 
 const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const cleanup: (() => void)[] = [];
 afterEach(() => { for (const close of cleanup.splice(0)) close(); });
 const linux = test.skipIf(process.platform !== "linux");
 
-async function fixture() {
+async function fixture(backend?: Parameters<typeof createChatGPTSettings>[0]["backend"]) {
   const devDir = mkdtempSync(join(tmpdir(), "wp-chatgpt-settings-"));
   const directory = join(devDir, ".data");
   const runtime = join(devDir, ".pi");
@@ -63,7 +65,7 @@ async function fixture() {
         scope: planAccess ? auth.get("scope") : "openid profile email offline_access" });
     },
   };
-  const handler = createChatGPTSettings({ devDir }, stop.signal, host);
+  const handler = createChatGPTSettings({ devDir, ...(backend && { backend }) }, stop.signal, host);
   const server = createServer(handler);
   cleanup.push(() => { stop.abort(); server.close(); rmSync(devDir, { recursive: true, force: true }); });
   await new Promise<void>(done => { server.listen(0, "127.0.0.1", done); });
@@ -94,13 +96,13 @@ linux("Settings sign-in saves the login; status, models and one confirmed launch
   expect(await chatgptPickerReady(f.host)).toBe(false);
   const finish = await f.start();
   await f.post({ ...finish, key: crypto.randomUUID() }, 403);
-  expect(await f.post(finish)).toEqual({ profile: "personal", status: "saved" });
+  expect(await f.post(finish)).toEqual({ profile: "personal", status: "saved", summary: "Connected as personal." });
   await f.post(finish, 403);
   expect(await chatgptPickerReady(f.host)).toBe(true);
   await f.post({ action: "status" }, 403, "https://sibling.test.ts.net");
   await f.post({ action: "models" }, 403, "https://sibling.test.ts.net");
   expect(f.catalog()).toBe(0);
-  expect(await f.post({ action: "status" })).toEqual({ profile: "personal", status: "saved" });
+  expect(await f.post({ action: "status" })).toEqual({ profile: "personal", status: "saved", summary: "Connected as personal." });
   expect(await f.post({ action: "models" })).toEqual({ profile: "personal", models: ["offline"] });
   const launch = { action: "launch", model: "offline", project: "demo", profile: "personal" };
   await f.post(launch, 400);
@@ -122,7 +124,7 @@ linux("Settings sign-in saves the login; status, models and one confirmed launch
 
 linux("the picker launches with the profile last connected in Settings", async () => {
   const f = await fixture();
-  expect(await f.post(await f.start("work"))).toEqual({ profile: "work", status: "saved" });
+  expect(await f.post(await f.start("work"))).toEqual({ profile: "work", status: "saved", summary: "Connected as work." });
   expect((await f.post({ action: "status" })).profile).toBe("work");
   const { id } = await f.post({ action: "launch", model: "offline", project: "demo", confirm: true, profile: "work" });
   expect((await consumePlanApproval(f.directory, f.project, id)).profile).toBe("work");
@@ -130,24 +132,24 @@ linux("the picker launches with the profile last connected in Settings", async (
 
 linux("a sign-in without plan access becomes the shown profile, and plan use is enabled again without disconnecting", async () => {
   const f = await fixture();
-  expect(await f.post(await f.start("personal"))).toEqual({ profile: "personal", status: "saved" });
+  expect(await f.post(await f.start("personal"))).toEqual({ profile: "personal", status: "saved", summary: "Connected as personal." });
   f.setPlanAccess(false);
-  expect(await f.post(await f.start("work"))).toEqual({ profile: "work", status: "plan-disabled" });
+  expect(await f.post(await f.start("work"))).toEqual({ profile: "work", status: "plan-disabled", summary: "work is signed in without plan access." });
   // Settings shows and acts on the profile just signed in, not the previous one.
-  expect(await f.post({ action: "status" })).toEqual({ profile: "work", status: "plan-disabled" });
+  expect(await f.post({ action: "status" })).toEqual({ profile: "work", status: "plan-disabled", summary: "work is signed in without plan access." });
   f.setPlanAccess(true);
-  expect(await f.post(await f.start("work"))).toEqual({ profile: "work", status: "saved" });
-  expect(await f.post({ action: "status" })).toEqual({ profile: "work", status: "saved" });
+  expect(await f.post(await f.start("work"))).toEqual({ profile: "work", status: "saved", summary: "Connected as work." });
+  expect(await f.post({ action: "status" })).toEqual({ profile: "work", status: "saved", summary: "Connected as work." });
   expect(f.revoked).toEqual([]);
 });
 
 linux("Disconnect and Start act on the profile the page showed, even after another tab connects a different one", async () => {
   const f = await fixture();
-  expect(await f.post(await f.start("personal"))).toEqual({ profile: "personal", status: "saved" });
+  expect(await f.post(await f.start("personal"))).toEqual({ profile: "personal", status: "saved", summary: "Connected as personal." });
   const shown = (await f.post({ action: "models" })).profile;
   expect(shown).toBe("personal");
   // Another tab connects a second account meanwhile.
-  expect(await f.post(await f.start("work"))).toEqual({ profile: "work", status: "saved" });
+  expect(await f.post(await f.start("work"))).toEqual({ profile: "work", status: "saved", summary: "Connected as work." });
   const launch = { action: "launch", model: "offline", project: "demo", confirm: true };
   await f.post(launch, 400);
   const { id } = await f.post({ ...launch, profile: shown });
@@ -156,7 +158,7 @@ linux("Disconnect and Start act on the profile the page showed, even after anoth
   await f.post({ action: "logout" }, 400);
   expect((await f.post({ action: "logout", profile: shown })).profile).toBe("personal");
   expect(f.revoked).toEqual(["synthetic-refresh-1"]);
-  expect(await f.post({ action: "status" })).toEqual({ profile: "work", status: "saved" });
+  expect(await f.post({ action: "status" })).toEqual({ profile: "work", status: "saved", summary: "Connected as work." });
   await f.post({ ...launch, profile: "personal" }, 409);
   expect((await f.post({ action: "logout", profile: "work" })).status).toBe("signed-out");
   expect(await f.post({ action: "status" })).toEqual({ profile: "personal", status: "signed-out" });
@@ -175,4 +177,86 @@ linux("incorrect, cancelled and superseded callbacks save nothing", async () => 
   expect(f.catalog()).toBe(0);
   expect(await f.post({ action: "status" })).toEqual({ profile: "personal", status: "signed-out" });
   expect(await chatgptPickerReady(f.host)).toBe(false);
+});
+
+linux("Settings shows which session has model access and stops it without closing the terminal", async () => {
+  const sessionId = crypto.randomUUID();
+  let active: { sessionId: string; session?: string; model: string; profile: string } | undefined = { sessionId, session: "demo", model: "offline", profile: "personal" };
+  const stopped: string[] = [];
+  const backend = {
+    restrictedPlanAccess: () => active,
+    stopRestrictedPlan(id: string) {
+      if (active?.sessionId !== id) return false;
+      stopped.push(id);
+      active = undefined;
+      return true;
+    },
+  } as unknown as Parameters<typeof createChatGPTSettings>[0]["backend"];
+  const f = await fixture(backend);
+  expect(await f.post({ action: "access" })).toEqual({ access: { sessionId, session: "demo", model: "offline", profile: "personal" },
+    message: "Model access: active for demo (offline, profile personal)." });
+  await f.post({ action: "access" }, 403, "https://sibling.test.ts.net");
+  await f.post({ action: "stop" }, 400);
+  await f.post({ action: "stop", sessionId: "not-a-uuid" }, 400);
+  expect((await f.post({ action: "stop", sessionId: crypto.randomUUID() })).stopped).toBe(false);
+  expect(stopped).toEqual([]);
+  const reply = await f.post({ action: "stop", sessionId });
+  expect(reply.stopped).toBe(true);
+  expect(reply.message).toMatch(/terminal stays open/);
+  expect(stopped).toEqual([sessionId]);
+  expect(await f.post({ action: "access" })).toEqual({ access: null, message: "Model access: none." });
+});
+
+linux("without a broker, Settings reports no model access", async () => {
+  const f = await fixture();
+  expect(await f.post({ action: "access" })).toEqual({ access: null, message: "Model access: none." });
+});
+
+linux("Disconnect retires the idle model access of that profile only, so a new session can start", async () => {
+  const sessionId = crypto.randomUUID();
+  let active: { sessionId: string; session?: string; model: string; profile: string } | undefined;
+  const stopped: string[] = [];
+  const backend = {
+    restrictedPlanAccess: () => active,
+    stopRestrictedPlan(id: string) { if (active?.sessionId !== id) return false; stopped.push(id); active = undefined; return true; },
+  } as unknown as Parameters<typeof createChatGPTSettings>[0]["backend"];
+  const f = await fixture(backend);
+  expect(await f.post(await f.start("personal"))).toMatchObject({ status: "saved" });
+  expect(await f.post(await f.start("work"))).toMatchObject({ status: "saved" });
+  active = { sessionId, model: "offline", profile: "work" };
+  await f.post({ action: "logout", profile: "personal" });
+  expect(stopped).toEqual([]);
+  await f.post({ action: "logout", profile: "work" });
+  expect(stopped).toEqual([sessionId]);
+  expect(await f.post({ action: "access" })).toEqual({ access: null, message: "Model access: none." });
+});
+
+linux("Disconnect during a turn tells Pi that access ended, then retires the trial", async () => {
+  let backend: BrokerBackend | undefined;
+  const f = await fixture({
+    restrictedPlanAccess: () => backend?.restrictedPlanAccess(),
+    stopRestrictedPlan: (id: string, graceful?: boolean) => backend?.stopRestrictedPlan(id, graceful) ?? false,
+  } as unknown as Parameters<typeof createChatGPTSettings>[0]["backend"]);
+  expect(await f.post(await f.start("personal"))).toMatchObject({ status: "saved" });
+  const started = Promise.withResolvers<void>();
+  const { request } = f.host;
+  // Same account store as Settings; the provider stalls the turn until it is cancelled.
+  const host = { ...f.host, async request(url: string, init: RequestInit) {
+    if (!url.endsWith("/responses")) return request!(url, init);
+    started.resolve();
+    return new Response(new ReadableStream(), { headers: { "content-type": "text/event-stream" } });
+  } };
+  const trial = await openRestrictedPlanTrial({ projectDir: f.project, model: "offline", profile: "personal", host, signal: new AbortController().signal });
+  cleanup.push(() => trial.close());
+  const socket = trial.claim().modelSocket;
+  trial.activate(crypto.randomUUID(), async () => true);
+  backend = new BrokerBackend({} as never, undefined, { restrictedPlanTrial: trial });
+  const turn = fetch("http://localhost/v1/responses", { unix: socket, method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ model: "offline", stream: true, store: false, input: [{ role: "user", content: [{ type: "input_text", text: "hi" }] }] }) })
+    .then(response => response.text(), (error: { code?: string }) => `turn error: ${error.code}`);
+  await started.promise;
+  await f.post({ action: "logout", profile: "personal" });
+  expect(await turn).toContain("restricted_access_ended");
+  expect(trial.closed).toBe(true);
+  expect(await f.post({ action: "access" })).toEqual({ access: null, message: "Model access: none." });
 });

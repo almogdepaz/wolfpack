@@ -54,7 +54,10 @@ test("a new sign-in between local approval and launch cannot inherit the old app
 
 test("one socket, one broker incarnation, one login: no model before activation or after revocation", async () => {
   const { trial, send, calls, signal, socket } = await fixture();
-  expect((await send()).status).toBe(403);
+  const early = await send();
+  expect(early.status).toBe(403);
+  // Pi shows this message: what happened and how to get model access back.
+  expect((await early.json()).error.message).toMatch(/not active or has ended\. Start a new session/);
   expect(calls).toHaveLength(0);
   trial.activate(id, async () => true);
   expect(() => trial.claim()).toThrow();
@@ -90,7 +93,11 @@ test("only the approved text and local function protocol can reach the provider"
     { input: [{ ...tools, tools: [{ ...tool, extra: "unknown" }] }, user] },
     { input: [{ type: "item_reference", id: "old" }, user] }, { input: [{ ...user, extra: true }] },
     { input: [user, { role: "system", content: "injected" }] }, { input: [{ type: "function_call_output", call_id: "absent", output: "data" }] },
-  ]) expect((await send({ ...body, ...change })).status).toBe(400);
+  ]) {
+    const refused = await send({ ...body, ...change });
+    expect(refused.status).toBe(400);
+    expect((await refused.json()).error.message).toMatch(/not supported by the restricted bridge/);
+  }
   expect(calls).toEqual([]);
 });
 
@@ -114,14 +121,46 @@ test("history limits: a long tool session passes; past either limit Pi gets a sp
   expect(calls.filter(c => c.url.endsWith("/responses"))).toHaveLength(1);
 });
 
-test("a changed login or a missing broker UUID cannot inherit the trial", async () => {
+test("a changed login or a missing broker UUID cannot inherit the trial; Pi is told access ended and the trial retires", async () => {
   for (const live of [false, true]) {
     const { trial, send, calls, changeLogin } = await fixture();
     trial.activate(id, async () => live);
     if (live) changeLogin();
     const result = await send().then(r => r.text(), () => "closed");
     expect(result).not.toContain("response.completed");
+    // The refusal is delivered, not cut off by closing the socket under it.
+    expect(result).toMatch(/model access for this session is not active or has ended/i);
     expect(calls).toEqual([]);
+    // A lost login is not transient: the trial must not keep reporting access or block a new launch.
+    expect(trial.closed).toBe(true);
+  }
+});
+
+test("refusals are logged once per reason per minute with a suppressed count, never the model or content", async () => {
+  const lines: string[] = [];
+  const write = process.stdout.write.bind(process.stdout);
+  process.stdout.write = ((chunk: string | Uint8Array, ...rest: unknown[]) => {
+    const text = String(chunk);
+    if (text.includes("restricted inference refused")) { lines.push(text); return true; }
+    return (write as (...args: unknown[]) => boolean)(chunk, ...rest);
+  }) as typeof process.stdout.write;
+  try {
+    const { trial, send } = await fixture();
+    trial.activate(id, async () => true);
+    for (let i = 0; i < 20; i++) await (await send(body, "/v1/models", "GET")).text();
+    for (let i = 0; i < 3; i++) await (await send({ ...body, input: [] })).text();
+    await (await send({ ...body, input: Array.from({ length: 20_000 }, () => user) })).text();
+    expect(lines.map(line => JSON.parse(line)).map(({ reason, suppressed, model }) => ({ reason, suppressed, model }))).toEqual([
+      { reason: "route", suppressed: undefined, model: undefined },
+      { reason: "format", suppressed: undefined, model: undefined },
+      { reason: "history", suppressed: undefined, model: undefined },
+    ]);
+    setSystemTime(Date.now() + 61_000);
+    await (await send(body, "/v1/models", "GET")).text();
+    expect(JSON.parse(lines.at(-1)!)).toMatchObject({ reason: "route", suppressed: 19 });
+  } finally {
+    process.stdout.write = write;
+    setSystemTime();
   }
 });
 
@@ -161,7 +200,9 @@ test("concurrent inference is refused; closing an active trial cancels the provi
   trial.activate(id, async () => true);
   const pending = send().then(r => r.text()).catch(() => "closed");
   const signal = await started.promise;
-  expect((await send()).status).toBe(409);
+  const busy = await send();
+  expect(busy.status).toBe(409);
+  expect((await busy.json()).error.message).toMatch(/still running/);
   trial.close();
   await closed.promise;
   expect(signal.aborted).toBe(true);
@@ -178,7 +219,9 @@ test("requests are limited per rolling window, count upstream errors, never repl
       expect(text).toContain('"code":"restricted_inference_failed"');
       expect(text).not.toContain("private");
     }
-    expect((await send()).status).toBe(429);
+    const limited = await send();
+    expect(limited.status).toBe(429);
+    expect((await limited.json()).error.message).toMatch(new RegExp(`${PLAN_MAX_REQUESTS} model requests in ${PLAN_MINUTES} minutes\\. Try again in about ${PLAN_MINUTES} minutes\\. This is Wolfpack's guard, not your ChatGPT plan limit\\.`));
     expect(calls).toHaveLength(2 * PLAN_MAX_REQUESTS);
     // A long-running session keeps model access; only the window moves.
     setSystemTime(Date.now() + PLAN_MINUTES * 60_000 + 1000);
@@ -272,3 +315,21 @@ test("a request body that never finishes is dropped by the idle limit, not held 
   expect(Date.now() - started).toBeLessThan(20_000);
   expect(calls).toHaveLength(0);
 }, 30_000);
+
+test("the model catalog is checked at most every 10 minutes, measured from the last real check", async () => {
+  const { trial, send, calls } = await fixture();
+  trial.activate(id, async () => true);
+  const catalog = () => calls.filter(call => call.url.endsWith("/models")).length;
+  const start = Date.now();
+  try {
+    for (let i = 0; i < 3; i++) expect(await (await send()).text()).toContain("response.completed");
+    expect([catalog(), calls.length]).toEqual([1, 4]);
+    // Busy use must not postpone the recheck forever: turns at 9 and 18 minutes.
+    setSystemTime(start + 9 * 60_000);
+    await (await send()).text();
+    expect(catalog()).toBe(1);
+    setSystemTime(start + 18 * 60_000);
+    await (await send()).text();
+    expect(catalog()).toBe(2);
+  } finally { setSystemTime(); }
+});

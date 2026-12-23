@@ -71,7 +71,9 @@ export function credentialStore(directory: string): Secrets {
 export type AccountAction = "login" | "status" | "logout";
 export type AccountResult = "saved" | "expired" | "plan-disabled" | "signed-out" | "revoked" | "unconfirmed" | "refresh-uncertain";
 export class AccountError extends Error {}
-export class LoginChangedError extends AccountError {
+/** Definitive loss of plan access (signed out, plan disabled, login replaced): retrying cannot help. */
+export class AccessEndedError extends AccountError {}
+export class LoginChangedError extends AccessEndedError {
   constructor() { super("ChatGPT login changed. Sign in again."); }
 }
 export const PROFILE_NAME = /^[a-z][a-z0-9_-]{0,31}$/;
@@ -324,19 +326,19 @@ export async function withPlanAccess<T>(
 async function planGrant(profile: string, options: HostOptions) {
   const signedOut = "No saved ChatGPT credentials for this profile. Run login first.";
   const hostId = readHostId(options.directory);
-  if (!hostId) throw new AccountError(signedOut);
+  if (!hostId) throw new AccessEndedError(signedOut);
   const key = { service: SERVICE, name: `${hostId}:${profile}` };
   const account = readAccount(await readSavedRecord(key, options, options.timeoutMs ?? KEYRING_READ_TIMEOUT_MS));
-  if (!account || !("idToken" in account)) throw new AccountError(signedOut);
+  if (!account || !("idToken" in account)) throw new AccessEndedError(signedOut);
   const login = loginOf(account);
   if (options.expectedLogin !== undefined && options.expectedLogin !== login) throw new LoginChangedError();
   if (account.refreshPending) throw new AccountError(REFRESH_UNCERTAIN);
-  if (!hasPlanAccess(account)) throw new AccountError(PLAN_DISABLED);
+  if (!hasPlanAccess(account)) throw new AccessEndedError(PLAN_DISABLED);
   let grant: Grant = account;
   if (account.expiresAt - Date.now() <= REFRESH_MARGIN_MS) {
     options.signal?.throwIfAborted();
     grant = await rotate(key, account, options);
-    if (!hasPlanAccess(grant)) throw new AccountError(PLAN_DISABLED);
+    if (!hasPlanAccess(grant)) throw new AccessEndedError(PLAN_DISABLED);
   }
   return { accessToken: grant.accessToken, login };
 }
@@ -461,7 +463,7 @@ export async function manageChatGPT(action: AccountAction, profile: string, opti
     const { clientId, subject } = account;
     await secrets.set({ ...key, value: JSON.stringify({ clientId, subject }) });
     // Model access ends now, not when an in-progress turn finishes.
-    for (const use of activeUses.get(useKeyOf(directory, profile)) ?? []) use.abort(new AccountError("Signed out of ChatGPT."));
+    for (const use of activeUses.get(useKeyOf(directory, profile)) ?? []) use.abort(new AccessEndedError("Signed out of ChatGPT."));
     if (!account.refreshToken) return "signed-out";
     const result = await revoke(clientId, account.refreshToken, options.request);
     // A 200 for the previous token cannot confirm revocation of an unknown replacement.

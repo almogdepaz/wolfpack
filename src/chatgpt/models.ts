@@ -183,7 +183,11 @@ export async function probePlanModel(token: string, model: string, options: Opti
   throw failure;
 }
 
-type TurnOptions = { request: NonNullable<HostOptions["request"]>; signal: AbortSignal };
+type TurnOptions = {
+  request: NonNullable<HostOptions["request"]>; signal: AbortSignal;
+  /** Skip the catalog check: a turn with this model succeeded recently. */
+  catalogChecked?: boolean;
+};
 const ITEM_ID = /^[A-Za-z0-9_.:-]{1,256}$/;
 const TOOL_NAME = /^[A-Za-z0-9_.-]{1,128}$/;
 const PHASES: readonly unknown[] = ["commentary", "final_answer"];
@@ -217,7 +221,8 @@ export async function runPlanResponse(token: string, model: string, input: reado
   }
   if (!token) throw new ModelError("ChatGPT response requires an access token.");
   const scoped = { request, signal };
-  await requireListed(token, model, scoped);
+  // The caller may vouch for a recent successful turn with this model (see the restricted bridge).
+  if (!options.catalogChecked) await requireListed(token, model, scoped);
   const failure = new ModelError("ChatGPT response did not complete. Check usage before retrying.");
   const object = (value: unknown) => {
     if (!value || typeof value !== "object" || Array.isArray(value)) throw failure;

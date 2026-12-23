@@ -46,7 +46,7 @@ import { createSessionInspector } from "./session-inspector";
 import { rankProjectNames } from "./project-picker";
 import { createPickerLaunchFlow } from "./picker-launch-flow";
 import { authenticatedFetchWithTimeout, browserAuthFetch, getBrowserAuthToken } from "./browser-auth";
-import { bindChatGPTSettings, chatgptRequest } from "./chatgpt-settings";
+import { bindChatGPTSettings, chatgptRequest, refreshChatGPTAccess } from "./chatgpt-settings";
 import { SessionLifecycleStreamError, startSessionLifecycleStream } from "./session-lifecycle-stream";
 import { isRequestTimeout } from "./fetch-timeout";
 import { probeBackendStatus } from "./backend-probe";
@@ -1540,6 +1540,8 @@ function showView(name: string, skipAnimation?: boolean, refreshSessions = true)
   teardownTerminalForViewChange(previousView, viewName);
   pickerLaunch.updateLifetime(previousView, viewName);
   setState({ currentView: viewName });
+  // Desktop and mobile: a session may have gained or lost ChatGPT model access since Settings last showed it.
+  if (viewName === "settings") void refreshChatGPTAccess();
   document.dispatchEvent(new Event("wolfpack-extension-scope-change"));
   applyViewVisibility(previousElement, nextElement, animate, goingForward);
 
@@ -3422,8 +3424,7 @@ async function toggleChatGPTLaunch(button: HTMLElement): Promise<void> {
       return;
     }
     panel.innerHTML = `<label>Model <select id="chatgpt-launch-model">${models.map(model => `<option value="${escAttr(model)}">${esc(model)}</option>`).join("")}</select></label>
-      <p class="card-meta">Uses ChatGPT profile ${esc(profile)}. Pi can edit or delete files in ${esc(project)} and sends project data to ChatGPT. Each model request, including tool calls, counts toward your plan until you stop the session.</p>
-      <p class="card-meta">Review its changes before you build, test or run Git on this host.</p>
+      <p class="card-meta">Using ChatGPT plan, profile ${esc(profile)} (<a href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener noreferrer">Manage usage</a>). Pi can edit or delete files in ${esc(project)} and sends project data to ChatGPT. Every model request, tool calls included, uses your plan. Review its changes before you build, test or run Git on this host.</p>
       <button type="button" class="add-cmd-btn" data-action="chatgpt-pi-start">Start</button>`;
     panel.querySelector<HTMLSelectElement>("select")?.focus({ preventScroll: true });
   } catch (error) {

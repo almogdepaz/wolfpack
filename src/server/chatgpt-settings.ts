@@ -30,13 +30,28 @@ function browserOrigin(req: IncomingMessage): string | undefined {
   return undefined;
 }
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/** What Settings says about a connected profile; signed-out profiles get none. */
+function summary(profile: string, status: string): { summary?: string } {
+  const text = status === "saved" || status === "expired" ? `Connected as ${profile}.`
+    : status === "plan-disabled" ? `${profile} is signed in without plan access.`
+    : status === "refresh-uncertain" ? `${profile}: renewal unconfirmed. Disconnect, remove Wolfpack in ChatGPT settings, then sign in again.`
+    : undefined;
+  return text ? { summary: text } : {};
+}
+
 function parseAction(body: Record<string, unknown>) {
   const { action, profile, key, callback, project, model } = body;
   const size = Object.keys(body).length;
   const named = typeof profile === "string" && PROFILE_NAME.test(profile);
   if (action === "begin" && size === 2 && named) return { action, profile } as const;
   // status and models report the connected profile they used; the page shows it.
-  if (size === 1 && (action === "status" || action === "models")) return { action } as const;
+  if (size === 1 && (action === "status" || action === "models" || action === "access")) return { action } as const;
+  // Ends model access for the session Settings showed; its terminal keeps running.
+  if (action === "stop" && size === 2 && typeof body.sessionId === "string" && UUID.test(body.sessionId)) {
+    return { action, sessionId: body.sessionId } as const;
+  }
   // Actions name the profile the page showed, so another tab's sign-in cannot redirect them.
   if (action === "logout" && size === 2 && named) return { action, profile } as const;
   if (action === "launch" && size === 5 && named && body.confirm === true && typeof model === "string" && MODEL_SLUG.test(model)
@@ -75,7 +90,7 @@ export async function chatgptPickerReady(host: Host = defaultHost()): Promise<bo
 async function refuseOpen(): Promise<void> { throw Error("Browser sign-in requires a manual callback"); }
 
 export function createChatGPTSettings(
-  ctx: Pick<ServerContext, "devDir">,
+  ctx: Pick<ServerContext, "devDir"> & Partial<Pick<ServerContext, "backend">>,
   shutdown?: AbortSignal,
   host: Host = defaultHost(),
 ): RouteHandler {
@@ -139,11 +154,30 @@ export function createChatGPTSettings(
         const status = await attempt.result;
         // Also without plan access: Settings then shows this profile and offers plan consent again.
         if (status === "saved" || status === "plan-disabled") writePrivateJsonFile(join(host.directory, CONNECTED), attempt.profile);
-        return json(res, { profile: attempt.profile, status });
+        return json(res, { profile: attempt.profile, status, ...summary(attempt.profile, status) });
       }
-      if (action === "status") return json(res, { profile, status: await manageChatGPT("status", profile, signed) });
+      if (action === "status") {
+        const status = await manageChatGPT("status", profile, signed);
+        return json(res, { profile, status, ...summary(profile, status) });
+      }
+      if (action === "access") {
+        const access = ctx.backend?.restrictedPlanAccess?.() ?? null;
+        return json(res, { access, message: access
+          ? `Model access: active for ${access.session ?? access.sessionId} (${access.model}, profile ${access.profile}).`
+          : "Model access: none." });
+      }
+      if (action === "stop") {
+        const stopped = ctx.backend?.stopRestrictedPlan?.(command.sessionId) ?? false;
+        return json(res, { stopped, message: stopped
+          ? "Model access stopped. The terminal stays open; stop the session to close it."
+          : "That session no longer has model access." });
+      }
       if (action === "logout") {
         const result = await manageChatGPT("logout", command.profile, signed);
+        // An idle session of this profile would otherwise keep reporting access and block a new launch.
+        const access = ctx.backend?.restrictedPlanAccess?.();
+        // Graceful: a turn in progress was just aborted and is writing Pi's "access ended" event.
+        if (access?.profile === command.profile) ctx.backend?.stopRestrictedPlan?.(access.sessionId, true);
         if (connectedProfile(host.directory) === command.profile) rmSync(join(host.directory, CONNECTED), { force: true });
         return json(res, { profile: command.profile, status: "signed-out", message: result === "unconfirmed"
           ? "Signed out here. Revocation unconfirmed. Disconnect Wolfpack in ChatGPT settings."

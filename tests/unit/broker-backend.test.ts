@@ -848,7 +848,7 @@ describe("BrokerBackend.createSession", () => {
   test.each(["exit", "table", "disconnect", "kill"])("model trial loses authority on %s, never on an unrelated UUID", async reason => {
     let closed = false;
     const trial = {
-      sessionId: SESSION_UUID_1,
+      sessionId: SESSION_UUID_1, model: "gpt-test", profile: "personal",
       get closed() { return closed; },
       claim(): never { throw Error("already active"); },
       activate(): never { throw Error("already active"); },
@@ -873,6 +873,26 @@ describe("BrokerBackend.createSession", () => {
       await expect(bound.killSessionById(SESSION_UUID_1)).rejects.toThrow("lost kill response");
     }
     expect(closed).toBe(true);
+  });
+
+  test("Settings sees the session with model access and can stop only that one", () => {
+    let closed = false;
+    let graceful: boolean | undefined;
+    const trial = {
+      sessionId: SESSION_UUID_1, model: "gpt-test", profile: "personal",
+      get closed() { return closed; },
+      claim(): never { throw Error("already active"); },
+      activate(): never { throw Error("already active"); },
+      close(gracefully?: boolean) { closed = true; graceful = gracefully; },
+    };
+    const bound = new BrokerBackend(client, undefined, { restrictedPlanTrial: trial });
+    expect(bound.restrictedPlanAccess()).toEqual({ sessionId: SESSION_UUID_1, model: "gpt-test", profile: "personal" });
+    expect(bound.stopRestrictedPlan(SESSION_UUID_2)).toBe(false);
+    expect(closed).toBe(false);
+    expect(bound.stopRestrictedPlan(SESSION_UUID_1)).toBe(true);
+    expect([closed, graceful]).toEqual([true, false]);
+    expect(bound.restrictedPlanAccess()).toBeUndefined();
+    expect(bound.stopRestrictedPlan(SESSION_UUID_1)).toBe(false);
   });
 
   test("restricted Pi identity follows broker UUIDs across server recovery and name reuse", async () => {
