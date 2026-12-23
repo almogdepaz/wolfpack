@@ -46,6 +46,7 @@ import { createSessionInspector } from "./session-inspector";
 import { rankProjectNames } from "./project-picker";
 import { createPickerLaunchFlow } from "./picker-launch-flow";
 import { authenticatedFetchWithTimeout, browserAuthFetch, getBrowserAuthToken } from "./browser-auth";
+import { bindChatGPTSettings, chatgptRequest, refreshChatGPTAccess } from "./chatgpt-settings";
 import { SessionLifecycleStreamError, startSessionLifecycleStream } from "./session-lifecycle-stream";
 import { isRequestTimeout } from "./fetch-timeout";
 import { probeBackendStatus } from "./backend-probe";
@@ -1338,9 +1339,8 @@ function teardownTerminalForViewChange(previousView: string, nextView: string): 
   } else if (isGridActive()) {
     suspendGridMode();
   } else {
-    // Full-menu expansion suspends the viewer but can return to this exact session.
-    // Retain its UUID as for Settings; never reconstruct widget scope from a name.
-    destroyTerminal(nextView === "settings" || (nextView === "sessions" && state.sessionsExpanded));
+    // A suspended viewer must return to its UUID, not a replacement with the same name.
+    destroyTerminal(nextView === "settings" || isPickerView(nextView) || (nextView === "sessions" && state.sessionsExpanded));
   }
 }
 
@@ -1540,6 +1540,8 @@ function showView(name: string, skipAnimation?: boolean, refreshSessions = true)
   teardownTerminalForViewChange(previousView, viewName);
   pickerLaunch.updateLifetime(previousView, viewName);
   setState({ currentView: viewName });
+  // Desktop and mobile: a session may have gained or lost ChatGPT model access since Settings last showed it.
+  if (viewName === "settings") void refreshChatGPTAccess();
   document.dispatchEvent(new Event("wolfpack-extension-scope-change"));
   applyViewVisibility(previousElement, nextElement, animate, goingForward);
 
@@ -1918,6 +1920,10 @@ function zeroSessionOnboardingHtml(machineUrl: string): string {
   </section>`;
 }
 
+function restrictedLabel(session: DelegationSessionLike): string {
+  return session.identity?.restricted === true ? '<span class="machine-chip">Restricted</span>' : "";
+}
+
 function renderDashboardSessionCardHtml(
   row: DelegationSessionRow<DelegationSessionLike>,
   machineUrl: string,
@@ -1936,7 +1942,7 @@ function renderDashboardSessionCardHtml(
     <button type="button" class="card-open" data-action="open-session" data-session="${escAttr(s.name)}" data-machine="${escAttr(machineUrl)}" aria-label="Open ${escAttr(s.name)}"${ordering.openAttributes}></button>
     ${harnessIconHtml(s.identity?.agentKind)}
     <div class="card-info">
-      <div class="card-name"><span class="card-name-text">${esc(s.name)}</span>${chip}${collapsible ? sidebarDelegationToggleHtml(row, machineUrl) : ""}</div>
+      <div class="card-name"><span class="card-name-text">${esc(s.name)}</span>${restrictedLabel(s)}${chip}${collapsible ? sidebarDelegationToggleHtml(row, machineUrl) : ""}</div>
       ${pinned ? "" : delegationParentMissingHtml(row)}
       <div class="card-preview">${esc(s.lastLine || "")}</div>
       <div class="card-meta"><span class="status st-${tier}" title="${escAttr(ui.title)}">${sessionStatusContent(s, machineUrl)}</span>${activityHtml(s)}</div>
@@ -2694,6 +2700,10 @@ function returnFromProjectPicker(): void {
   }
   if (state.viewBeforePicker === "terminal") {
     if (isDesktop() && hasPreservedGrid() && returnToTerminalView()) return;
+    if (state.termTarget && state.termTarget.session === state.currentSession && state.termTarget.machine === state.currentMachine) {
+      returnToTerminalView();
+      return;
+    }
     if (state.currentSession) {
       void openSession(state.currentSession, state.currentMachine || undefined);
       return;
@@ -3041,14 +3051,32 @@ async function showAgentPicker(): Promise<void> {
   nameInput.classList.remove("invalid");
   nameError.classList.remove("visible");
   await pickerLaunch.loadAgents(selectedPickerProject(), {
-    loaded: ({ suggestedName, cmds, defaultCmd }) => {
+    loaded: ({ suggestedName, cmds, defaultCmd, restrictedPi, chatgpt: chatgptLogin }) => {
       if (!nameInput.value.trim()) nameInput.value = suggestedName;
+      // The launch approval resolves a project name on this host, so peers and browsed directories are excluded.
+      const machine = state.projectMachine;
+      const chatgpt = chatgptLogin && (!machine || machine === LOCAL_MACHINE_IDENTITY) && !state.selectedProjectDir;
       el.innerHTML = cmds.map(cmd => `
     <button type="button" class="card" data-action="create-agent-session" data-command="${escAttr(cmd)}" aria-label="Start ${escAttr(cmd)}">
       <div class="dot ${cmd === defaultCmd ? "brand" : "green"}" title="${cmd === defaultCmd ? "default" : "agent"}"></div>
-      <div class="card-name">${esc(cmd)}</div>
+      <div class="card-name">${esc(cmd)}${(restrictedPi || chatgpt) && cmd === AGENT_KIND.PI.id ? " · Host" : ""}</div>
     </button>
-  `).join("");
+  `).join("") + (restrictedPi ? `
+    <button type="button" class="card" data-action="create-agent-session" data-command="pi" data-restricted aria-label="Start restricted Pi" aria-describedby="restricted-pi-scope">
+      <div class="dot green"></div>
+      <div class="card-info">
+        <div class="card-name">Pi · Restricted (experimental)</div>
+        <div class="card-meta" id="restricted-pi-scope">Edits live files; review before running on this host. Private home, model socket only.</div>
+      </div>
+    </button>` : "") + (chatgpt ? `
+    <button type="button" class="card" data-action="chatgpt-pi" aria-expanded="false" aria-controls="chatgpt-launch" aria-describedby="chatgpt-pi-scope">
+      <div class="dot green"></div>
+      <div class="card-info">
+        <div class="card-name">Pi · Restricted · ChatGPT</div>
+        <div class="card-meta" id="chatgpt-pi-scope">Edits live files. Sends data to ChatGPT and counts toward plan usage.</div>
+      </div>
+    </button>
+    <div class="chatgpt-launch" id="chatgpt-launch" hidden></div>` : "");
     },
     failed: error => { el.innerHTML = `<div class="empty">${esc(errorMessage(error))}</div>`; },
   });
@@ -3343,7 +3371,7 @@ function showAgentAddError(msg: string): void {
   if (taskWorkerExtensionPolicy) taskWorkerExtensionPolicy.addEventListener("change", () => void saveTaskWorkerExtensionPolicySettings());
 })();
 
-async function createSessionWithAgent(cmd) {
+async function createSessionWithAgent(cmd: string, restricted: boolean, chatgptApproval?: string) {
   const nameInput = document.getElementById("session-name-input") as HTMLInputElement;
   const sessionName = (nameInput.value || "").trim();
   if (sessionName && !/^[a-zA-Z0-9_-]+$/.test(sessionName)) return;
@@ -3353,17 +3381,19 @@ async function createSessionWithAgent(cmd) {
   createError.textContent = "";
   createError.classList.remove("visible");
   await pickerLaunch.createSession(selection, cmd, sessionName, {
-    created: session => {
+    restricted,
+    chatgptApproval,
+    created: (session, sessionId) => {
       showTerminalLoading(sessionName || project);
       setState({ currentSession: session, currentMachine: machine });
       // Refresh session list in background so it doesn't block terminal init
       loadSessions(true).then(() => { loadSessionSwitcher(); renderSidebar(); });
       if (isGridActive()) {
         // Grid is active — add new session to grid instead of single-terminal
-        addToGrid(session, machine);
+        addToGrid(session, machine, sessionId);
       } else {
         destroyTerminal();
-        initTerminal();
+        initTerminal(undefined, sessionId ? { session, machine, sessionId } : null);
       }
     },
     failed: error => {
@@ -3372,6 +3402,52 @@ async function createSessionWithAgent(cmd) {
       nameInput.focus({ preventScroll: true });
     },
   });
+}
+
+/** Inline model choice under the ChatGPT card; models load only when the person opens it. */
+async function toggleChatGPTLaunch(button: HTMLElement): Promise<void> {
+  const panel = document.getElementById("chatgpt-launch");
+  if (!panel) return;
+  const open = panel.hidden;
+  panel.hidden = !open;
+  button.setAttribute("aria-expanded", String(open));
+  if (!open) return;
+  const project = state.selectedProject;
+  panel.innerHTML = '<div class="empty">Loading models…</div>';
+  try {
+    const { models = [], profile = "" } = await chatgptRequest({ action: "models" });
+    if (!panel.isConnected || state.selectedProject !== project) return;
+    // Start uses the profile these models came from, even if another tab connects a different one.
+    panel.dataset.profile = profile;
+    if (!models.length) {
+      panel.innerHTML = '<div class="empty">No models are listed for this ChatGPT account.</div>';
+      return;
+    }
+    panel.innerHTML = `<label>Model <select id="chatgpt-launch-model">${models.map(model => `<option value="${escAttr(model)}">${esc(model)}</option>`).join("")}</select></label>
+      <p class="card-meta">Using ChatGPT plan, profile ${esc(profile)} (<a href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener noreferrer">Manage usage</a>). Pi can edit or delete files in ${esc(project)} and sends project data to ChatGPT. Every model request, tool calls included, uses your plan. Review its changes before you build, test or run Git on this host.</p>
+      <button type="button" class="add-cmd-btn" data-action="chatgpt-pi-start">Start</button>`;
+    panel.querySelector<HTMLSelectElement>("select")?.focus({ preventScroll: true });
+  } catch (error) {
+    if (panel.isConnected) panel.innerHTML = `<div class="empty">${esc(errorMessage(error))}</div>`;
+  }
+}
+
+async function startChatGPTPi(button: HTMLButtonElement): Promise<void> {
+  const model = (document.getElementById("chatgpt-launch-model") as HTMLSelectElement | null)?.value;
+  if (!model || button.disabled) return;
+  const createError = document.getElementById("agent-create-error");
+  button.disabled = true;
+  try {
+    // One click approves exactly this project and model, then launches with that approval.
+    const profile = document.getElementById("chatgpt-launch")?.dataset.profile;
+    const { id } = await chatgptRequest({ action: "launch", project: state.selectedProject, model, confirm: true, profile });
+    if (id) await createSessionWithAgent(AGENT_KIND.PI.id, true, id);
+  } catch (error) {
+    createError.textContent = "Failed to start: " + errorMessage(error);
+    createError.classList.add("visible");
+  } finally {
+    button.disabled = false;
+  }
 }
 
 // ── Desktop Terminal (ghostty-web + /ws/pty binary WS) ──
@@ -3395,6 +3471,7 @@ type TerminalTakeControlState = { displaced: boolean; autoTakeControl: boolean }
 
 interface SingleTerminalEntry {
   readonly key: TerminalPoolKey;
+  readonly sessionId?: string;
   readonly element: HTMLElement;
   readonly slowLoad: TerminalSlowLoadIndicator;
   readonly liveGate: TerminalLiveGate;
@@ -3745,6 +3822,7 @@ function createTerminalBootstrapController(
   let acknowledgementAttempted = false;
   return createPtyTerminalController({
     session,
+    sessionId: entry.sessionId,
     machine,
     scrollback: DESKTOP_TERMINAL_SCROLLBACK,
     prefillMode,
@@ -3873,6 +3951,8 @@ async function initTerminal(
   if (state.terminalController) return;
   if (inspectionTargetOverride !== undefined) state.termTarget = inspectionTargetOverride;
   const key = singleTerminalKey(state.currentSession, state.currentMachine);
+  const pooled = singleTerminalPool.get(key);
+  if (pooled && state.termTarget && pooled.sessionId !== state.termTarget.sessionId) singleTerminalPool.evictEntry(pooled);
   // Also releases a stale visible entry (grid paths clear
   // state.terminalController without the pool) before the hit lookup.
   if (showPooledTerminal(key)) return;
@@ -3885,6 +3965,7 @@ async function initTerminal(
   const { entry } = singleTerminalPool.open(key, () => {
     const created: SingleTerminalEntry = {
       key,
+      sessionId: inspectionTarget?.sessionId,
       element: container,
       slowLoad,
       liveGate: createTerminalLiveGate({
@@ -4240,7 +4321,12 @@ function renderDrawerList() {
   const focused = list.contains(document.activeElement) && document.activeElement instanceof HTMLElement
     ? Object.entries(document.activeElement.dataset) : null;
   const chipLabel = document.getElementById("chip-label");
-  if (chipLabel) chipLabel.textContent = state.currentSession || "";
+  if (chipLabel) {
+    const target = state.termTarget;
+    const current = target && groups.find(group => (group.machine.url || "") === target.machine)
+      ?.sessions.find(session => sessionIdentityId(session) === target.sessionId);
+    chipLabel.textContent = (state.currentSession || "") + (current?.identity?.restricted ? " · Restricted" : "");
+  }
   if (list.innerHTML === html) return;
   list.innerHTML = html;
   if (restoreOrganizationFocus) restoreOrganizationFocus();
@@ -4269,7 +4355,7 @@ function drawerItemHtml(row: DelegationSessionRow<DelegationSessionLike>, machin
   return `<div class="drawer-item-row" role="listitem">
     <button type="button" class="drawer-item${hierarchyClass}${isCurrent ? " current" : ""}" data-val="${escAttr(val)}"${isCurrent ? ' aria-current="page"' : ""}>
       <span class="dot ${isCurrent ? "active" : "inactive"}" title="${isCurrent ? "current session" : "other session"}"></span>
-      ${harnessIconHtml(session.identity?.agentKind)}<span class="drawer-item-name">${esc(session.name)}${stoppingSessions.has(stoppingSessionKey(machineUrl, sessionIdentityId(session))) ? " · Stopping…" : ""}</span>
+      ${harnessIconHtml(session.identity?.agentKind)}${restrictedLabel(session)}<span class="drawer-item-name">${esc(session.name)}${stoppingSessions.has(stoppingSessionKey(machineUrl, sessionIdentityId(session))) ? " · Stopping…" : ""}</span>
     </button>
     ${sidebarDelegationToggleHtml(row, machineUrl)}
     ${organizationHtml(session, machineUrl)}
@@ -5084,7 +5170,9 @@ document.getElementById("new-project-create-name")?.addEventListener("keydown", 
 
 // ── Settings ──
 
+bindChatGPTSettings();
 const SETTINGS_SECTION_IDS = new Set([
+  "settings-chatgpt",
   "settings-effects",
   "settings-terminal",
   "settings-extensions",
@@ -5559,7 +5647,7 @@ function sidebarCardHtml(row: DelegationSessionRow<DelegationSessionLike>, machi
     <button type="button" class="card-open" data-action="open-session" data-session="${escAttr(s.name)}" data-machine="${machineUrlAttr}" aria-label="Open ${escAttr(s.name)}"${isActive ? ' aria-current="page"' : ''}${ordering.openAttributes}></button>
     <div class="dot ${ui.dot}" title="${ui.title}"></div>
     <div class="card-info">
-      <div class="card-name"><span class="card-name-text">${esc(s.name)}</span>${harnessIconHtml(s.identity?.agentKind)}${sidebarDelegationToggleHtml(row, machineUrl)}</div>
+      <div class="card-name"><span class="card-name-text">${esc(s.name)}</span>${restrictedLabel(s)}${harnessIconHtml(s.identity?.agentKind)}${sidebarDelegationToggleHtml(row, machineUrl)}</div>
       <div class="card-status"><span class="triage-badge ${ui.badge}">${ui.label}</span></div>
       ${delegationParentMissingHtml(row)}
       <div class="card-preview">${esc(lastLine)}</div>
@@ -5950,7 +6038,9 @@ function bindHtmlEventListeners(): void {
     retryMachine,
     selectProject,
     agentRemove: command => { void removeAgent(command); },
-    createAgentSession: command => { void createSessionWithAgent(command); },
+    createAgentSession: createSessionWithAgent,
+    chatgptLaunch: button => void toggleChatGPTLaunch(button),
+    chatgptStart: button => void startChatGPTPi(button),
     agentToggle: (command, enabled) => { void toggleAgentEnabled(command, enabled); },
     toggleGrid: (session, machine, event) => {
       const adding = !isSessionInGrid(session, machine);

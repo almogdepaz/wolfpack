@@ -112,6 +112,12 @@ if (process.env.WOLFPACK_E2E_CANONICAL_SESSION_IDS === "1") {
     }
     return identities;
   };
+  // As with the real broker, a terminal's session ID is the listed one, so PTY sessionId pins match.
+  mock.terminalSessionId = name => {
+    if (!mock.isSessionAlive(name)) return undefined;
+    if (!ids.has(name)) ids.set(name, crypto.randomUUID());
+    return ids.get(name);
+  };
 }
 const sessionIdentityStore = new SessionIdentityStore(process.env.WOLFPACK_SESSION_IDENTITY_PATH
   ? undefined : join(isolatedHome!, `session-identities-test-${process.pid}`));

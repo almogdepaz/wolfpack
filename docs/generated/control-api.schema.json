@@ -1642,6 +1642,320 @@
         "404 ErrorEnvelope"
       ]
     },
+    "chatGPTSettings": {
+      "route": "POST /api/chatgpt",
+      "stable": false,
+      "auth": "jwt-when-configured",
+      "requestContentType": "application/json",
+      "request": {
+        "$id": "wolfpack:control-api:http:chatGPTSettings:request",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "chatGPTSettings request",
+        "description": "Same-origin browser only (not an access-control boundary); Linux host. Sign-in, status, models, model access status and stop, one picker launch approval and disconnect. logout and launch act on the profile the page showed; 16 KiB maximum.",
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "action": {
+                "const": "begin"
+              },
+              "profile": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_-]{0,31}$"
+              }
+            },
+            "required": [
+              "action",
+              "profile"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "action": {
+                "const": "finish"
+              },
+              "key": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Secret in-memory key for one sign-in attempt. Do not log or persist."
+              },
+              "callback": {
+                "type": "string",
+                "description": "Exact HTTP loopback return URL. Never log or persist."
+              }
+            },
+            "required": [
+              "action",
+              "key",
+              "callback"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "action": {
+                "const": "cancel"
+              },
+              "key": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Secret in-memory key for one sign-in attempt. Do not log or persist."
+              }
+            },
+            "required": [
+              "action",
+              "key"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "action": {
+                "enum": [
+                  "status",
+                  "models",
+                  "access"
+                ]
+              }
+            },
+            "required": [
+              "action"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "action": {
+                "const": "logout"
+              },
+              "profile": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_-]{0,31}$"
+              }
+            },
+            "required": [
+              "action",
+              "profile"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "action": {
+                "const": "stop"
+              },
+              "sessionId": {
+                "type": "string",
+                "description": "Exact broker UUID of the session whose model access to end; its terminal keeps running."
+              }
+            },
+            "required": [
+              "action",
+              "sessionId"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "action": {
+                "const": "launch"
+              },
+              "profile": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_-]{0,31}$"
+              },
+              "project": {
+                "$ref": "#/$defs/ProjectName"
+              },
+              "model": {
+                "type": "string"
+              },
+              "confirm": {
+                "const": true
+              }
+            },
+            "required": [
+              "action",
+              "profile",
+              "project",
+              "model",
+              "confirm"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "response": {
+        "$id": "wolfpack:control-api:http:chatGPTSettings:response",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "chatGPTSettings response",
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "key": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Secret in-memory key for one sign-in attempt. Do not log or persist."
+              },
+              "url": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "key",
+              "url"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "profile": {
+                "type": "string"
+              },
+              "status": {
+                "type": "string"
+              },
+              "summary": {
+                "type": "string",
+                "description": "Host-worded line for a connected profile."
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "profile",
+              "status"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "access": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "sessionId": {
+                        "type": "string"
+                      },
+                      "session": {
+                        "type": "string"
+                      },
+                      "model": {
+                        "type": "string"
+                      },
+                      "profile": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "sessionId",
+                      "model",
+                      "profile"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "access",
+              "message"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "stopped": {
+                "type": "boolean"
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "stopped",
+              "message"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "profile": {
+                "type": "string"
+              },
+              "models": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "profile",
+              "models"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                "description": "Select one pending local ChatGPT approval for this project; uses plan quota."
+              },
+              "model": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "model"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "message": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "message"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "errors": [
+        "400 ErrorEnvelope",
+        "403 ErrorEnvelope",
+        "409 ErrorEnvelope",
+        "413 ErrorEnvelope",
+        "415 ErrorEnvelope"
+      ]
+    },
     "listProjects": {
       "route": "GET /api/projects",
       "stable": true,
@@ -1793,6 +2107,14 @@
         "properties": {
           "name": {
             "$ref": "#/$defs/SessionName"
+          },
+          "restrictedPi": {
+            "const": true,
+            "description": "Host offers restricted Pi for this project; launch rechecks configuration"
+          },
+          "chatgpt": {
+            "const": true,
+            "description": "Host has a saved ChatGPT plan login for restricted Pi; launch rechecks it"
           }
         },
         "required": [
@@ -1830,6 +2152,15 @@
           },
           "cmd": {
             "$ref": "#/$defs/Command"
+          },
+          "restricted": {
+            "const": true,
+            "description": "Experimental Linux restricted Pi launch; edits the host-configured project directly."
+          },
+          "chatgptApproval": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            "description": "Select one pending local ChatGPT approval for this project; uses plan quota."
           },
           "sessionName": {
             "$ref": "#/$defs/SessionName"
@@ -1882,7 +2213,64 @@
         "dependentRequired": {
           "newProjectParent": [
             "newProject"
+          ],
+          "chatgptApproval": [
+            "restricted"
           ]
+        },
+        "dependentSchemas": {
+          "restricted": {
+            "type": "object",
+            "properties": {
+              "project": {
+                "$ref": "#/$defs/ProjectName"
+              },
+              "projectDir": {
+                "$ref": "#/$defs/ProjectDirectory"
+              },
+              "cmd": {
+                "const": "pi"
+              },
+              "restricted": {
+                "const": true,
+                "description": "Experimental Linux restricted Pi launch; edits the host-configured project directly."
+              },
+              "chatgptApproval": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                "description": "Select one pending local ChatGPT approval for this project; uses plan quota."
+              },
+              "sessionName": {
+                "$ref": "#/$defs/SessionName"
+              }
+            },
+            "required": [
+              "cmd"
+            ],
+            "additionalProperties": false,
+            "allOf": [
+              {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "properties": {},
+                    "required": [
+                      "project"
+                    ],
+                    "additionalProperties": true
+                  },
+                  {
+                    "type": "object",
+                    "properties": {},
+                    "required": [
+                      "projectDir"
+                    ],
+                    "additionalProperties": true
+                  }
+                ]
+              }
+            ]
+          }
         }
       },
       "response": {
@@ -1896,6 +2284,9 @@
           },
           "session": {
             "$ref": "#/$defs/SessionName"
+          },
+          "sessionId": {
+            "$ref": "#/$defs/SessionId"
           }
         },
         "required": [
@@ -1934,6 +2325,15 @@
           },
           "plan": {
             "$ref": "#/$defs/SessionPlanRequest"
+          },
+          "restricted": {
+            "const": true,
+            "description": "Experimental Linux restricted Pi launch; edits the host-configured project directly."
+          },
+          "chatgptApproval": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            "description": "Select one pending local ChatGPT approval for this project; uses plan quota."
           },
           "projectDir": {
             "$ref": "#/$defs/ProjectDirectory"
@@ -1984,6 +2384,56 @@
               }
             },
             "required": [],
+            "additionalProperties": false,
+            "allOf": [
+              {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "properties": {},
+                    "required": [
+                      "project"
+                    ],
+                    "additionalProperties": true
+                  },
+                  {
+                    "type": "object",
+                    "properties": {},
+                    "required": [
+                      "projectDir"
+                    ],
+                    "additionalProperties": true
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "project": {
+                "$ref": "#/$defs/ProjectName"
+              },
+              "projectDir": {
+                "$ref": "#/$defs/ProjectDirectory"
+              },
+              "harness": {
+                "const": "pi"
+              },
+              "restricted": {
+                "const": true,
+                "description": "Experimental Linux restricted Pi launch; edits the host-configured project directly."
+              },
+              "chatgptApproval": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                "description": "Select one pending local ChatGPT approval for this project; uses plan quota."
+              }
+            },
+            "required": [
+              "harness",
+              "restricted"
+            ],
             "additionalProperties": false,
             "allOf": [
               {
@@ -4214,6 +4664,9 @@
         "properties": {
           "session": {
             "$ref": "#/$defs/SessionName"
+          },
+          "sessionId": {
+            "$ref": "#/$defs/SessionId"
           },
           "reset": {
             "type": "boolean"
@@ -6841,6 +7294,10 @@
         "agentKind": {
           "type": "string"
         },
+        "restricted": {
+          "const": true,
+          "description": "Launched using the restricted Pi boundary"
+        },
         "createdAt": {
           "type": "string"
         },
@@ -7604,6 +8061,10 @@
         },
         "harness": {
           "type": "string"
+        },
+        "restricted": {
+          "const": true,
+          "description": "Experimental Linux restricted Pi launch; edits the host-configured project directly."
         },
         "terminal": {
           "$ref": "#/$defs/SessionTerminalLiveness"

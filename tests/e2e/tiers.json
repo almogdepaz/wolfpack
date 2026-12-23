@@ -50,6 +50,13 @@
         "iphone-se"
       ]
     },
+    "chatgpt-settings.e2e.ts": {
+      "projects": [
+        "desktop",
+        "iphone-14",
+        "iphone-se"
+      ]
+    },
     "chrome-controls.e2e.ts": {
       "projects": [
         "desktop",

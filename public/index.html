@@ -264,6 +264,7 @@
         <a href="#settings-input">Input</a>
         <a href="#settings-machines">Machines</a>
         <a href="#settings-agents">Agents</a>
+        <a href="#settings-chatgpt">ChatGPT</a>
       </nav>
       <div class="list">
         <div class="settings-section" id="settings-machines">
@@ -353,6 +354,31 @@
             <input type="checkbox" id="setting-holdToSend"> Hold-to-send (large msgs)
           </label>
         </div>
+        <fieldset class="settings-section" id="settings-chatgpt" aria-labelledby="chatgpt-title">
+          <div class="settings-label" id="chatgpt-title">ChatGPT · Restricted Pi</div>
+          <p class="settings-description">Connect to <strong id="chatgpt-host"></strong>. Then start <strong>Pi · Restricted · ChatGPT</strong> from the project picker. Each start asks you to confirm.</p>
+          <div id="chatgpt-start">
+            <label>Profile name <input id="chatgpt-profile" class="agent-add-input" value="personal" required pattern="[a-z][a-z0-9_\-]{0,31}" title="Start with a lowercase letter. Use lowercase letters, numbers, underscores or hyphens." maxlength="32" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
+            <button class="add-cmd-btn" value="begin">Continue with ChatGPT</button>
+          </div>
+          <div id="chatgpt-return" hidden>
+            <p class="settings-description"><a id="chatgpt-link" target="_blank" rel="noopener noreferrer">Open ChatGPT</a> and sign in. If the next page can’t load, that’s expected on another device. Copy the full <code>http://127.0.0.1:…</code> address from that tab within three minutes. Paste it only here, never in a terminal or chat.</p>
+            <p class="settings-description">Finishing replaces any saved login for this profile. Existing approvals stop working and running Pi sessions using it lose model access.</p>
+            <label>Return address <input class="agent-add-input" id="chatgpt-callback" type="password" required pattern="http://127\.0\.0\.1:[0-9]{1,5}/auth/callback\?.+" title="Copy the full return address starting with http://127.0.0.1:" autocomplete="off" spellcheck="false" maxlength="16000"></label>
+            <button class="add-cmd-btn" value="finish">Finish sign-in</button>
+            <button class="provider-refresh-btn" value="cancel">Cancel</button>
+          </div>
+          <div id="chatgpt-plan" hidden>
+            <p class="settings-description"><strong id="chatgpt-connected"></strong></p>
+            <button class="provider-refresh-btn" value="begin" id="chatgpt-enable" hidden>Enable plan use</button>
+            <button class="provider-refresh-btn" value="logout">Disconnect</button>
+            <p class="settings-description"><a id="chatgpt-usage" href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener noreferrer">Manage usage</a> in ChatGPT.</p>
+          </div>
+          <!-- Host-wide: a session may have access through a profile other than the one shown above. -->
+          <p class="settings-description" id="chatgpt-access">Model access: none.</p>
+          <button class="provider-refresh-btn" value="stop" id="chatgpt-stop" hidden>Stop model access</button>
+          <div id="chatgpt-status" role="status" class="settings-description"></div>
+        </fieldset>
         <details class="settings-disclosure" id="settings-advanced">
           <summary>Agents &amp; tools</summary>
         <div class="settings-section" id="settings-agents">

@@ -5,6 +5,7 @@
 import type { AgentStatusState } from "./agent-status-contract.js";
 import type { ProgramStatusKind } from "./program-status-contract.js";
 import type { ChildEventPayload } from "./child-event-contract.js";
+import { splitSseData } from "./sse.js";
 
 export const EVENTS_PATH = "/api/events";
 
@@ -171,17 +172,6 @@ export function formatSseEvent(event: WolfpackEvent): string {
  * back in case its LF is in the next chunk.
  */
 export function parseSseEvents(buffer: string): { readonly events: WolfpackEvent[]; readonly rest: string } {
-  const heldCr = buffer.endsWith("\r");
-  const normalized = (heldCr ? buffer.slice(0, -1) : buffer).replace(/\r\n/g, "\n");
-  const messages = normalized.split("\n\n");
-  const rest = (messages.pop() ?? "") + (heldCr ? "\r" : "");
-  const events: WolfpackEvent[] = [];
-  for (const message of messages) {
-    const data = message.split("\n")
-      .filter((line) => line.startsWith("data:"))
-      .map((line) => line.slice("data:".length).trimStart())
-      .join("\n");
-    if (data) events.push(JSON.parse(data) as WolfpackEvent);
-  }
-  return { events, rest };
+  const { messages, rest } = splitSseData(buffer);
+  return { events: messages.map(data => JSON.parse(data) as WolfpackEvent), rest };
 }

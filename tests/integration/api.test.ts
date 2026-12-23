@@ -31,6 +31,7 @@ import { TASK_WORKER_POLICY_MAX_BYTES } from "../../src/task-worker-policy-contr
 import {
   createTailnetOriginServerFixture,
   getTailnetReadyPort,
+  TAILNET_CONFIGURED_HOSTNAME,
   TAILNET_ORIGIN_IPC_MESSAGE_TYPE,
   TAILNET_REJECTED_ORIGINS,
   TAILNET_SIBLING_ORIGIN,
@@ -231,6 +232,19 @@ function post(path: string, body: unknown, headers?: Record<string, string>) {
 function get(path: string, headers?: Record<string, string>) {
   return fetch(`${base}${path}`, { headers });
 }
+
+test("ChatGPT requests require the serving origin and JSON, and a sign-in key only finishes its own attempt", async () => {
+  const models = { action: "models" };
+  const noOrigin = await post("/api/chatgpt", models);
+  expect(noOrigin.status).toBe(403);
+  expect(noOrigin.headers.get("cache-control")).toBe("no-store");
+  expect((await post("/api/chatgpt", models, { Origin: base, "Content-Type": "text/plain" })).status).toBe(415);
+  expect((await post("/api/chatgpt", { ...models, profile: "personal" }, { Origin: base })).status).toBe(400);
+  const stale = { action: "cancel", key: crypto.randomUUID() };
+  const denied = await post("/api/chatgpt", stale, { Origin: base });
+  expect(denied.status).toBe(process.platform === "linux" ? 403 : 409);
+  expect(await denied.text()).not.toContain(stale.key);
+});
 
 describe("GET /api/git-status bounded git", () => {
   test("returns an error within five seconds when git stalls", async () => {
@@ -625,7 +639,7 @@ describe("GET /api/sessions", () => {
     }
   });
 
-  test("the observer reads a session's project status manifest", async () => {
+  test.each([false, true])("observer trusts the project status manifest only for host sessions (restricted=%s)", async restricted => {
     const projectPath = join(TEST_DEV_DIR, "my-app");
     const manifestDir = join(projectPath, ".wolfpack");
     mkdirSync(manifestDir, { recursive: true });
@@ -638,12 +652,14 @@ describe("GET /api/sessions", () => {
     const originalListIdentities = mockBackend.listIdentities.bind(mockBackend);
     mockBackend.listIdentities = async () => {
       const identities = await originalListIdentities();
-      return { ...identities, "wolf-1": { ...identities["wolf-1"]!, projectPath } };
+      return { ...identities, "wolf-1": { ...identities["wolf-1"]!, projectPath, ...(restricted && { restricted: true as const }) } };
     };
     try {
       const data = await (await get("/api/sessions")).json();
       const session = data.sessions.find((candidate: { readonly name: string }) => candidate.name === "wolf-1");
-      expect(session.runtimeState).toMatchObject({ state: "cleanup", authority: "manifest", source: "local-manifest" });
+      expect(session.runtimeState).toMatchObject(restricted
+        ? { authority: "fallback" }
+        : { state: "cleanup", authority: "manifest", source: "local-manifest" });
     } finally {
       mockBackend.listIdentities = originalListIdentities;
       rmSync(manifestDir, { recursive: true, force: true });
@@ -2714,6 +2730,44 @@ describe("agent-native top-level session control", () => {
     mockBackend.lastSendArgs = null;
     process.env.WOLFPACK_DEV_DIR = TEST_DEV_DIR;
   });
+
+  for (const [route, field] of [["/api/session-create", "harness"], ["/api/create", "cmd"]] as const) {
+    test(`${route} passes an approval ID only for explicitly restricted Pi`, async () => {
+      const chatgptApproval = "321afaae-5741-474a-864c-b972fb3b0459";
+      const body = { project: "my-app", [field]: "pi", chatgptApproval };
+      expect((await post(route, body)).status).toBe(400);
+      expect((await post(route, { ...body, restricted: true, chatgptApproval: "" })).status).toBe(400);
+      expect((await post(route, { ...body, restricted: true, model: "another" })).status).toBe(400);
+      expect((await post(route, { ...body, restricted: true })).status).toBe(200);
+      expect(mockBackend.lastCreateArgs).toMatchObject({ cmd: "pi", restricted: true, chatgptApproval });
+    });
+    test(`${route} preserves restricted Pi intent and refuses host children`, async () => {
+      const response = await post(route, { project: "my-app", [field]: "pi", restricted: true });
+      expect(response.status).toBe(200);
+      expect(mockBackend.lastCreateArgs).toMatchObject({ cmd: "pi", restricted: true });
+      const { session, sessionId } = await response.json();
+      expect(sessionId).toBe(`mock:${session}`);
+      const status = await (await get(`/api/session-control/status?session=${session}`)).json();
+      expect(status).toMatchObject({ session, harness: "pi", restricted: true });
+      const list = await (await get("/api/session-control/list")).json();
+      expect(list.sessions).toContainEqual(expect.objectContaining({ session, restricted: true }));
+      const child = await post("/api/create", { project: "my-app", parentSession: session, cmd: "pi" });
+      expect(child.status).toBe(400);
+      expect(mockBackend.lastCreateArgs?.name).toBe(session);
+    });
+
+    test(`${route} rejects invalid restricted launches before creating anything`, async () => {
+      for (const extra of [
+        { [field]: "shell" }, { [field]: undefined }, { restricted: false }, { restricted: "true" },
+        { parentSession: "wolf-1" }, { initialPrompt: "hello" }, { newProject: "forbidden" },
+        { taskWorker: true, project: undefined, projectDir: TEST_DEV_DIR }, { plan: { path: "notes" } },
+      ]) {
+        const response = await post(route, { project: "my-app", [field]: "pi", restricted: true, ...extra });
+        expect(response.status).toBe(400);
+        expect(mockBackend.lastCreateArgs).toBeNull();
+      }
+    });
+  }
 
   test("creates a top-level session with one opaque launch prompt and stable id", async () => {
     const initialPrompt = "execute .plans/000-publish-branchout.md";
@@ -5384,6 +5438,19 @@ describe("CORS", () => {
     expect(res.status).toBe(200);
     expect(await res.json()).toMatchObject({ name: expect.any(String), version: pkg.version });
     expect(res.headers.get("access-control-allow-origin")).toBe(TAILNET_SIBLING_ORIGIN);
+  });
+
+  test("ChatGPT settings allow this HTTPS machine via Serve but never a sibling dashboard", async () => {
+    const self = `https://${TAILNET_CONFIGURED_HOSTNAME}`;
+    const send = (headers: Record<string, string>) => fetch(`${tailnetServer.base}/api/chatgpt`, {
+      method: "POST", headers: { Host: TAILNET_CONFIGURED_HOSTNAME, "Content-Type": "application/json", ...headers },
+      body: "{}", // invalid action: no keyring access even when the origin is accepted
+    });
+    expect((await send({ Origin: self })).status).toBe(400);
+    expect((await send({ Referer: `${self}/`, "Tailscale-User-Login": "user@example.com" })).status).toBe(400);
+    expect((await send({ Origin: TAILNET_SIBLING_ORIGIN })).status).toBe(403);
+    expect((await send({ Referer: `${TAILNET_SIBLING_ORIGIN}/`, "Tailscale-User-Login": "user@example.com" })).status).toBe(403);
+    expect((await send({ Referer: `${self}/` })).status).toBe(403);
   });
 
   test("foreign and lookalike origins get 403", async () => {

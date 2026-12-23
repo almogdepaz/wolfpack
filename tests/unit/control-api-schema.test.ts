@@ -108,6 +108,25 @@ describe("control api schema generation", () => {
     expect(footer.description).not.toContain("unavailable");
   });
 
+  test("ChatGPT requests keep the sign-in key to one attempt and require confirmation to launch", () => {
+    const request = httpRequest("chatGPTSettings");
+    const key = crypto.randomUUID();
+    const launch = { action: "launch", profile: "personal", project: "demo", model: "example" };
+    expect(validate(request, { action: "begin", profile: "personal" }, artifact)).toEqual([]);
+    expect(validate(request, { ...launch, confirm: true }, artifact)).toEqual([]);
+    expect(validate(request, launch, artifact)).not.toEqual([]);
+    expect(validate(request, { ...launch, confirm: true, key }, artifact)).not.toEqual([]);
+    for (const action of ["status", "models", "access"]) expect(validate(request, { action }, artifact)).toEqual([]);
+    // Disconnect and Start name the profile the page showed.
+    expect(validate(request, { action: "logout", profile: "personal" }, artifact)).toEqual([]);
+    expect(validate(request, { action: "logout" }, artifact)).not.toEqual([]);
+    expect(validate(request, { action: "stop", sessionId: crypto.randomUUID() }, artifact)).toEqual([]);
+    expect(validate(request, { action: "stop" }, artifact)).not.toEqual([]);
+    expect(validate(request, { action: "finish", key, callback: "http://127.0.0.1:9876/auth/callback?code=x" }, artifact)).toEqual([]);
+    expect(validate(request, { action: "cancel" }, artifact)).not.toEqual([]);
+    expect(validate(request, { action: "models", token: "ignored" }, artifact)).not.toEqual([]);
+  });
+
   test("backend status matches the broker-only runtime response", () => {
     const response = httpResponse("getBackendStatus");
 
@@ -553,6 +572,23 @@ describe("control api schema compatibility samples", () => {
     }, artifact)).not.toEqual([]);
   });
 
+  test("restricted launches require an existing project and interactive Pi on both creation APIs", () => {
+    for (const [operation, field] of [["createSession", "cmd"], ["createTopLevelSession", "harness"]] as const) {
+      const request = httpRequest(operation);
+      const body = { project: "wolfpack", [field]: "pi", restricted: true };
+      const chatgptApproval = "321afaae-5741-474a-864c-b972fb3b0459";
+      expect(validate(request, { ...body, chatgptApproval }, artifact)).toEqual([]);
+      expect(validate(request, { ...body, chatgptApproval: "bad" }, artifact)).not.toEqual([]);
+      expect(validate(request, { project: "wolfpack", [field]: "pi", chatgptApproval }, artifact)).not.toEqual([]);
+      expect(validate(request, body, artifact)).toEqual([]);
+      expect(validate(request, { projectDir: "/work", [field]: "pi", restricted: true }, artifact)).toEqual([]);
+      for (const extra of [{ [field]: "shell" }, { restricted: false }, { newProject: "new" }, { initialPrompt: "hello" }, { parentSession: "parent" }, { taskWorker: true }]) {
+        expect(validate(request, { ...body, ...extra }, artifact)).not.toEqual([]);
+      }
+      expect(validate(request, { project: "wolfpack", restricted: true }, artifact)).not.toEqual([]);
+    }
+  });
+
   test("create-session request requires project or newProject", () => {
     const request = httpRequest("createSession");
 
@@ -577,6 +613,7 @@ describe("control api schema compatibility samples", () => {
       newProjectParent: "/srv/worktrees",
     }, artifact)).toEqual([]);
     expect((request as { readonly dependentRequired?: unknown }).dependentRequired).toEqual({
+      chatgptApproval: ["restricted"],
       newProjectParent: ["newProject"],
     });
     expect(validate(request, {

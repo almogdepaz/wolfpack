@@ -138,6 +138,7 @@ function installTerminalTextareaInputBridge(
 
 export interface PtyTerminalControllerOpts {
   readonly session: string;
+  readonly sessionId?: string;
   readonly machine?: string;
   readonly fontSize?: number;
   readonly scrollback: number;
@@ -637,6 +638,7 @@ export function createPtyTerminalController(
     thisClient = _ptyClient = createPtySocketClient({
       takeControlOnAttach: !!(connectOpts && connectOpts.takeControl),
       session: opts.session,
+      sessionId: opts.sessionId,
       machine: opts.machine || "",
       resetPty: opts.resetPty,
       prefillMode: opts.prefillMode,

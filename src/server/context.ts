@@ -1,3 +1,5 @@
+import { basename } from "node:path";
+import { createLogger, errMsg } from "../log.js";
 import { readLocalTailscaleStatus } from "./tailscale-status.js";
 import { enumerateLocalTailnetCandidates } from "./http.js";
 import { createRelayPeerTransport } from "./relay-peer-transport.ts";
@@ -25,6 +27,8 @@ import { defaultEventBus, setDefaultEventBus, type EventBus } from "../event-bus
 import { BrokerSupervisor } from "./broker-supervisor.js";
 import { supervisedBackend } from "./broker-session-backend.js";
 import type { SessionBackend, PtyBackendMethods, SessionPromptBackendMethods } from "./backend-contract.js";
+
+const log = createLogger("server");
 
 export type ServerBackend = SessionBackend & PtyBackendMethods & SessionPromptBackendMethods & Partial<{
   readonly childEvents: ReturnType<typeof createChildEvents>;
@@ -121,6 +125,17 @@ export function createServerContext(overrides: ServerContextOptions = {}): Serve
   const sessionDeath = cache.sessionDeath ??= overrides.backend?.sessionDeath ?? overrides.supervisor?.sessionDeath ?? createSessionDeath();
   const viewerInput = cache.viewerInput ??= overrides.backend?.viewerInput ?? overrides.supervisor?.viewerInput ?? createViewerInput();
   const supervisor = overrides.supervisor ?? (overrides.backend ? undefined : new BrokerSupervisor({
+    onRestrictedRepositories: ({ kind, projectDir, total }) => {
+      const project = basename(projectDir);
+      void context.push.sendPush({ tag: `wolfpack-restricted-git-${project}`, ...{
+        disabled: { title: `Restricted Pi: Git repositories disabled in ${project}`,
+          body: `${total} created during the session. Host Git could have run commands from them. The server log lists the first 100.` },
+        finished: { title: `Restricted Pi: ${project} is fully checked`,
+          body: "The session has ended. You can now review and restore the disabled Git repositories." },
+        incomplete: { title: `Restricted Pi: check ${project} yourself`,
+          body: "Some folders could not be checked for Git repositories that run commands. See the server log." },
+      }[kind] }).catch(error => log.warn("restricted repository notice failed", { error: errMsg(error) }));
+    },
     events, sessionIdentityStore, childEvents, sessionDeath, viewerInput,
     claudeManagedSettingsDropIn: overrides.claudeManagedSettingsDropIn, start: overrides.startSupervisor ?? true,
   }));

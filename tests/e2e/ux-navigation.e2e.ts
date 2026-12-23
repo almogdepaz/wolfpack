@@ -886,6 +886,99 @@ test("project picker preserves exact explicit server directory text in browser r
   }]);
 });
 
+test("restricted Pi creation pins the new terminal to the returned ID before refresh", async ({ page }) => {
+  const sockets: URL[] = [];
+  await page.routeWebSocket(/\/ws\/pty/, socket => { sockets.push(new URL(socket.url())); });
+  await page.route("**/api/projects", route => route.fulfill({ json: { projects: ["alpha"] } }));
+  await page.route("**/api/settings", route => route.fulfill({ json: { effective: { cmds: ["pi"], agentCmd: "pi" } } }));
+  await page.route(/\/api\/next-session-name\?project=/, route => route.fulfill({ json: { name: "alpha", restrictedPi: true } }));
+  await page.route("**/api/create", route => route.fulfill({ json: { ok: true, session: "alpha", sessionId: "restricted-id" } }));
+  await page.goto(srv.baseUrl);
+  await openProjectPickerFromUi(page);
+  await page.locator("#project-list .card", { hasText: "alpha" }).click();
+  await page.getByRole("button", { name: "Start restricted Pi" }).click();
+  await expect.poll(() => sockets.find(url => url.searchParams.get("session") === "alpha")?.searchParams.get("sessionId")).toBe("restricted-id");
+});
+
+test("project picker starts ChatGPT Pi with an inline model choice and one confirmed launch", async ({ page }) => {
+  const chatgpt: unknown[] = [];
+  const creates: unknown[] = [];
+  const id = "321afaae-5741-474a-864c-b972fb3b0459";
+  await page.route("**/api/projects", route => route.fulfill({ json: { projects: ["alpha"] } }));
+  await page.route("**/api/settings", route => route.fulfill({ json: { effective: { cmds: ["pi"], agentCmd: "pi" } } }));
+  await page.route(/\/api\/next-session-name\?project=/, route => route.fulfill({ json: { name: "alpha", restrictedPi: true, chatgpt: true } }));
+  await page.route("**/api/chatgpt", route => {
+    const body = route.request().postDataJSON();
+    chatgpt.push(body);
+    if (body.action === "models") return route.fulfill({ json: { profile: "work", models: ["first", "second"] } });
+    if (body.action === "launch") return route.fulfill({ json: { id, model: body.model } });
+    return route.fulfill({ json: { profile: "personal", status: "saved" } });
+  });
+  await page.route("**/api/create", route => {
+    creates.push(route.request().postDataJSON());
+    return route.fulfill({ status: 503, json: { error: "Approval expired" } });
+  });
+  await page.goto(srv.baseUrl);
+  await openProjectPickerFromUi(page);
+  await page.locator("#project-list .card", { hasText: "alpha" }).click();
+  const card = page.getByRole("button", { name: /Pi · Restricted · ChatGPT/ });
+  await expect(card).toContainText("plan usage");
+  await expect(page.getByRole("button", { name: "Start restricted Pi", exact: true })).toContainText("review before running on this host");
+  await expect(page.getByRole("button", { name: "Start pi", exact: true })).toContainText("pi · Host");
+  const loaded = chatgpt.length;
+  await card.click();
+  await expect(card).toHaveAttribute("aria-expanded", "true");
+  const model = page.getByRole("combobox", { name: "Model" });
+  await model.selectOption("second");
+  await expect(page.locator("#chatgpt-launch")).toContainText("Pi can edit or delete files in alpha");
+  // The account the models came from is shown, and Start uses exactly that one.
+  await expect(page.locator("#chatgpt-launch")).toContainText("Using ChatGPT plan, profile work (Manage usage).");
+  await expect(page.locator("#chatgpt-launch").getByRole("link", { name: "Manage usage" })).toHaveAttribute("href", "https://chatgpt.com/settings/usage");
+  // Pi's edits are live: whatever runs them later on the host runs them unsandboxed.
+  await expect(page.locator("#chatgpt-launch")).toContainText("Review its changes before you build, test or run Git on this host.");
+  expect(chatgpt.slice(loaded)).toEqual([{ action: "models" }]);
+  expect(creates).toEqual([]);
+  await page.locator("#chatgpt-launch").getByRole("button", { name: "Start" }).click();
+  await expect(page.locator("#agent-create-error")).toContainText("Approval expired");
+  expect(chatgpt.slice(loaded)).toEqual([{ action: "models" }, { action: "launch", project: "alpha", model: "second", confirm: true, profile: "work" }]);
+  const request = { project: "alpha", cmd: "pi", sessionName: "alpha", restricted: true };
+  expect(creates).toEqual([{ ...request, chatgptApproval: id }]);
+  // Plain restricted Pi never carries a ChatGPT approval.
+  await page.getByRole("button", { name: "Start restricted Pi", exact: true }).click();
+  await expect.poll(() => creates).toEqual([{ ...request, chatgptApproval: id }, request]);
+});
+
+test("project picker hides ChatGPT Pi without a saved login", async ({ page }) => {
+  await page.route("**/api/projects", route => route.fulfill({ json: { projects: ["alpha"] } }));
+  await page.route("**/api/settings", route => route.fulfill({ json: { effective: { cmds: ["pi"], agentCmd: "pi" } } }));
+  await page.route(/\/api\/next-session-name\?project=alpha/, route => route.fulfill({ json: { name: "alpha" } }));
+  await page.goto(srv.baseUrl);
+  await openProjectPickerFromUi(page);
+  await page.locator("#project-list .card", { hasText: "alpha" }).click();
+  await expect(page.getByRole("button", { name: "Start pi" })).toBeVisible();
+  await expect(page.getByRole("button", { name: /ChatGPT/ })).toHaveCount(0);
+});
+
+test("project picker keeps restricted Pi separate from host Pi after a launch failure", async ({ page }) => {
+  const requests: unknown[] = [];
+  await page.route("**/api/projects", route => route.fulfill({ json: { projects: ["alpha"] } }));
+  await page.route("**/api/settings", route => route.fulfill({ json: { effective: { cmds: ["pi"], agentCmd: "pi" } } }));
+  await page.route(/\/api\/next-session-name\?project=/, route => route.fulfill({ json: { name: "alpha", restrictedPi: true } }));
+  await page.route("**/api/create", route => {
+    requests.push(route.request().postDataJSON());
+    return route.fulfill({ status: 503, json: { error: "Restricted Pi unavailable" } });
+  });
+  await page.goto(srv.baseUrl);
+  await openProjectPickerFromUi(page);
+  await page.locator("#project-list .card", { hasText: "alpha" }).click();
+  await page.getByRole("button", { name: "Start restricted Pi" }).click();
+  await expect(page.locator("#agent-create-error")).toContainText("Restricted Pi unavailable");
+  const host = { project: "alpha", cmd: "pi", sessionName: "alpha" };
+  expect(requests).toEqual([{ ...host, restricted: true }]);
+  await page.getByRole("button", { name: "Start pi", exact: true }).click();
+  await expect.poll(() => requests).toEqual([{ ...host, restricted: true }, host]);
+});
+
 test("project picker surfaces directory validation before entering agent selection", async ({ page }) => {
   const validationError = "directory not found";
   let settingsRequested = false;
@@ -1243,6 +1336,31 @@ test("desktop escape from new-session picker returns to expanded sessions, not a
   await expect(page.locator("body")).toHaveClass(/sessions-expanded/);
   await expect(page.locator("#sessions-view")).toHaveClass(/visible/);
   await expect(page.locator("#terminal-view")).not.toHaveClass(/visible/);
+});
+
+test("desktop escape from the picker retains the restricted terminal ID across name reuse", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop", "desktop terminal-origin regression");
+  let replaced = false;
+  await page.route("**/api/sessions", async route => {
+    const response = await route.fetch();
+    const body = await response.json();
+    const row = body.sessions.find((session: { name: string }) => session.name === "test-project");
+    row.identity = { ...row.identity, wolfpackSessionId: replaced ? "host-id" : "restricted-id", restricted: replaced ? undefined : true };
+    row.lastLine = replaced ? "replacement host" : "original Pi";
+    await route.fulfill({ response, json: body });
+  });
+  const sockets = await routeHydratedPty(page);
+  await page.goto(srv.baseUrl);
+  await openSessionFromUi(page, "test-project");
+  await expect.poll(() => sockets.has("test-project")).toBe(true);
+  const original = sockets.get("test-project");
+  await openProjectPickerFromUi(page);
+  replaced = true;
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await expect(page.locator("#sidebar-session-list")).toContainText("replacement host");
+  await page.keyboard.press("Escape");
+  await expect.poll(() => sockets.get("test-project") !== original).toBe(true);
+  expect(new URL(sockets.get("test-project")!.url()).searchParams.get("sessionId")).toBe("restricted-id");
 });
 
 test("desktop escape from new-session picker reopens the previous terminal", async ({ page }, testInfo) => {

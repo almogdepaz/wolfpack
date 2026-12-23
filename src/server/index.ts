@@ -107,7 +107,8 @@ export function createServerInstance(ctx: ServerContext, options: ServerInstance
     else wsConnectionsByIp.set(ip, current - 1);
   }
 
-  const routes = createRoutes(ctx);
+  const shutdown = new AbortController();
+  const routes = createRoutes(ctx, shutdown.signal);
   const wss = new WebSocketServer({
     noServer: true,
     maxPayload: PTY_WEBSOCKET_MAX_PAYLOAD_BYTES,
@@ -254,7 +255,7 @@ export function createServerInstance(ctx: ServerContext, options: ServerInstance
         const activeClientKey = client.clientKey;
         reservedIp = null;
         ws.once("close", () => releaseWsConnection(activeClientKey));
-        ctx.terminals.handlePtyWs(ws, session, reset);
+        ctx.terminals.handlePtyWs(ws, session, reset, url.searchParams.get("sessionId") ?? undefined);
       });
     } catch (e: unknown) {
       log.error("ws upgrade error", { error: errMsg(e) });
@@ -267,6 +268,7 @@ export function createServerInstance(ctx: ServerContext, options: ServerInstance
     }
   });
 
+  server.once("close", () => shutdown.abort());
   return { server, wss, pollRateLimiter, globalRateLimiter, wsUpgradeRateLimiter, wsConnectionsByIp, reserveWsConnection };
 }
 
