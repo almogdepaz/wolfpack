@@ -29,9 +29,11 @@ import {
   PI_TASKS_PACKAGE,
   acceptsPiIntegrationInstall,
   findLegacyPiTasksEntry,
+  hasPiTasksPackage,
   installPiIntegration,
   migratePiTasksPackage,
   piTasksRestoreHintLines,
+  piAgentDirectory,
   piIntegrationDisclosureLines,
   piTasksMigrationDisclosureLines,
   planPiIntegrationSetup,
@@ -47,6 +49,7 @@ import {
   enableClaudeTaskIntegration,
   planClaudeIntegrationSetup,
 } from "./claude-integration-setup.js";
+import { controlSkillPath, inspectControlSkill, installControlSkill, type ControlSkillFailure, type ControlSkillState } from "./control-skill.js";
 import { CLAUDE_INTEGRATION, claudeManagedSettingsDropInDirectory } from "../claude-integration.js";
 import { configureTailscaleRemoteAccess, inspectTailscaleSelf } from "./tailscale-remote-setup.js";
 import pkg from "../../package.json";
@@ -247,10 +250,54 @@ function handlePiTasksMigration(interactive: boolean): boolean {
   return true;
 }
 
+function reportSkillFailure(result: ControlSkillFailure): void {
+  if (result.status === "skill_exists") {
+    print(yellow(`  Skill changed or already exists; review ${result.skillPath} manually.`));
+  } else {
+    print(red(`  Could not install the control skill at ${result.skillPath}.`));
+    if (result.recoveryPath) {
+      print(yellow(`  Review the staged files and any previous copy in ${result.recoveryPath} before retrying.`));
+    } else {
+      print(dim("  Check the destination and write access before rerunning 'wolfpack setup'."));
+    }
+  }
+}
+
+function offerControlSkill(
+  harness: "Pi" | "Claude", directory: string, state: ControlSkillState, interactive: boolean,
+): void {
+  print("");
+  print(dim(`  ${harness} control skill is ${state}: ${controlSkillPath(directory)}`));
+  if (state === "current") return;
+  if (state !== "missing" && state !== "outdated") {
+    print(yellow("  Left unchanged. Review the skill and its references manually."));
+    return;
+  }
+  if (!interactive) {
+    print(dim("  Run 'wolfpack setup' interactively to install or upgrade the optional skill."));
+    return;
+  }
+  print(dim("  Session control and Plans only. No Tasks plugin or administrator access required."));
+  print(dim("  Skills can execute commands with your user permissions. Review before accepting."));
+  if (state === "outdated") print(dim("  Wolfpack will keep the previous bundle outside the skills directory."));
+  const action = state === "outdated" ? "Upgrade" : "Install";
+  if (ask(`  ${action} Wolfpack's control skill for ${harness}? [y/N] `).toLowerCase() !== "y") return;
+  const result = installControlSkill(directory, state);
+  if (result.status !== "installed") return reportSkillFailure(result);
+  print(green(`  Installed the ${harness} control skill. Start a fresh session to load it.`));
+  if (result.backup) print(dim(`  Previous skill: ${result.backup}`));
+}
+
 function handleOptionalPiIntegration(interactive: boolean): void {
   const piIntegrationMode = planPiIntegrationSetup(process.env.PATH, interactive);
-  // An installed legacy package means the integration was already accepted once; migrate it instead.
-  if (piIntegrationMode !== "hidden" && handlePiTasksMigration(interactive)) return;
+  if (piIntegrationMode === "hidden") return;
+  const migration = handlePiTasksMigration(interactive);
+  const directory = piAgentDirectory();
+  const state = inspectControlSkill(directory);
+  // Never reinstall Tasks to update an existing skill or during package migration.
+  if (migration || state !== "missing" || hasPiTasksPackage(directory)) {
+    return offerControlSkill("Pi", directory, state, interactive);
+  }
   if (piIntegrationMode === "prompt") {
     print("");
     print(bold("  Optional Pi integration:"));
@@ -263,16 +310,8 @@ function handleOptionalPiIntegration(interactive: boolean): void {
       if (installResult.status === "installed") {
         print(green("  Installed the Wolfpack control skill and Pi Tasks."));
         print(dim("  Start a fresh Pi session, or run /reload in an existing session."));
-      } else if (installResult.status === "skill_exists") {
-        print(red("  Pi integration stopped: Wolfpack's control skill already exists."));
-        print(dim(`  Review the existing skill before removing or replacing ${installResult.skillPath}.`));
-      } else if (installResult.status === "skill_write_failed") {
-        print(red("  Pi integration stopped: could not install Wolfpack's control skill."));
-        if (installResult.canRetry) {
-          print(dim(`  Check write access to ${installResult.skillPath} and rerun 'wolfpack setup'.`));
-        } else {
-          print(dim(`  Wolfpack could not clean the partial skill at ${installResult.skillPath}; review and remove it before rerunning setup.`));
-        }
+      } else if (installResult.status !== "extension_failed") {
+        reportSkillFailure(installResult);
       } else {
         print(red(`  Pi integration install stopped at ${installResult.failedSource}.`));
         print(dim(`  Retry: ${installResult.retryCommand}`));
@@ -300,6 +339,8 @@ function withoutClaudeTaskIntegration(config: Config): Config {
 function handleOptionalClaudeIntegration(interactive: boolean, config: Config): void {
   const mode = planClaudeIntegrationSetup(process.env.PATH, interactive);
   if (mode === "hidden") return;
+  const directory = claudeConfigDirectory();
+  offerControlSkill("Claude", directory, inspectControlSkill(directory), interactive);
   const enabled = config.claudeTaskIntegration === true;
   const dropInDirectory = claudeManagedSettingsDropInDirectory();
   print("");
