@@ -339,7 +339,7 @@ function getCachedAsset(filename: string): CachedAsset {
     ? asset.content
     : Buffer.from(asset.content);
   const etag = `W/"${createHash("sha256").update(content).digest("hex").slice(0, 32)}"`;
-  const compressible = content.byteLength >= MIN_COMPRESS_BYTES && /^(?:text\/|application\/(?:javascript|json))/.test(asset.mime);
+  const compressible = content.byteLength >= MIN_COMPRESS_BYTES && /^(?:text\/|application\/(?:javascript|json|wasm))/.test(asset.mime);
   const entry: CachedAsset = { content, etag, compressible };
   compressedAssets.set(filename, entry);
   return entry;

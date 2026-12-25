@@ -33,6 +33,7 @@ CLAUDE.md
 !site/assets/*.svg
 src/public-assets.ts
 public/app.bundle.js
+public/ghostty-vt.wasm
 dist/
 .cache/
 broker/native/ghostty-vt/

@@ -32,6 +32,8 @@ pwd
 
 For an agent, ask it to report the current project directory without changing files. Wait for the terminal to show the result.
 
+In a single terminal, scroll up to read earlier output. Select **↓ Latest** to return to the newest output without sending a key to the running program. On a phone, this keeps the keyboard closed.
+
 ## 6. reopen the same session
 
 Return to **Sessions**, find the session name you chose, and reopen the same session. The terminal is a broker-owned PTY, so it remains available across browser navigation, browser reconnection, and Wolfpack server upgrades and restarts while that PTY is still running.
