@@ -26,10 +26,30 @@ import {
   readJsonRecord,
   type ClaudeSetupRunner,
 } from "./claude-integration-setup.js";
+import { controlSkillPath, inspectControlSkill } from "./control-skill.js";
 import type { CheckResult } from "./doctor.js";
 import { PI_TASKS_MIGRATION_COMMANDS, findLegacyPiTasksSource, piAgentDirectory } from "./pi-integration.js";
 
 const GROUP = "Integrations";
+
+export function checkControlSkills(env: Readonly<Record<string, string | undefined>> = process.env): CheckResult[] {
+  const detected = detectInstalledProviderCommands(env.PATH);
+  const results: CheckResult[] = [];
+  for (const harness of [AGENT_KIND.PI.id, AGENT_KIND.CLAUDE.id] as const) {
+    if (!detected.includes(harness)) continue;
+    const directory = harness === AGENT_KIND.PI.id ? piAgentDirectory(env) : claudeConfigDirectory(env);
+    const state = inspectControlSkill(directory);
+    const manual = state === "linked" || state === "custom" || state === "unreadable";
+    results.push({
+      group: GROUP,
+      name: `${harness} control skill`,
+      status: state === "current" ? "pass" : "warn",
+      detail: `optional control skill is ${state}: ${controlSkillPath(directory)}`,
+      ...(state !== "current" && { fixHint: manual ? "review the skill and references manually" : SETUP }),
+    });
+  }
+  return results;
+}
 
 /** Warns when Pi still has the package under its pre-rename name. */
 export function checkPiTasksPackage(agentDirectory: string = piAgentDirectory()): CheckResult[] {

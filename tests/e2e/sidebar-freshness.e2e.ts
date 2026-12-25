@@ -510,6 +510,91 @@ test("notification route is consumed once across staggered machine completions a
 });
 
 for (const surface of ["main", "sidebar"] as const) {
+  test(`${surface} keeps previews fresh while dragging a machine`, async ({ page, isMobile }) => {
+    test.skip(isMobile, "desktop machine drag");
+    await isolate(page);
+    await page.route("**/api/tailnet/v1/candidates", route => route.fulfill(json({ candidates: [candidate] })));
+    let preview = "initial";
+    await page.route("**/api/sessions", route => route.fulfill(json({ sessions: [{ name: "test-project", lastLine: preview }] })));
+    await page.goto(server.baseUrl);
+    if (surface === "sidebar") await collapseInitialSessionMenu(page);
+    const list = page.locator(surface === "main" ? "#session-list" : "#sidebar-session-list");
+    await expect(list.locator(".card-preview")).toHaveCount(2);
+    const handle = list.locator('.machine-group[data-machine=""] .machine-name-handle');
+    await handle.hover();
+    const box = (await handle.boundingBox())!;
+    await page.mouse.down();
+    try {
+      await page.mouse.move(box.x + 15, box.y + 20, { steps: 2 });
+      const floating = page.locator(".machine-group-drag-floating .card-preview");
+      await expect(floating).toHaveText("initial");
+      preview = "changed";
+      await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+      await expect(list.locator(".card-preview")).toHaveText("changed");
+      await expect(floating).toHaveText("changed");
+    } finally { await page.mouse.up(); }
+    await expect(list.locator(".card-preview")).toHaveText(["changed", "changed"]);
+  });
+
+  test(`${surface} patches previews in place for the correct machine and updates search`, async ({ page, isMobile }) => {
+    test.skip(isMobile && surface === "sidebar", "desktop sidebar");
+    await isolate(page);
+    await page.route("**/api/tailnet/v1/candidates", route => route.fulfill(json({ candidates: [candidate] })));
+    let preview = "initial";
+    await page.route("**/api/sessions", route => route.fulfill(json({ sessions: [{
+      name: "test-project", identity: { wolfpackSessionId: "same-id" },
+      lastLine: route.request().url().startsWith(peerOrigin) ? "peer only" : preview,
+      continuation: { state: "needs_decision", openDecisions: 1, records: [{ id: "plan" }] },
+    }] })));
+    await page.goto(server.baseUrl);
+    if (surface === "sidebar") await collapseInitialSessionMenu(page);
+    const list = page.locator(surface === "main" ? "#session-list" : "#sidebar-session-list");
+    const copies = surface === "main" ? 2 : 1;
+    const local = list.locator(".card-preview", { hasText: preview });
+    const peer = list.locator(".card-preview", { hasText: "peer only" });
+    await expect(local).toHaveCount(copies);
+    await expect(peer).toHaveCount(copies);
+    if (isMobile) await page.locator(".mobile-session-search summary").click();
+    await page.locator(isMobile ? "#mobile-search" : surface === "main" ? "#dashboard-search" : "#sidebar-search").fill("literal");
+    await expect(list.locator(".card:visible")).toHaveCount(0);
+    const original = await local.first().elementHandle();
+    preview = "<b>literal</b> & updated";
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await expect(list.locator(".card-preview:visible")).toHaveText(Array(copies).fill(preview));
+    await expect(peer).toHaveCount(copies);
+    expect(await original.evaluate(node => node.isConnected)).toBe(true);
+  });
+
+  test(`${surface} keeps keyboard focus on the same session across a busy refresh`, async ({ page, isMobile }) => {
+    test.skip(isMobile && surface === "sidebar", "desktop sidebar");
+    await isolate(page);
+    const sessions = [
+      { name: "test-project", identity: { wolfpackSessionId: "original" } },
+      { name: "another-project", lastLine: "before", continuation: { state: "active", records: [{ id: "review" }] } },
+    ];
+    await page.route("**/api/sessions", route => route.fulfill(json({ sessions })));
+    await page.goto(server.baseUrl);
+    if (surface === "sidebar") await collapseInitialSessionMenu(page);
+    const list = page.locator(surface === "main" ? "#session-list" : "#sidebar-session-list");
+    const open = list.getByRole("button", { name: "Open test-project", exact: true });
+    await open.focus();
+    await expect(open).toBeFocused();
+
+    const refresh = async (preview: string) => {
+      sessions[1]!.lastLine = preview;
+      await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+      await expect(list.locator(".card-preview", { hasText: preview })).toBeVisible();
+    };
+    sessions[1]!.continuation!.state = "paused";
+    await refresh("updated");
+    await expect(list.locator(".continuation-badge")).toHaveAttribute("data-state", "paused");
+    await expect(open).toBeFocused();
+    sessions[0]!.identity!.wolfpackSessionId = "replacement";
+    await refresh("replaced");
+    await expect(open).toBeVisible();
+    await expect(open).not.toBeFocused();
+  });
+
   for (const interaction of ["focus", "drag"] as const) {
     test(`${surface} ${interaction} survives diagnostic-only automatic discovery`, async ({ page, isMobile }) => {
       test.skip(isMobile, "desktop chooser ownership and pointer drag regression");

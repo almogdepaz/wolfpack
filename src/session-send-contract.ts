@@ -50,7 +50,7 @@ export type SessionSendFailureReason =
  * session's root program status, read fresh after earlier writes to the session
  * finished, or undefined when the read failed.
  */
-export type SessionSendWriteGuard = (rootStatus: ProgramStatusRecord | undefined) => boolean;
+export type SessionSendWriteGuard = (rootStatus: ProgramStatusRecord | undefined) => boolean | Promise<boolean>;
 
 export interface SessionSendObservationOptions {
   readonly text: string;

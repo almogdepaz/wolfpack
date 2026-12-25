@@ -606,6 +606,13 @@ test("direct card drag previews live movement and keeps delegation children atta
   expect(await page.evaluate(() => localStorage.getItem("wolfpack-session-order"))).toBeNull();
 
   if (testInfo.project.name === "desktop") {
+    // Once the parent has moved, a small adjustment over the preview slot
+    // must not turn the valid drop into a cancellation.
+    await parentCard.evaluate(async card => {
+      await Promise.all(card.getAnimations().map(animation => animation.finished));
+    });
+    const slot = (await placeholder.boundingBox())!;
+    await page.mouse.move(slot.x + slot.width / 2, slot.y + slot.height / 2);
     await page.mouse.up();
   } else {
     await dispatchSyntheticTouch(page, null, "touchend", 7, target.x, target.y);

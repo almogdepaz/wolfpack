@@ -1,4 +1,5 @@
 import { sessionMetaHtml } from "./session-meta";
+import { continuationBadgeHtml } from "./continuation-badge";
 import type { SessionMeta } from "../src/session-meta-contract";
 import {
   esc, escAttr, loadStoredJson, isDesktop,
@@ -38,7 +39,7 @@ import type { SessionCardView } from "./app-action-controller";
 import { setupTouchScrollHandler } from "./app-touch";
 import { showAppDialog } from "./app-dialog";
 import { cleanupWarning, type CascadeReport } from "../src/session-cascade-contract";
-import { captureOrganizationFocus, showOrganizationEditor } from "./session-organization";
+import { captureSessionActionFocus, showOrganizationEditor } from "./session-organization";
 import type { OrganizationEditorOptions } from "./session-organization";
 import { isSessionOrganization, SESSION_ORGANIZATION_ID } from "../src/session-organization-contract";
 import type { SessionOrganization } from "../src/session-organization-contract";
@@ -1220,6 +1221,28 @@ async function api<TResponse = unknown>(path: string, opts?: RequestInit, machin
   return data as TResponse;
 }
 
+// Load the decision UI only on demand. Hold one lock from click through native close.
+let planOpen = false;
+document.addEventListener("click", async event => {
+  const invoker = event.target instanceof Element ? event.target.closest<HTMLButtonElement>("[data-continuation-records]") : null;
+  if (!invoker || planOpen) return;
+  event.stopPropagation();
+  planOpen = true;
+  const restore = captureSessionActionFocus(invoker);
+  try {
+    const src = document.querySelector<HTMLMetaElement>('meta[name="wolfpack-plan-src"]')?.content;
+    if (!src || !/^\/plan\.bundle\.js\?v=[a-f0-9]{16}$/.test(src)) throw new Error("Missing plan bundle");
+    const plan: typeof import("./continuation-decisions") = await import(src);
+    await plan.showPlan(invoker, (path, options, machine) => api(path, options, machine), showAppDialog);
+  } catch (error) {
+    console.error("Could not open plan", error);
+    await showAppDialog({ title: "Plan unavailable", message: "Reload the page to try again.", confirmLabel: "Close", cancelLabel: null });
+  } finally {
+    planOpen = false;
+    restore?.();
+  }
+});
+
 const sessionInspector = createSessionInspector({
   requestSnapshot: (sessionId, machine, signal) => api(
     "/session-control/snapshot?sessionId=" + encodeURIComponent(sessionId),
@@ -1253,7 +1276,7 @@ function organizationMoveOptions(sourceId: string, machine: string, invoker: HTM
     if (!isCurrent() || response.sessionId !== sessionId || !isSessionOrganization(response.organization)) throw new Error("Organization unavailable");
     return response.organization;
   };
-  const restoreFocus = captureOrganizationFocus(invoker);
+  const restoreFocus = captureSessionActionFocus(invoker);
   return {
     session: source.name, tree: findGroup()!.sessions.some(candidate => sessionParentReference(candidate)?.wolfpackSessionId === sessionId) ? session.name : undefined,
     initial: session.organization,
@@ -1418,14 +1441,18 @@ function applyViewVisibility(
   nextView.style.transform = "";
 }
 
+function expandSessionDashboard(): void {
+  state.sessionsExpanded = true;
+  state.sidebarAutoExpanded = false;
+  document.body.classList.add("sessions-expanded");
+  document.getElementById("sidebar-expand-btn")?.classList.add("active");
+  setSidebarCollapsedImmediately(true);
+}
+
 function applyDesktopViewNavigation(viewName: string): void {
   // With no focused workspace, Sessions is the full menu, not a sidebar beside a blank Main.
   if (viewName === "sessions" && !state.currentSession && !hasPreservedGrid()) {
-    state.sessionsExpanded = true;
-    state.sidebarAutoExpanded = false;
-    document.body.classList.add("sessions-expanded");
-    document.getElementById("sidebar-expand-btn")?.classList.add("active");
-    setSidebarCollapsedImmediately(true);
+    expandSessionDashboard();
   }
   // Exit expanded sessions mode when navigating away from sessions.
   if (viewName !== "sessions" && state.sessionsExpanded) {
@@ -1621,10 +1648,30 @@ function activityHtml(session: DelegationSessionLike): string {
   return sessionMetaHtml(session) + sessionActivityHtml(session);
 }
 
+// A continuation can need a decision while the agent is still working (or failed).
+function sessionNeedsYou(session: DelegationSessionLike, tier = sessionTier(session)): boolean {
+  return tier === "need" || (session.continuation?.openDecisions ?? 0) > 0;
+}
+
+function showsNeedsYouGroup(): boolean {
+  return state.sessionCardView === SESSION_CARD_VIEW.ALL || state.sessionCardView === SESSION_CARD_VIEW.NEED;
+}
+
+function matchesSessionCardView(session: DelegationSessionLike): boolean {
+  if (state.sessionCardView === SESSION_CARD_VIEW.ALL) return true;
+  if (state.sessionCardView === SESSION_CARD_VIEW.NEED) return sessionNeedsYou(session);
+  return sessionTier(session) === state.sessionCardView;
+}
+
 function sessionCardViewControlsHtml(): string {
   const counts = { need: 0, work: 0, idle: 0, fail: 0 };
   for (const group of state.lastSessionGroups) {
-    if (group.online) for (const session of group.sessions) counts[sessionTier(session)]++;
+    if (!group.online) continue;
+    for (const session of group.sessions) {
+      const tier = sessionTier(session);
+      if (tier !== "need") counts[tier]++;
+      if (sessionNeedsYou(session, tier)) counts.need++;
+    }
   }
   const button = (view: Exclude<SessionCardView, "all">, label: string, color = ""): string => {
     const selected = state.sessionCardView === view;
@@ -1705,22 +1752,68 @@ function visibleDelegationRows(rows: readonly DelegationSessionRow<DelegationSes
   return visibleRows;
 }
 
+type SessionSurface = "dashboard" | "sidebar";
+interface RenderedSessionCard {
+  readonly card: HTMLElement;
+  readonly preview: HTMLElement;
+  readonly key: string;
+}
+const renderedCards: Record<SessionSurface, RenderedSessionCard[]> = { dashboard: [], sidebar: [] };
+
+function previewKey(machine: string, name: string, id: string | null): string {
+  return JSON.stringify([machine, name, id]);
+}
+
+function renderSessionSurface(surface: SessionSurface, list: HTMLElement, html: string): void {
+  const changed = html !== (surface === "dashboard" ? state.lastSessionsHtml : _lastSidebarHtml);
+  const focused = document.activeElement;
+  const restoreFocus = changed && list.contains(focused) ? captureSessionActionFocus(focused) : undefined;
+  if (changed) {
+    const machine = focused instanceof HTMLElement && list.contains(focused) && focused.matches(".machine-add-btn") ? focused.dataset.machine : undefined;
+    machineGroupEventController?.cancelForRender();
+    list.innerHTML = html;
+    if (surface === "dashboard") state.lastSessionsHtml = html;
+    else _lastSidebarHtml = html;
+    // Keep the bindings for this render: pinned copies share a preview and
+    // a drag temporarily reparents its card or whole machine outside the list.
+    renderedCards[surface] = Array.from(list.querySelectorAll<HTMLElement>(".card"), card => {
+      const open = card.querySelector<HTMLButtonElement>(".card-open")!;
+      const preview = card.querySelector<HTMLElement>(".card-preview")!;
+      const { machine, session, sessionId } = open.dataset;
+      return { card, preview, key: previewKey(machine ?? "", session ?? "", sessionId ?? null) };
+    });
+    if (machine !== undefined) list.querySelector<HTMLElement>(`.machine-add-btn[data-machine="${CSS.escape(machine)}"]`)?.focus({ preventScroll: true });
+  }
+  // Changing terminal output alone must not rebuild the chooser or steal focus.
+  const previews = new Map(state.allSessions.map(session => [
+    previewKey(session.machineUrl || "", session.name, sessionIdentityId(session)), session.lastLine || "",
+  ]));
+  for (const { key, preview } of renderedCards[surface]) {
+    const text = previews.get(key) ?? "";
+    if (preview.textContent !== text) preview.textContent = text;
+  }
+  filterSessionSurface(surface);
+  restoreFocus?.();
+}
+
 function renderSessionListFromState(): void {
+  const controls = sessionCardViewControlsHtml();
   for (const id of ["dashboard-session-filter", "sidebar-session-filter"]) {
     const filter = document.getElementById(id);
-    const html = sessionCardViewControlsHtml();
-    if (filter && filter.innerHTML !== html) {
+    if (filter && filter.innerHTML !== controls) {
       const focusedView = filter.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.sessionCardView : undefined;
-      filter.innerHTML = html;
+      filter.innerHTML = controls;
       if (focusedView) filter.querySelector<HTMLButtonElement>(`[data-session-card-view="${focusedView}"]`)?.focus({ preventScroll: true });
     }
   }
   const online = state.lastSessionGroups.filter(group => group.online);
   const sessions = online.flatMap(group => group.sessions);
   const machineCount = document.getElementById("online-machine-count");
-  if (machineCount) machineCount.textContent = `● ${online.length} ${online.length === 1 ? "machine" : "machines"} online`;
+  const countText = `● ${online.length} ${online.length === 1 ? "machine" : "machines"} online`;
+  if (machineCount && machineCount.textContent !== countText) machineCount.textContent = countText;
   const summary = document.getElementById("session-summary");
-  if (summary) summary.innerHTML = `${sessions.length} ${sessions.length === 1 ? "session" : "sessions"} across ${online.length} ${online.length === 1 ? "machine" : "machines"} · <strong>${sessions.filter(session => sessionTier(session) === "need").length} need you</strong>`;
+  const summaryHtml = `${sessions.length} ${sessions.length === 1 ? "session" : "sessions"} across ${online.length} ${online.length === 1 ? "machine" : "machines"} · <strong>${sessions.filter(session => sessionNeedsYou(session)).length} need you</strong>`;
+  if (summary && summary.innerHTML !== summaryHtml) summary.innerHTML = summaryHtml;
   const el = document.getElementById("session-list");
   if (!el || !state.lastSessionGroups.length) return;
   const multiMachine = state.lastSessionGroups.some(group => group.machine.url);
@@ -1732,17 +1825,7 @@ function renderSessionListFromState(): void {
       ? renderMachineGroupHtml(canonicalLocalGroup, false, "main", 0)
       : "";
   const html = renderNeedsYouGroupHtml(multiMachine ? groups : canonicalLocalGroup ? [canonicalLocalGroup] : []) + machineHtml;
-  const restoreOrganizationFocus = el.contains(document.activeElement) ? captureOrganizationFocus(document.activeElement) : undefined;
-  if (html !== state.lastSessionsHtml) {
-    const focused = document.activeElement;
-    const machine = focused instanceof HTMLElement && el.contains(focused) && focused.matches('.machine-add-btn') ? focused.dataset.machine : undefined;
-    machineGroupEventController?.cancelForRender();
-    el.innerHTML = html;
-    state.lastSessionsHtml = html;
-    if (machine !== undefined) el.querySelector<HTMLElement>(`.machine-add-btn[data-machine="${CSS.escape(machine)}"]`)?.focus({ preventScroll: true });
-  }
-  filterSessionSurface("dashboard");
-  restoreOrganizationFocus?.();
+  renderSessionSurface("dashboard", el, html);
 }
 
 function toggleSidebarDelegationChildren(key: string, event?: Event): void {
@@ -1796,11 +1879,13 @@ function sessionOrderCardHtml(row: DelegationSessionRow<DelegationSessionLike>, 
   readonly openAttributes: string;
 } {
   const identity = sessionOrderIdentity(row.session, machineUrl);
-  if (pinned || !identity) return { attributes: "", openAttributes: "" };
+  if (!identity) return { attributes: "", openAttributes: "" };
+  const owner = ` data-session-id="${escAttr(identity.sessionId)}"`;
+  if (pinned) return { attributes: "", openAttributes: owner };
   const parentId = row.role === "child" ? row.parent?.wolfpackSessionId ?? "" : "";
   return {
     attributes: ` data-session-order-id="${escAttr(identity.sessionId)}" data-session-order-machine="${escAttr(machineUrl)}" data-session-order-parent="${escAttr(parentId)}"`,
-    openAttributes: ` aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" aria-describedby="session-order-instructions"`,
+    openAttributes: `${owner} aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" aria-describedby="session-order-instructions"`,
   };
 }
 
@@ -1896,7 +1981,7 @@ function idleSessionEmptyHtml(): string {
   const label = { all: "available", idle: "idle", need: "waiting for you", work: "working", fail: "failed" }[state.sessionCardView];
   return `<section class="idle-session-empty" aria-label="No ${label} sessions">
     <h2>No sessions are currently ${label}</h2>
-    <p>Sessions will appear here when their runtime status matches this view.</p>
+    <p>${state.sessionCardView === SESSION_CARD_VIEW.NEED ? "Matches: awaiting input or a decision on a plan." : "Sessions will appear here when their runtime status matches this view."}</p>
   </section>`;
 }
 
@@ -1932,14 +2017,14 @@ function renderDashboardSessionCardHtml(
   const grouping = pinned ? { className: "", dataAttribute: "" } : delegationCardAttributes(row);
   const ordering = sessionOrderCardHtml(row, machineUrl, pinned);
   const chip = pinned ? `<span class="machine-chip">${esc(machineName)}</span>` : "";
-  return `<div class="card tier-${tier} card-stagger ${state.firstLoad ? "animate-in" : ""} ${ui.card}${grouping.className}${!pinned && tier === "need" ? " pinned-duplicate" : ""}" data-machine="${escAttr(machineUrl)}"${grouping.dataAttribute}${ordering.attributes} style="${state.firstLoad ? 'animation-delay:' + rowIndex * 30 + 'ms' : ''}">
+  return `<div class="card tier-${tier} card-stagger ${state.firstLoad ? "animate-in" : ""} ${ui.card}${grouping.className}${!pinned && showsNeedsYouGroup() && sessionNeedsYou(s, tier) ? " pinned-duplicate" : ""}" data-machine="${escAttr(machineUrl)}"${grouping.dataAttribute}${ordering.attributes} style="${state.firstLoad ? 'animation-delay:' + rowIndex * 30 + 'ms' : ''}">
     <button type="button" class="card-open" data-action="open-session" data-session="${escAttr(s.name)}" data-machine="${escAttr(machineUrl)}" aria-label="Open ${escAttr(s.name)}"${ordering.openAttributes}></button>
     ${harnessIconHtml(s.identity?.agentKind)}
     <div class="card-info">
       <div class="card-name"><span class="card-name-text">${esc(s.name)}</span>${chip}${collapsible ? sidebarDelegationToggleHtml(row, machineUrl) : ""}</div>
       ${pinned ? "" : delegationParentMissingHtml(row)}
-      <div class="card-preview">${esc(s.lastLine || "")}</div>
-      <div class="card-meta"><span class="status st-${tier}" title="${escAttr(ui.title)}">${sessionStatusContent(s, machineUrl)}</span>${activityHtml(s)}</div>
+      <div class="card-preview"></div>
+      <div class="card-meta"><span class="status st-${tier}" title="${escAttr(ui.title)}">${sessionStatusContent(s, machineUrl)}</span>${continuationBadgeHtml(s.continuation, machineUrl, sessionIdentityId(s) ?? s.name)}${activityHtml(s)}</div>
     </div>
     ${organizationHtml(s, machineUrl)}
     <svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
@@ -1948,10 +2033,10 @@ function renderDashboardSessionCardHtml(
 }
 
 function renderNeedsYouGroupHtml(groups: typeof state.lastSessionGroups): string {
-  if (state.sessionCardView !== SESSION_CARD_VIEW.ALL && state.sessionCardView !== SESSION_CARD_VIEW.NEED) return "";
+  if (!showsNeedsYouGroup()) return "";
   const waiting = groups.filter(group => group.online).flatMap(group =>
     sessionOrderRows(group.sessions, group.machine.url || "")
-      .filter(row => sessionTier(row.session) === "need")
+      .filter(row => sessionNeedsYou(row.session))
       .map(row => ({ row, machine: group.machine })),
   ).sort((left, right) => compareSessionTriage(left.row.session, right.row.session));
   if (!waiting.length) return "";
@@ -1972,7 +2057,8 @@ function sessionLabelGroupsHtml(inventory: readonly DelegationSessionLike[], row
     const cards = visible.map((row, index) => surface === "drawer"
       ? drawerItemHtml(row, machine)
       : surface === "sidebar" ? sidebarCardHtml(row, machine) : renderDashboardSessionCardHtml(row, machine, index, true)).join("");
-    const header = named ? `<button type="button" class="session-group-toggle" data-group-key="${escAttr(key)}"${filtering ? ' disabled title="Expanded while filtering"' : ""} aria-expanded="${!collapsed}" aria-controls="${escAttr(bodyId)}" aria-label="${collapsed ? "Expand" : "Collapse"} ${escAttr(label)}"><span class="machine-collapse-chevron" aria-hidden="true"></span><span class="session-group-name">${esc(label)}</span><small>${group.rows.length}</small></button>` : group.kind === "group" ? "" : `<div class="group-status">${esc(label)}</div>`;
+    const count = group.rows.length;
+    const header = named ? `<button type="button" class="session-group-toggle" aria-description="${count} ${count === 1 ? "session" : "sessions"}" data-group-key="${escAttr(key)}"${filtering ? ' disabled title="Expanded while filtering"' : ""} aria-expanded="${!collapsed}" aria-controls="${escAttr(bodyId)}" aria-label="${collapsed ? "Expand" : "Collapse"} ${escAttr(label)}"><span class="machine-collapse-chevron" aria-hidden="true"></span><span class="session-group-name">${esc(label)}</span><small data-count="${count}"></small></button>` : group.kind === "group" ? "" : `<div class="group-status">${esc(label)}</div>`;
     return `<section class="session-label-group" data-group="${escAttr(group.label ?? "")}" data-group-kind="${group.kind}" data-machine="${escAttr(machine)}">${header}<div id="${escAttr(bodyId)}" class="session-label-body"${surface === "drawer" ? ` role="list" aria-label="${escAttr(label)}"` : ""}${collapsed ? " hidden inert" : ""}>${cards}</div></section>`;
   }).join("");
 }
@@ -1983,7 +2069,7 @@ document.addEventListener("click", event => {
   event.preventDefault(); event.stopPropagation();
   const key = button.dataset.groupKey;
   if (collapsedSessionGroups.has(key)) collapsedSessionGroups.delete(key); else collapsedSessionGroups.add(key);
-  const restore = captureOrganizationFocus(button);
+  const restore = captureSessionActionFocus(button);
   const saved = saveSessionGroupCollapse(safeLocalStorage(), collapsedSessionGroups);
   renderSessionListFromState(); renderSidebar(); if (state.drawerOpen) renderDrawerList();
   requestAnimationFrame(() => restore?.());
@@ -2009,7 +2095,7 @@ function renderMachineGroupHtml(g, multiMachine, surface: MachineGroupSurface, i
     bodyHtml = `<div class="${surface === "sidebar" ? "sidebar-conn-status" : "group-status"}">Connecting...</div>`;
   } else if (g.online) {
     const rows = g.sessions.length ? sessionOrderRows(g.sessions, machineKey)
-      .filter(row => state.sessionCardView === SESSION_CARD_VIEW.ALL || sessionTier(row.session) === state.sessionCardView) : [];
+      .filter(row => matchesSessionCardView(row.session)) : [];
     if (!rows.length && state.sessionCardView !== SESSION_CARD_VIEW.ALL) {
       bodyHtml = idleSessionEmptyHtml();
     } else if (rows.length) {
@@ -2369,14 +2455,14 @@ function loadSessions(force = false): Promise<void> {
   if (document.visibilityState !== "visible") return Promise.resolve();
   state.loadSessionsEpoch++;
   const machines = ["", ...getWorkspaceMachines().map(machine => machine.url)];
-  reconcileMachineSessionGroups();
   if (!state.lastSessionGroups.some(group => !group.machine.url)) {
     state.lastSessionGroups.unshift({
       machine: { url: "", name: state.selfName || "this machine", version: state.selfVersion },
       sessions: [], online: false, pending: true,
     });
   }
-  publishSessionProjection();
+  // Reconciliation publishes the pending projection once, before any machine responds.
+  reconcileMachineSessionGroups();
   syncLifecycleStreams();
   // Each machine owns its flight: waiting for one caller's aggregate never
   // prevents a later poll/event from refreshing other machines.
@@ -4236,7 +4322,7 @@ function renderDrawerList() {
     html += `<div class="sidebar-empty">No active sessions</div>`;
   }
 
-  const restoreOrganizationFocus = list.contains(document.activeElement) ? captureOrganizationFocus(document.activeElement) : undefined;
+  const restoreOrganizationFocus = list.contains(document.activeElement) ? captureSessionActionFocus(document.activeElement) : undefined;
   const focused = list.contains(document.activeElement) && document.activeElement instanceof HTMLElement
     ? Object.entries(document.activeElement.dataset) : null;
   const chipLabel = document.getElementById("chip-label");
@@ -4838,37 +4924,60 @@ function insertMessageInputNewline(): void {
   saveDraft();
 }
 
+function dashboardOwnsSessionKeys(): boolean {
+  // An unpinned sidebar can leave the dashboard visible without its expanded toolbar.
+  return !isDesktop() || state.sessionsExpanded || (state.currentView === "sessions" && !sidebarOwnsSessionChooser());
+}
+
 function sessionSearchActive(): boolean {
-  const input = document.getElementById(state.sessionsExpanded ? "dashboard-search" : "sidebar-search") as HTMLInputElement | null;
+  const input = document.getElementById(dashboardOwnsSessionKeys() ? "dashboard-search" : "sidebar-search") as HTMLInputElement | null;
   return !!input?.value.trim();
 }
 
-function filterSessionSurface(surface: "dashboard" | "sidebar"): void {
+function filterSessionSurface(surface: SessionSurface): void {
   const input = document.getElementById(`${surface}-search`) as HTMLInputElement | null;
   const root = document.getElementById(surface === "dashboard" ? "session-list" : "sidebar-session-list");
   const query = input?.value.trim().toLocaleLowerCase() || "";
-  root?.querySelectorAll<HTMLElement>(".card").forEach(card => { card.hidden = !!query && !card.textContent?.toLocaleLowerCase().includes(query); });
-  root?.querySelectorAll<HTMLElement>(".session-label-group").forEach(group => {
+  if (!root) return;
+  const cards = renderedCards[surface];
+  let matched = false;
+  let visibleMatch = false;
+  for (const { card } of cards) {
+    const hidden = !!query && !card.textContent?.toLocaleLowerCase().includes(query);
+    if (query && !hidden) {
+      matched = true;
+      visibleMatch ||= !card.closest(".machine-group-body[hidden]");
+    }
+    if (card.hidden !== hidden) card.hidden = hidden;
+  }
+  const status = document.getElementById(`${surface}-search-status`);
+  const message = !query || !cards.length || visibleMatch ? ""
+    : matched ? "Expand a machine to see matching sessions" : "No matching sessions";
+  if (status && status.textContent !== message) status.textContent = message;
+  root.querySelectorAll<HTMLElement>(".session-label-group").forEach(group => {
     group.hidden = !!query && !group.querySelector(".card:not([hidden])");
   });
-  const pinned = root?.querySelector<HTMLElement>(".needs-you");
+  const pinned = root.querySelector<HTMLElement>(".needs-you");
   if (pinned) pinned.hidden = !pinned.querySelector(".card:not([hidden])");
 }
-document.getElementById("mobile-search")?.addEventListener("input", event => {
-  const dashboard = document.getElementById("dashboard-search") as HTMLInputElement;
-  dashboard.value = (event.target as HTMLInputElement).value;
-  renderSessionListFromState();
-});
 document.getElementById("expanded-notifications")?.addEventListener("click", () => void showSettings().then(() => revealSettingsSection("settings-effects")));
 for (const surface of ["dashboard", "sidebar"] as const) {
-  document.getElementById(`${surface}-search`)?.addEventListener("input", () => { renderSessionListFromState(); renderSidebar(); });
-}
-document.addEventListener("keydown", event => {
-  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k" && state.currentView === "sessions") {
-    event.preventDefault();
-    document.getElementById(state.sessionsExpanded ? "dashboard-search" : "sidebar-search")?.focus();
+  const inputs = surface === "dashboard" ? ["dashboard-search", "mobile-search"] : ["sidebar-search"];
+  let searching = false;
+  for (const id of inputs) {
+    document.getElementById(id)?.addEventListener("input", event => {
+      const { value } = event.target as HTMLInputElement;
+      for (const other of inputs) {
+        if (other !== id) (document.getElementById(other) as HTMLInputElement).value = value;
+      }
+      // Only entering or leaving search changes group expansion and delegated rows.
+      if (searching === !!value.trim()) return filterSessionSurface(surface);
+      searching = !!value.trim();
+      if (surface === "dashboard") renderSessionListFromState();
+      else renderSidebar();
+    });
   }
-});
+}
 document.getElementById("mobile-sessions")?.addEventListener("click", backToSessions);
 document.getElementById("mobile-settings")?.addEventListener("click", event => {
   event.preventDefault();
@@ -4973,7 +5082,7 @@ interface SessionNavigationTarget {
 }
 
 function renderedSessionNavigationTargets(): SessionNavigationTarget[] {
-  const root = document.querySelector(state.sessionsExpanded ? "#session-list" : "#sidebar-session-list");
+  const root = document.querySelector(dashboardOwnsSessionKeys() ? "#session-list" : "#sidebar-session-list");
   if (!root) return [];
   return Array.from(root.querySelectorAll<HTMLElement>('[data-action="open-session"]')).flatMap((control) => {
     const name = control.dataset.session;
@@ -4982,9 +5091,25 @@ function renderedSessionNavigationTargets(): SessionNavigationTarget[] {
 }
 
 document.addEventListener("keydown", (e) => {
-  if (!isDesktop()) return;
   if (e.composedPath().some((node) => node instanceof HTMLDialogElement && node.open)) return;
   const mod = e.metaKey || e.ctrlKey;
+
+  // Sessions owns this shortcut before the desktop terminal clear handler.
+  if (mod && e.key.toLowerCase() === "k" && state.currentView === "sessions") {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!isDesktop()) {
+      document.querySelector<HTMLDetailsElement>(".mobile-session-search")!.open = true;
+      document.getElementById("mobile-search")?.focus();
+    } else if (dashboardOwnsSessionKeys()) {
+      if (!state.sessionsExpanded) expandSessionDashboard();
+      document.getElementById("dashboard-search")?.focus();
+    } else {
+      document.getElementById("sidebar-search")?.focus();
+    }
+    return;
+  }
+  if (!isDesktop()) return;
 
   // Cmd+B — toggle the persistent desktop sidebar without covering the terminal.
   if (mod && e.key.toLowerCase() === "b" && !state.sessionsExpanded) {
@@ -5514,6 +5639,7 @@ function _renderSidebarNow() {
     if (_lastSidebarHtml) {
       machineGroupEventController?.cancelForRender();
       _lastSidebarHtml = "";
+      renderedCards.sidebar = [];
       el.replaceChildren();
     }
     return;
@@ -5529,20 +5655,12 @@ function _renderSidebarNow() {
   for (const [index, g] of sidebarGroups.entries()) {
     html += renderMachineGroupHtml(g, multiMachine, "sidebar", index);
   }
-  // Skip DOM update if nothing changed
-  if (html === _lastSidebarHtml) { filterSessionSurface("sidebar"); return; }
-  const restoreOrganizationFocus = el.contains(document.activeElement) ? captureOrganizationFocus(document.activeElement) : undefined;
-  machineGroupEventController?.cancelForRender();
-  _lastSidebarHtml = html;
-  el.innerHTML = html;
-  filterSessionSurface("sidebar");
-  restoreOrganizationFocus?.();
+  renderSessionSurface("sidebar", el, html);
 }
 
 function sidebarCardHtml(row: DelegationSessionRow<DelegationSessionLike>, machineUrl: string) {
   const s = row.session;
   const machineUrlAttr = escAttr(machineUrl);
-  const lastLine = s.lastLine || "";
   const tier = sessionTier(s);
   const ui = sessionChooserUi(s, machineUrl);
   const isActive = s.name === state.currentSession && machineUrl === state.currentMachine;
@@ -5560,9 +5678,9 @@ function sidebarCardHtml(row: DelegationSessionRow<DelegationSessionLike>, machi
     <div class="dot ${ui.dot}" title="${ui.title}"></div>
     <div class="card-info">
       <div class="card-name"><span class="card-name-text">${esc(s.name)}</span>${harnessIconHtml(s.identity?.agentKind)}${sidebarDelegationToggleHtml(row, machineUrl)}</div>
-      <div class="card-status"><span class="triage-badge ${ui.badge}">${ui.label}</span></div>
+      <div class="card-status"><span class="triage-badge ${ui.badge}">${ui.label}</span>${continuationBadgeHtml(s.continuation, machineUrl, sessionIdentityId(s) ?? s.name)}</div>
       ${delegationParentMissingHtml(row)}
-      <div class="card-preview">${esc(lastLine)}</div>
+      <div class="card-preview"></div>
       ${sessionActivityHtml(s)}
     </div>
     <div class="session-card-actions">${organizationHtml(s, machineUrl)}${gridBtn}${sessionKillButtonHtml(s.name, machineUrl, tier)}</div>
@@ -5744,8 +5862,10 @@ function updatePinButton(): void {
   button.setAttribute("aria-label", label);
 }
 
+let sidebarInitialized = false;
 function initSidebar() {
-  if (!isDesktop()) return;
+  if (sidebarInitialized || !isDesktop()) return;
+  sidebarInitialized = true;
   const sidebar = document.getElementById("desktop-sidebar");
   const hoverEdge = document.getElementById("sidebar-hover-edge");
 
@@ -6124,8 +6244,18 @@ const workspaceShell = createWorkspaceShell({
   onWidgetPresentationChange: presentation => { if (extensionHost?.setPresentation(presentation)) extensionHost.select(); },
   onReset: () => extensionHost?.resetWorkspaceLayout(),
 });
+let desktopChooser = isDesktop();
 window.addEventListener("resize", () => {
   scheduleGridStabilizedFit();
+  if (desktopChooser !== isDesktop()) {
+    desktopChooser = isDesktop();
+    if (desktopChooser) {
+      initSidebar(); // A page first opened on mobile has no sidebar handlers yet.
+      renderSidebar();
+    } else {
+      syncSessionChooserOwnership();
+    }
+  }
   renderSessionListFromState(); // Refresh viewport-specific headers and attention chrome.
 });
 

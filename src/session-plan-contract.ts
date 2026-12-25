@@ -29,6 +29,6 @@ export function isSessionPlanRequest(value: unknown, allowNotifyParent: boolean)
 
 /** Compact startup prompt: points the child at the plan without copying it. */
 export function compactPlanPrompt(planPath: string, notifyParent?: true): string {
-  const base = `implement ${planPath}. read repo instructions and the full plan first; update plan status as work progresses unless the plan restricts writes. preserve unrelated dirty work. follow the plan's commit/push boundary; if it states none, do not commit, push, merge, or deploy. when done or blocked, leave this session open and summarize changes, verification, and concerns.`;
+  const base = `implement ${planPath}. read repo instructions and the full plan first; update plan status as work progresses unless the plan restricts writes. preserve unrelated dirty work. follow the plan's commit/push boundary; if it states none, do not commit, push, merge, or deploy. for approved multi-step work, create a same-machine wolfpack continuation and record every remaining step unless the plan restricts writes. set deadlines on delegated items. children and background wrappers write artifacts, call wolfpack continuation report, then finish their tasks. before ending a turn, run wolfpack continuation show --owner --json and act only on approved runnable work; a continuation wake does not grant approval. when done or blocked, leave this session open and summarize changes, verification, and concerns.`;
   return notifyParent ? `${base} ${NOTIFY_PARENT_PROMPT}` : base;
 }

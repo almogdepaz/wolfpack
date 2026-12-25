@@ -178,15 +178,6 @@ test("preserves session baseline through no-fact activity and haptics each new l
   }));
   await page.route("**/api/push/subscribe", (route) => route.fulfill({ status: 200, contentType: "application/json", body: "{}" }));
   await page.unroute("**/api/sessions");
-  let sessionRequests = 0;
-  let releaseSecondResponse: (() => void) | undefined;
-  const secondResponseReleased = new Promise<void>((resolve) => { releaseSecondResponse = resolve; });
-  let secondRequestStarted: (() => void) | undefined;
-  const secondRequest = new Promise<void>((resolve) => { secondRequestStarted = resolve; });
-  let releaseThirdResponse: (() => void) | undefined;
-  const thirdResponseReleased = new Promise<void>((resolve) => { releaseThirdResponse = resolve; });
-  let thirdRequestStarted: (() => void) | undefined;
-  const thirdRequest = new Promise<void>((resolve) => { thirdRequestStarted = resolve; });
   const session = (name: string, sessionId: string, episodeId?: string) => ({
     name,
     lastLine: "quiet terminal",
@@ -203,50 +194,31 @@ test("preserves session baseline through no-fact activity and haptics each new l
       },
     }),
   });
-  const sessionsFor = (phase: number) => phase === 1
-    ? [
-      session("new-episode-initial", "new-episode-id"),
-      session("historical-baseline", "historical-id", "historical-episode-one"),
-    ]
-    : phase === 2
-      ? [
-        session("new-episode-activity", "new-episode-id"),
-        session("historical-activity", "historical-id"),
-      ]
-      : [
-        session("new-episode-quiet", "new-episode-id", "new-episode-one"),
-        session("historical-quiet", "historical-id", "historical-episode-two"),
-      ];
-  await page.route("**/api/sessions", async (route) => {
-    sessionRequests += 1;
-    if (sessionRequests === 2) {
-      secondRequestStarted?.();
-      await secondResponseReleased;
-    }
-    if (sessionRequests === 3) {
-      thirdRequestStarted?.();
-      await thirdResponseReleased;
-    }
-    await route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify({ sessions: sessionsFor(sessionRequests) }),
-    });
-  });
+  // Reconciliation and polling can read the same snapshot more than once.
+  let currentSessions = [
+    session("new-episode-initial", "new-episode-id"),
+    session("historical-baseline", "historical-id", "historical-episode-one"),
+  ];
+  await page.route("**/api/sessions", route => route.fulfill({ json: { sessions: currentSessions } }));
 
   await page.goto(server.baseUrl);
   await expect(page.getByRole("button", { name: "Open historical-baseline" })).toBeVisible();
   await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem("wp-effects") ?? "{}").notifications)).toBe(true);
   await expect.poll(() => page.evaluate(() => window.__quietAlertHaptics!)).toEqual([]);
 
+  currentSessions = [
+    session("new-episode-activity", "new-episode-id"),
+    session("historical-activity", "historical-id"),
+  ];
   await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
-  await secondRequest;
-  releaseSecondResponse?.();
   await expect(page.getByRole("button", { name: "Open historical-activity" })).toBeVisible();
+  expect(await page.evaluate(() => window.__quietAlertHaptics!)).toEqual([]);
 
+  currentSessions = [
+    session("new-episode-quiet", "new-episode-id", "new-episode-one"),
+    session("historical-quiet", "historical-id", "historical-episode-two"),
+  ];
   await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
-  await thirdRequest;
-  releaseThirdResponse?.();
   await expect(page.getByRole("button", { name: "Open historical-quiet" })).toBeVisible();
   await expect.poll(() => page.evaluate(() => window.__quietAlertHaptics!)).toEqual([
     [200, 100, 200],
@@ -508,20 +480,6 @@ test("a delayed acknowledgement cannot clobber a newer runtime transition", asyn
       },
     }
     : session);
-  let sessionRequests = 0;
-  let refreshResponseSent: (() => void) | undefined;
-  const refreshResponse = new Promise<void>((resolve) => { refreshResponseSent = resolve; });
-  await page.unroute("**/api/sessions");
-  await page.route("**/api/sessions", (route) => {
-    sessionRequests += 1;
-    const refreshed = sessionRequests > 1;
-    if (refreshed) refreshResponseSent?.();
-    return route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify({ sessions: refreshed ? newerSessions : sessions }),
-    });
-  });
 
   const acknowledgements: unknown[] = [];
   const websocket = await gateFirstTerminalWebsocketOpen(page);
@@ -564,6 +522,8 @@ test("a delayed acknowledgement cannot clobber a newer runtime transition", asyn
   await acknowledgementRequest;
   await expect.poll(() => acknowledgements).toEqual([{ sessionId: "id-structured", transitionSequence: 7 }]);
 
+  // Advance only after the client has sent its acknowledgement for transition 7.
+  await page.route("**/api/sessions", route => route.fulfill({ json: { sessions: newerSessions } }));
   const backButton = page.getByRole("button", { name: "← Back", exact: true });
   const mobileLayout = await backButton.isVisible();
   if (mobileLayout) {
@@ -571,13 +531,15 @@ test("a delayed acknowledgement cannot clobber a newer runtime transition", asyn
   } else {
     await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
   }
-  await refreshResponse;
   const badge = card.locator(mobileLayout ? ".status" : ".triage-badge");
   const outputLabel = mobileLayout ? "Output" : "output";
   await expect(badge).toHaveText(outputLabel);
   await expect(card.locator(".session-activity")).toHaveText("changed since review");
 
+  const delayedAck = page.waitForResponse("**/api/agent-runtime-state/ack");
   acknowledgeResponseSent?.();
+  const response = await delayedAck;
+  expect(await response.finished()).toBeNull();
   await expect(badge).toHaveText(outputLabel);
   await expect(card.locator(".session-activity")).toHaveText("changed since review");
 

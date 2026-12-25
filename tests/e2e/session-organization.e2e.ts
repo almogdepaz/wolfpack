@@ -57,6 +57,29 @@ test("organization conflict preserves draft and explicit reload reviews server v
   expect((await (await request.get(`${server.baseUrl}/api/session-control/organization?sessionId=${session.sessionId}`)).json()).organization.tags).toEqual(["concurrent tag"]);
 });
 
+test("organization Move keeps dark text on a light fill on hover", async ({ page }, info) => {
+  test.skip(Boolean(info.project.use.hasTouch), "hover needs a fine pointer");
+  await openEditor(page);
+  const move = page.getByRole("button", { name: "Move", exact: true });
+  const colors = () => move.evaluate(el => {
+    const style = getComputedStyle(el);
+    return { text: style.color, contrast: (() => {
+      const luminance = (color: string) => color.match(/[\d.]+/g)!.slice(0, 3).map(Number)
+        .map(channel => channel / 255).map(c => c <= .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4)
+        .reduce((sum, c, i) => sum + c * [.2126, .7152, .0722][i]!, 0);
+      const [light, dark] = [luminance(style.backgroundColor), luminance(style.color)].sort((a, b) => b - a);
+      return (light! + .05) / (dark! + .05);
+    })() };
+  });
+  const rest = await colors();
+  await move.hover();
+  await move.evaluate(el => Promise.all(el.getAnimations().map(animation => animation.finished)));
+  // Inverting to accent text on a dark fill makes axe sample a low-contrast transition frame.
+  const hover = await colors();
+  expect(hover.text).toBe(rest.text);
+  expect(hover.contrast).toBeGreaterThanOrEqual(4.5);
+});
+
 test("organization touch editor bounds Unicode safely and escapes group text and attributes", async ({ page }, info) => {
   await page.goto(server.baseUrl);
   const button = page.getByRole("button", { name: "Move test-project to group", exact: true }).filter({ visible: true }).first();

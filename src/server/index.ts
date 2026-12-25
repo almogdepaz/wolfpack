@@ -357,6 +357,7 @@ export async function startServer(port = PORT, host = "127.0.0.1", overrides: Se
     server.once("close", stopLogRotation);
   }
 
+  await ctx.continuationRuntime.initialize();
   await ctx.taskGateway.initialize();
   try { await taskRelay.initialize(); }
   catch (error) {
@@ -386,7 +387,11 @@ export async function startServer(port = PORT, host = "127.0.0.1", overrides: Se
       try { return inbox.isConsumed(event); }
       catch (error) { if (error instanceof ParentInboxError) return true; throw error; }
     },
-    now: Date.now,
+    now: () => ctx.continuationRuntime.now(),
+    quietUntil: ctx.continuationRuntime.quietUntil(""),
+    resolveParent: id => ctx.continuationRuntime.parent(id),
+    continuation: ctx.continuationRuntime,
+    onSlotFree: id => ctx.continuationRuntime.evaluateOwner(id),
   });
   ctx.sessionObservation.startSessionNotificationObserver();
   // Parent death kills cascade children. The first table after this start is a
@@ -394,6 +399,7 @@ export async function startServer(port = PORT, host = "127.0.0.1", overrides: Se
   const stopChildCleanupCascade = ctx.sessionCascade.startChildCleanupCascade();
   server.once("close", () => {
     stopChildCleanupCascade();
+    ctx.continuationRuntime.dispose();
     stopChildEventDelivery();
     inbox.close();
     void taskRelay.close();
