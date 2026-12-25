@@ -211,13 +211,24 @@ afterAll(() => {
   console.info(`installation receipts: ${evidence}${cleanupFailed ? `; cleanup failed, retained ${suite}` : ""}`);
 });
 
+function setupAnswers(port: number, loginServices: boolean): string {
+  return [
+    "", port, "skip", // default projects directory, reserved port, skip Tailscale login
+    "n", // Pi skill and Tasks
+    "n", // Claude skill
+    "n", // Claude Tasks
+    loginServices ? "y" : "n",
+    "",
+  ].join("\n");
+}
+
 for (const entry of ["source", "package"] as const) {
   test(`${entry}: decline login services then ordinary start serves without descriptors`, async () => {
     const f = fixture();
     rmSync(join(f.env.PATH!, "curl")); // declined setup and foreground need no curl
     rmSync(join(f.home, ".wolfpack", "config.json"));
     const args = entry === "source" ? [process.execPath, join(repository, "src/cli/index.ts")] : [process.execPath, runner];
-    const setup = spawnSync("/usr/bin/python3", ["-I", "-S", "-B", join(repository, "tests/fixtures/installation-setup-pty.py"), ...args, "setup"], { cwd: f.home, env: f.env, input: `\n${f.port}\nskip\nn\nn\nn\n`, encoding: "utf8", timeout: 20000 });
+    const setup = spawnSync("/usr/bin/python3", ["-I", "-S", "-B", join(repository, "tests/fixtures/installation-setup-pty.py"), ...args, "setup"], { cwd: f.home, env: f.env, input: setupAnswers(f.port, false), encoding: "utf8", timeout: 20000 });
     writeFileSync(join(f.home, "setup.log"), setup.stdout + setup.stderr);
     receipt(f, { setupStatus: setup.status, error: setup.error?.message });
     expect(setup.status, setup.stdout + setup.stderr).toBe(0);
@@ -423,7 +434,7 @@ test("fresh bootstrap checks curl at service acceptance, after harmless binary s
   rmSync(join(f.env.PATH!, "curl"));
   rmSync(join(f.home, ".wolfpack", "config.json"));
   const result = spawnSync("/usr/bin/python3", ["-I", "-S", "-B", join(repository, "tests/fixtures/installation-setup-pty.py"), compiled, "install", join(suite, "package/wolfpack-broker")], {
-    cwd: f.home, env: f.env, input: `\n${f.port}\nskip\nn\nn\ny\n`, encoding: "utf8", timeout: 20000,
+    cwd: f.home, env: f.env, input: setupAnswers(f.port, true), encoding: "utf8", timeout: 20000,
   });
   const output = result.stdout + result.stderr;
   writeFileSync(join(f.home, "setup.log"), output);

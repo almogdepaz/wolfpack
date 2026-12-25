@@ -1,3 +1,4 @@
+import { AGENT_STATUS_AUTHORITY, AGENT_STATUS_FRESHNESS } from "../agent-status-contract.js";
 import { createLogger, errMsg } from "../log.js";
 import { programStatusAgentState, type ProgramStatusRecord } from "../program-status-contract.js";
 import { SESSION_SEND_DELIVERY, type SessionSendObservationResult } from "../session-send-contract.js";
@@ -178,7 +179,8 @@ export class ContinuationRuntime implements ContinuationProvider {
     const cached = this.statuses.get(id);
     if (!cached?.root || this.dead.has(id)) return undefined;
     return { sessionId: id, name: cached.name ?? id, alive: true, runtimeState: {
-      state: programStatusAgentState(cached.root.state), authority: "program", freshness: "fresh", stale: false,
+      state: programStatusAgentState(cached.root.state),
+      authority: AGENT_STATUS_AUTHORITY.PROGRAM, freshness: AGENT_STATUS_FRESHNESS.FRESH, stale: false,
     } };
   }
   mutated(id: string, seedOwner?: string): void {
