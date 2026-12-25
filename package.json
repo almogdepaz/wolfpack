@@ -118,7 +118,7 @@
     "prettier": "3.10.2",
     "terser": "5.51.2",
     "typescript": "^6.0.3",
-    "typescript-eslint": "8.72.1"
+    "typescript-eslint": "8.75.0"
   },
   "patchedDependencies": {
     "ghostty-web@0.4.0": "patches/ghostty-web@0.4.0.patch"
