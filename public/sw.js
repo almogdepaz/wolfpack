@@ -98,7 +98,8 @@ self.addEventListener("fetch", (event) => {
     const cached = await cache.match(request);
     if (cached) return cached;
     const response = await fetch(request);
-    if (response.ok && ["script", "style", "image", "font", "manifest"].includes(request.destination)) {
+    if (response.ok && (["script", "style", "image", "font", "manifest"].includes(request.destination)
+      || url.pathname === "/ghostty-vt.wasm")) {
       event.waitUntil(cache.put(request, response.clone()));
     }
     return response;

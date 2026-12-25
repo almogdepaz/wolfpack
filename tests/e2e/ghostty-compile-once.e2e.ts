@@ -6,6 +6,26 @@ let server: TestServer;
 test.beforeAll(async () => { server = await startTestServer(); });
 test.afterAll(async () => { await server?.close(); });
 
+test("the renderer and binary load in parallel with one immutable WASM response", async ({ page }) => {
+  const binary = page.waitForResponse(response => new URL(response.url()).pathname === "/ghostty-vt.wasm", { timeout: 5000 });
+  await page.route("**/ghostty-web.bundle.js*", async route => {
+    // The parser must not need the renderer response to discover the WASM.
+    await binary;
+    await route.continue();
+  });
+  await page.goto(server.baseUrl);
+  const response = await binary;
+  expect(response.status()).toBe(200);
+  expect(response.headers()["content-type"]).toBe("application/wasm");
+  expect(response.headers()["cache-control"]).toContain("immutable");
+  expect(response.headers()["content-encoding"]).toMatch(/^(br|gzip)$/);
+  await page.waitForFunction(() => typeof window.Terminal === "function");
+  expect(await page.evaluate(async () => {
+    await window.ghosttyReady;
+    return performance.getEntriesByType("resource").filter(entry => new URL(entry.name).pathname === "/ghostty-vt.wasm").length;
+  })).toBe(1);
+});
+
 test("singleton and two isolated terminals compile WASM once with separate working memories", async ({ page }) => {
   await page.addInitScript(() => {
     const counts = { compile: 0 };

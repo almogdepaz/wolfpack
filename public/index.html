@@ -37,6 +37,7 @@
     <meta name="twitter:description" content="Wolfpack is a self-hosted control room for persistent coding-agent terminals on your own machines." />
     <title>Wolfpack — AI agent terminal dashboard</title>
     <link rel="stylesheet" href="/styles.css?v=__WOLFPACK_ASSET_VERSION__" />
+    <meta name="wolfpack-wasm-src" content="/ghostty-vt.wasm?v=__WOLFPACK_ASSET_VERSION__" />
     <meta name="wolfpack-ghostty-src" content="/ghostty-web.bundle.js?v=__WOLFPACK_ASSET_VERSION__" />
     <script defer src="/app.bundle.js?v=__WOLFPACK_ASSET_VERSION__"></script>
   </head>
@@ -451,6 +452,9 @@
         <div id="delegation-grid-container"></div>
       </section>
       <div id="desktop-terminal-container"></div>
+      <div class="terminal-scroll-controls">
+        <button type="button" id="terminal-latest" aria-label="Jump to latest output"><span aria-hidden="true">↓</span> Latest</button>
+      </div>
       <div id="desktop-grid-container"></div>
       <div id="cmd-palette"></div>
       <div id="kb-accessory">

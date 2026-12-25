@@ -24,10 +24,17 @@ describe("per-asset browser cache versions", () => {
   test("index URLs use the corresponding content hash", () => {
     const html = assets.get("index.html")?.content;
     expect(typeof html).toBe("string");
-    for (const file of ["styles.css", "ghostty-web.bundle.js", "app.bundle.js"]) {
+    for (const file of ["styles.css", "ghostty-web.bundle.js", "ghostty-vt.wasm", "app.bundle.js"]) {
       expect(html as string).toContain(`/${file}?v=${ASSET_VERSIONS[file]}`);
     }
     expect(new Set(Object.values(ASSET_VERSIONS)).size).toBeGreaterThan(2);
+  });
+
+  test("the lazy renderer references the same versioned binary as its preload", () => {
+    const script = assets.get("ghostty-web.bundle.js")!.content as string;
+    expect(script).toContain(`/ghostty-vt.wasm?v=${ASSET_VERSIONS["ghostty-vt.wasm"]}`);
+    expect(script).not.toContain("data:application/wasm");
+    expect(assets.get("ghostty-vt.wasm")!.mime).toBe("application/wasm");
   });
 
   test("service worker precaches the versioned shell URLs emitted by index", () => {
@@ -72,6 +79,7 @@ describe("per-asset browser cache versions", () => {
       const source = worker.replaceAll(ASSET_VERSION, revision).replaceAll(ASSET_VERSIONS["app.bundle.js"], bundle);
       runInNewContext(source, { self, caches, URL, Response, fetch: async (request: Request) => {
         if (path(request) === "/extra.js") return new Response("runtime");
+        if (path(request).startsWith("/ghostty-vt.wasm?")) return new Response("module");
         throw new Error("offline");
       } });
       async function dispatch(type: string, request?: Request) {
@@ -100,6 +108,10 @@ describe("per-asset browser cache versions", () => {
       expect((await get(app, "cors", "script")).content).toBe(app);
       expect((await get("/extra.js", "cors", "script")).persisted).toBeTrue();
       expect(shell.get("/extra.js")).toBe("runtime");
+      const wasm = `/ghostty-vt.wasm?v=${ASSET_VERSIONS["ghostty-vt.wasm"]}`;
+      expect(shell.has(wasm)).toBeFalse();
+      expect((await get(wasm, "cors", "")).persisted).toBeTrue();
+      expect(await get(wasm, "cors", "")).toEqual({ content: "module", persisted: false });
     }
   });
 

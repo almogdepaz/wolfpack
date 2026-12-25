@@ -304,6 +304,16 @@ function ensureGhosttyLoaded(): Promise<void> {
     const source = document.querySelector<HTMLMetaElement>('meta[name="wolfpack-ghostty-src"]')?.content;
     if (!source) return reject(new Error("Ghostty asset URL is unavailable"));
     const script = document.createElement("script");
+    // WebKit can transfer a fetch preload twice. Hand the matching request
+    // directly to this script, without a global cache or a second fetch.
+    const wasm = document.querySelector<HTMLMetaElement>('meta[name="wolfpack-wasm-src"]')?.content;
+    if (wasm && typeof WebAssembly !== "undefined") {
+      const url = new URL(wasm, location.href).href;
+      const response = fetch(url);
+      // The request can fail before the renderer starts awaiting it.
+      response.catch(error => console.debug("[wf] terminal WASM request failed:", error));
+      Object.assign(script, { ghosttyWasm: { url, response } });
+    }
     script.src = source;
     script.async = true;
     script.onload = () => {
@@ -313,7 +323,10 @@ function ensureGhosttyLoaded(): Promise<void> {
         resolve();
       }, reject);
     };
-    script.onerror = () => reject(new Error("Failed to load terminal renderer"));
+    script.onerror = () => {
+      script.remove(); // Release the unused binary response before a retry.
+      reject(new Error("Failed to load terminal renderer"));
+    };
     document.head.appendChild(script);
   }).catch((error: unknown) => {
     ghosttyLoadPromise = null;
@@ -577,7 +590,7 @@ function recordRecent(machine: string | null | undefined, name: string): void {
  * @param {boolean} [opts.forwardResizeEvents=true] - whether terminal onResize events directly forward backend resize messages
  * @returns {{ term: Terminal, fitAddon: FitAddon }}
  */
-async function createTerminalInstance({ fontSize, scrollback, cursorBlink = true, disableStdin = false, sendInput, sendMessage, canAcceptInput, canSendResize, forwardResizeEvents = true, onWheelScroll = null, alwaysForwardWheel = false, trace = null }: TerminalInstanceOptions): Promise<TerminalInstance> {
+async function createTerminalInstance({ fontSize, scrollback, cursorBlink = true, disableStdin = false, sendInput, sendMessage, canAcceptInput, canSendResize, forwardResizeEvents = true, alwaysForwardWheel = false, trace = null }: TerminalInstanceOptions): Promise<TerminalInstance> {
   await ensureGhosttyLoaded();
   const shouldSendResize = canSendResize || canAcceptInput;
   const tp = TERM_PRESETS[wpSettings.termFontSize] || TERM_PRESETS.medium;
@@ -653,10 +666,8 @@ async function createTerminalInstance({ fontSize, scrollback, cursorBlink = true
   let _clientScrollAccum = 0;
   const MOUSE_MODE_THRESHOLD = 60; // px per emitted scroll-line sequence (trackpad-tuned)
   term.attachCustomWheelEventHandler((ev) => {
-    // Notify scroll-lock controller before ghostty-web would process the
-    // wheel. We always consume the event below, so this is the only place
-    // the scroll-lock controller sees the gesture.
-    if (onWheelScroll) onWheelScroll(ev);
+    // Read deltaMode first: Firefox can normalize deltaY on access.
+    const mode = ev.deltaMode;
 
     let forwardToApp = alwaysForwardWheel;
     if (!forwardToApp) {
@@ -687,7 +698,9 @@ async function createTerminalInstance({ fontSize, scrollback, cursorBlink = true
       ? term.renderer.getMetrics()
       : null;
     const charHeight = metrics && metrics.height > 0 ? metrics.height : 17;
-    _clientScrollAccum += ev.deltaY;
+    const unit = mode === WheelEvent.DOM_DELTA_PAGE ? term.rows * charHeight
+      : mode === WheelEvent.DOM_DELTA_LINE ? charHeight : 1;
+    _clientScrollAccum += ev.deltaY * unit;
     const lines = Math.trunc(_clientScrollAccum / charHeight);
     if (lines === 0) return true; // consume + accumulate, don't let ghostty smooth-scroll
     _clientScrollAccum -= lines * charHeight;
@@ -3407,6 +3420,13 @@ interface SingleTerminalEntry {
 const SINGLE_TERMINAL_SHELL_ID = "desktop-terminal-container";
 const singleTerminalShell = createTerminalShellSlot(document, SINGLE_TERMINAL_SHELL_ID);
 
+// Keep the button outside Ghostty's editable input and key/paste handlers.
+document.getElementById("terminal-latest").addEventListener("click", () => {
+  const controller = state.terminalController;
+  controller?.scrollToBottom();
+  if (isDesktop()) controller?.focus();
+});
+
 function singleTerminalPoolCapacity(): number {
   return resolveTerminalPoolDebugSize({
     debugEnabled: wfTraceEnabled,
@@ -3762,6 +3782,7 @@ function createTerminalBootstrapController(
       void acknowledgeTerminalRuntimeState(session, machine);
     },
     onPtyReady: () => handleTerminalPtyReady(entry),
+    onScrollLockChange: locked => container.toggleAttribute("data-scrollback", locked),
     onOutput: () => { if (isVisibleSingleTerminal(entry)) handleTerminalOutput(); },
     onSubSessionOpened: (parentSession, childSession) => {
       if (isVisibleSingleTerminal(entry)) handleTerminalSubSessionOpened(parentSession, childSession);

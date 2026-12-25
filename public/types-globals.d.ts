@@ -29,6 +29,7 @@ declare global {
     attachCustomWheelEventHandler(handler: (event: WheelEvent) => boolean): void;
     hasSelection(): boolean;
     getSelection(): string;
+    onScroll(handler: (offset: number) => void): { dispose(): void };
     onData(handler: (data: string) => void): void;
     input(data: string, wasUserInput?: boolean): void;
     onBinary?: (handler: (data: string) => void) => void;
