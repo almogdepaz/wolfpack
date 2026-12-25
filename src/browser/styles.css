@@ -356,7 +356,6 @@ header h1 {
   border: 1px dashed var(--accent-border);
   border-radius: var(--radius-md);
   background: var(--accent-ghost);
-  pointer-events: none;
 }
 .session-order-placeholder.sub-session-placeholder {
   width: calc(100% - 18px);
@@ -2419,6 +2418,7 @@ body:not(:has(#terminal-view.visible)) #workspace-restore,#workspace-restore[hid
 .quiet-alert-setting select, .quiet-alert-setting input, .task-worker-extension-setting select { max-width: 290px; min-width: 0; min-height: 36px; padding: 6px 8px; color: var(--text-primary); background: var(--bg-elevated); border: 1px solid var(--border-hover); border-radius: var(--radius-sm); font: inherit; }
 .quiet-alert-setting input { width: 82px; }
 .task-worker-extension-setting { margin: 12px 0 6px 48px; }
+.task-worker-extension-setting select { width: 100%; }
 .notification-setting-status[data-state="pending"] { color: var(--warning); }
 .notification-setting-status[data-state="success"] { color: var(--accent); }
 .notification-setting-status[data-state="error"] { color: var(--danger-bright); }
@@ -2784,8 +2784,8 @@ body > header { height: 52px; min-height: 52px; }
 .seg .session-card-view-button { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 28px; padding: 5px 10px; border: 0; border-radius: 7px; background: transparent; color: var(--text-3); font: 500 13px var(--font-ui); }
 .seg .session-card-view-button.selected { background: rgba(255,255,255,.12); color: var(--text-1); box-shadow: 0 1px 3px rgba(0,0,0,.4); }
 .seg .n { display: inline-flex; justify-content: center; align-items: center; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: rgba(255,255,255,.1); color: var(--text-2); font-size: 11px; font-weight: 600; }
-/* Drawn from data-count so the chip's accessible name stays "<label> sessions" (WCAG 2.5.3); aria-description carries the count. */
-.seg .n::after { content: attr(data-count); }
+/* Keep button names stable (WCAG 2.5.3); aria-description carries the count. */
+.seg .n::after, .session-group-toggle small::after { content: attr(data-count); }
 .seg .n.a { background: var(--attn); color: #1a1300; }
 .seg .n.g { background: var(--accent); color: var(--accent-on); }
 .seg .n.r { background: var(--danger); color: #2a0b08; }
@@ -2859,6 +2859,8 @@ body > header { height: 52px; min-height: 52px; }
 @media (prefers-reduced-motion:no-preference) { .st-need i { animation: dot-breathe 2.5s ease-in-out infinite; } }
 #mobile-tab-bar { display: none; }
 .machine-group .card[hidden] { display: none; }
+.session-search-status:not(:empty) { padding: 16px; text-align: center; color: var(--text-2); font-size: 13px; }
+.session-chooser-controls[hidden] + .session-search-status { display: none; }
 .session-search { display: flex; align-items: center; gap: 8px; width: min(440px,40vw); padding: 7px 10px; border-radius: 9px; background: var(--surface-3); color: var(--text-4); }
 .session-search input { flex: 1; width: 0; min-width: 0; border: 0; background: transparent; color: var(--text-1); font: 400 13px var(--font-ui); }
 .session-search input::placeholder { color: var(--text-4); opacity: 1; }
@@ -2997,6 +2999,8 @@ body > header { height: 52px; min-height: 52px; }
   .mobile-session-search summary::-webkit-details-marker { display: none; }
   .mobile-session-search > label { position: absolute; right: 0; top: 42px; width: 260px; z-index: 5; background: var(--bg-base); border: 1px solid var(--hairline-strong); }
   .mobile-session-search input { font-size: 16px; }
+  #session-dashboard-controls:has(.mobile-session-search[open]) #dashboard-session-filter { margin-top: 36px; }
+  .mobile-session-search:has(input:not(:placeholder-shown)) summary { background: var(--accent-tint); color: var(--accent); }
   #back-btn { background: transparent; border: 0; color: var(--accent); font: 400 16px var(--font-ui); padding: 0 6px; }
   #session-chip { background: transparent; border: 0; font: 600 16px var(--font-ui); color: var(--text-1); }
   .session-search { width: 100%; }

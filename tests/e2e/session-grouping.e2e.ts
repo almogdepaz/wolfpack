@@ -239,7 +239,10 @@ test("grouping replaces tag chips with compact actions and collapsible machine b
   await page.screenshot({ path: info.outputPath("grouping-dashboard.png") });
   const bucket = page.locator('#session-list .session-label-group[data-group="Operations"]');
   await expect(bucket).toBeVisible();
-  await expect(bucket.getByRole("button", { name: "Collapse Group “Operations”", exact: true })).toBeVisible();
+  const toggle = bucket.getByRole("button", { name: "Collapse Group “Operations”", exact: true });
+  await expect(toggle).toBeVisible();
+  await expect(toggle).toHaveAccessibleDescription("1 session");
+  await expect(toggle.locator("small")).toHaveCSS("content", '"1"', { pseudo: "after" });
   await expect(page.getByText("private retained tag", { exact: true })).toHaveCount(0);
   const more = bucket.getByRole("button", { name: "Move test-project to group", exact: true });
   const box = await more.boundingBox();

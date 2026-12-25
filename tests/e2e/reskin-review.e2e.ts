@@ -53,6 +53,160 @@ test("H2 dashboard query survives runtime refresh", async ({ page }, info) => {
   await expect(page.locator('#session-list .needs-you .card:visible')).toHaveCount(1);
 });
 
+test("session search reports no matches and recovers without rewriting the summary", async ({ page, isMobile }) => {
+  await fixture(page);
+  await page.goto(server.baseUrl);
+  const summary = page.locator("#session-summary strong");
+  await expect(summary).toHaveText("1 need you");
+  if (isMobile) await page.locator(".mobile-session-search summary").click();
+  const search = page.getByRole("searchbox", { name: "Search sessions" });
+  await search.fill("another");
+  await expect(page.locator("#session-list .card:visible")).toHaveCount(1);
+  const count = await summary.elementHandle();
+  await search.fill("another-missing");
+  const status = page.getByRole("status").filter({ hasText: "No matching sessions" });
+  await expect(status).toBeVisible();
+  await expect(page.locator("#session-list .card:visible")).toHaveCount(0);
+  await search.fill("test-project");
+  await expect(status).toHaveCount(0);
+  await expect(page.locator("#session-list .needs-you .card:visible")).toHaveCount(1);
+  expect(await count.evaluate(element => element.isConnected)).toBe(true);
+});
+
+test("search distinguishes matches inside a collapsed machine from no matches", async ({ page, isMobile }) => {
+  await fixture(page);
+  await page.goto(server.baseUrl);
+  const collapse = page.locator("#session-list .machine-collapse-toggle");
+  await collapse.click();
+  if (isMobile) await page.locator(".mobile-session-search summary").click();
+  await page.getByRole("searchbox", { name: "Search sessions" }).fill("another");
+  await expect(collapse).toHaveAttribute("aria-expanded", "false");
+  const status = page.locator("#dashboard-search-status");
+  await expect(status).toHaveText("Expand a machine to see matching sessions");
+  await collapse.click();
+  await expect(status).toBeEmpty();
+  await expect(page.locator("#session-list .card:visible")).toHaveCount(1);
+});
+
+test("sidebar refresh keeps the hidden dashboard current without rebuilding its cards", async ({ page, isMobile }) => {
+  test.skip(isMobile, "desktop sidebar");
+  let preview = "initial";
+  await page.route("**/api/sessions", route => route.fulfill({ json: { sessions: [{ name: "test-project", lastLine: preview }] } }));
+  await page.goto(server.baseUrl);
+  const dashboard = page.locator("#session-list .card-preview");
+  await expect(dashboard).toHaveText(preview);
+  await page.getByRole("button", { name: "Collapse sessions", exact: true }).click();
+  const sidebar = page.locator("#sidebar-session-list .card-preview");
+  await expect(sidebar).toBeVisible();
+  const previous = await dashboard.elementHandle();
+  preview = "new output";
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await expect(sidebar).toHaveText(preview);
+  await expect(dashboard).toBeHidden();
+  await expect(dashboard).toHaveText(preview);
+  expect(await previous.evaluate(element => element.isConnected)).toBe(true);
+  await page.locator("#sidebar-search").fill("missing");
+  await expect(page.getByRole("status").filter({ hasText: "No matching sessions" })).toBeVisible();
+  await page.getByRole("button", { name: "Expand sessions", exact: true }).click();
+  await expect(dashboard).toBeVisible();
+  await expect(dashboard).toHaveText(preview);
+  await expect(page.getByText("No matching sessions")).toBeHidden();
+});
+
+test("resizing between a pinned sidebar and mobile keeps one usable session chooser", async ({ page, isMobile }) => {
+  test.skip(isMobile, "cross the desktop breakpoint");
+  await fixture(page);
+  await page.goto(server.baseUrl);
+  await page.getByRole("button", { name: "Collapse sessions", exact: true }).click();
+  const sidebar = page.locator("#sidebar-session-list");
+  const dashboard = page.locator("#session-list");
+  await expect(sidebar.locator(".card").first()).toBeVisible();
+  await page.setViewportSize({ width: 375, height: 720 });
+  await expect(dashboard.locator(".card").first()).toBeVisible();
+  await expect(sidebar).toBeHidden();
+  await page.reload();
+  await expect(dashboard.locator(".card").first()).toBeVisible();
+  await page.setViewportSize({ width: 820, height: 720 });
+  await expect(sidebar.locator(".card").first()).toBeVisible();
+  await expect(dashboard).toBeHidden();
+  await page.getByRole("button", { name: "Expand sessions", exact: true }).click();
+  await expect(dashboard.locator(".card").first()).toBeVisible();
+});
+
+test("search shortcut targets the visible chooser and keeps its query across a breakpoint", async ({ page, isMobile }) => {
+  test.skip(isMobile, "exercise a hardware keyboard across layouts");
+  await fixture(page);
+  await page.goto(server.baseUrl);
+  await expect(page.locator("#session-summary")).toContainText("2 sessions");
+  await page.keyboard.press("Meta+k");
+  await expect(page.locator("#dashboard-search")).toBeFocused();
+  await page.keyboard.type("another");
+  await page.setViewportSize({ width: 375, height: 720 });
+  await page.keyboard.press("Control+k");
+  const mobile = page.locator("#mobile-search");
+  await expect(mobile).toBeFocused();
+  await expect(mobile).toHaveValue("another");
+  await mobile.fill("test-project");
+  await page.setViewportSize({ width: 820, height: 720 });
+  await expect(page.locator("#dashboard-search")).toHaveValue("test-project");
+  await page.getByRole("button", { name: "Collapse sessions", exact: true }).click();
+  await page.keyboard.press("Meta+k");
+  await expect(page.locator("#sidebar-search")).toBeFocused();
+});
+
+test("unpinned Sessions reveals a usable search without changing the pin preference", async ({ page, isMobile }) => {
+  test.skip(isMobile, "desktop sidebar");
+  await fixture(page);
+  await page.goto(server.baseUrl);
+  await expect(page.locator("#session-summary")).toContainText("2 sessions");
+  await page.getByRole("button", { name: "Collapse sessions", exact: true }).click();
+  await page.getByRole("button", { name: "Unpin sidebar", exact: true }).click();
+  await page.mouse.move(600, 500);
+  await expect(page.locator("#session-list .card").first()).toBeVisible();
+  await page.keyboard.press("Meta+k");
+  await page.keyboard.type("another");
+  const search = page.locator("#dashboard-search");
+  await expect(search).toBeFocused();
+  await expect(search).toBeInViewport();
+  await expect(search).toHaveValue("another");
+  await expect(page.locator("#session-list .card:visible .card-name-text")).toHaveText(["another-project"]);
+  await page.keyboard.type("-missing");
+  await expect(page.locator("#dashboard-search-status")).toHaveText("No matching sessions");
+  await page.keyboard.press("Meta+ArrowDown");
+  await expect(search).toBeFocused();
+  expect(await page.evaluate(() => localStorage.getItem("wolfpack-sidebar-pinned"))).toBe("0");
+});
+
+test("mobile-first unpinned Sessions navigates the filtered dashboard before expanding", async ({ page, isMobile }) => {
+  test.skip(isMobile, "cross the desktop breakpoint with a hardware keyboard");
+  await fixture(page);
+  await page.setViewportSize({ width: 375, height: 720 });
+  await page.addInitScript(() => localStorage.setItem("wolfpack-sidebar-pinned", "0"));
+  await page.goto(server.baseUrl);
+  await expect(page.locator("#session-summary")).toContainText("2 sessions");
+  await page.keyboard.press("Control+k");
+  await page.keyboard.type("another");
+  await page.setViewportSize({ width: 820, height: 720 });
+  await expect(page.locator("#session-list .card:visible .card-name-text")).toHaveText(["another-project"]);
+  const connection = page.waitForEvent("websocket", socket => socket.url().includes("/ws/pty"));
+  await page.keyboard.press("Meta+ArrowDown");
+  expect(new URL((await connection).url()).searchParams.get("session")).toBe("another-project");
+});
+
+test("mobile search leaves the status filters operable", async ({ page, isMobile }) => {
+  test.skip(!isMobile, "mobile search");
+  await fixture(page);
+  await page.goto(server.baseUrl);
+  await page.locator(".mobile-session-search summary").tap();
+  await page.locator("#mobile-search").fill("another");
+  const filter = page.locator('#dashboard-session-filter [data-session-card-view="work"]');
+  const box = (await page.locator(".mobile-session-search label").boundingBox())!;
+  expect(box.y + box.height).toBeLessThanOrEqual((await filter.boundingBox())!.y);
+  await filter.tap();
+  await expect(filter).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator("#session-list .card:visible")).toHaveCount(1);
+});
+
 test("M1 Control C is hittable and preserves terminal focus", async ({ page }, info) => {
   test.skip(info.project.name === "desktop");
   const bytes: number[][] = [];

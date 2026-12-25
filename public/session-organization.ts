@@ -18,11 +18,11 @@ export interface OrganizationEditorOptions {
 
 /** Pin the exact action and chooser, including the dashboard's Needs you duplicate. */
 export function captureSessionActionFocus(invoker: Element | null): (() => void) | undefined {
-  if (!(invoker instanceof HTMLButtonElement) || !invoker.matches('[data-action="organize-session"], .session-group-toggle, .continuation-badge')) return undefined;
+  if (!(invoker instanceof HTMLButtonElement) || !invoker.matches('[data-action="organize-session"], .session-group-toggle, .continuation-badge, .card-open[data-session-id]')) return undefined;
   const chooser = invoker.closest<HTMLElement>('#session-list, #sidebar-session-list, #drawer-list');
   if (!chooser) return undefined;
   const { sessionId, machine, groupKey } = invoker.dataset;
-  const action = invoker.matches(".continuation-badge") ? ".continuation-badge" : ".organize-btn";
+  const action = invoker.matches(".card-open") ? ".card-open" : invoker.matches(".continuation-badge") ? ".continuation-badge" : ".organize-btn";
   const selector = groupKey !== undefined ? `.session-group-toggle[data-group-key="${CSS.escape(groupKey)}"]`
     : `${action}[data-session-id="${CSS.escape(sessionId ?? "")}"][data-machine="${CSS.escape(machine ?? "")}"]`;
   const pinned = Boolean(invoker.closest(".needs-you"));

@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import type { Locator, Page } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
-import { collapseInitialSessionMenu, openProjectPickerFromUi, startTestServer } from "./helpers.ts";
+import { collapseInitialSessionMenu, openProjectPickerFromUi, openSettingsFromUi, startTestServer } from "./helpers.ts";
 import type { TestServer } from "./helpers.ts";
 
 let server: TestServer;
@@ -15,7 +15,7 @@ test.beforeEach(async ({ page }) => {
 });
 
 async function openSettings(page: Page): Promise<void> {
-  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await openSettingsFromUi(page);
   await expect(page.locator("#settings-view")).not.toHaveAttribute("inert", "");
 }
 
