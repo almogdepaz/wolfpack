@@ -90,9 +90,9 @@ export async function withGhosttyWebStage<T>(operation: (stage: GhosttyWebStage)
       writeFileSync(path, file === "dist/index.d.ts" ? bytes.toString("utf8").replace(/\r\n/g, "\n") : bytes, { mode: 0o600 });
     }
     // Apply only verified bytes, not a pathname that can change after hashing.
-    // Native patch has no structured offset result: pin its diagnostic locale,
+    // Apple patch only reports successful offsets in verbose mode. Pin its locale,
     // reject any offset/fuzz, then independently verify the exact output hashes.
-    const applied = spawnSync("patch", ["-p1", "--fuzz=0", "--batch", "--forward"], { cwd: directory, input: patch, encoding: "utf8", env: { ...process.env, LC_ALL: "C" } });
+    const applied = spawnSync("patch", ["-p1", "--fuzz=0", "--batch", "--forward", "--verbose"], { cwd: directory, input: patch, encoding: "utf8", env: { ...process.env, LC_ALL: "C" } });
     const diagnostic = `${applied.stdout ?? ""}${applied.stderr ?? ""}`;
     if (applied.error || applied.status !== 0 || /\b(offset|fuzz)\b/i.test(diagnostic)) {
       throw new Error(`Ghostty stage requires exact unified hunks (no fuzz/offset); verify patch tool and pinned inputs: ${applied.error?.message ?? diagnostic}`);

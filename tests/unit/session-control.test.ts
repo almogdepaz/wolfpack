@@ -9,6 +9,7 @@ import {
   resolveSessionOpenContext,
 } from "../../src/cli/session-control.ts";
 import { TASK_WORKER_POLICY_MAX_BYTES } from "../../src/task-worker-policy-contract.ts";
+import { requireExitCode } from "../require-exit-code.ts";
 
 function taskWorkerFailureCli(
   command: "create" | "spawn",
@@ -1010,12 +1011,13 @@ describe("unreachable server", () => {
       const { runSessionCommand } = await import("./src/cli/session-control.ts");
       process.exit(await runSessionCommand(${JSON.stringify(args)}));
     `;
-    return Bun.spawnSync([process.execPath, "-e", script], {
+    const child = Bun.spawnSync([process.execPath, "-e", script], {
       cwd: process.cwd(),
       env: { ...process.env, NO_COLOR: "1" },
       stdout: "pipe",
       stderr: "pipe",
     });
+    return { exitCode: requireExitCode(child), stdout: child.stdout, stderr: child.stderr };
   }
 
   const refused = `throw Object.assign(new TypeError("Unable to connect. Is the computer able to access the url?"), { code: "ConnectionRefused" });`;
@@ -1123,7 +1125,7 @@ describe("agent wait and agent children", () => {
     const child = Bun.spawnSync([process.execPath, "-e", script], {
       cwd: process.cwd(), env: { ...process.env, NO_COLOR: "1" }, stdout: "pipe", stderr: "pipe",
     });
-    return { exitCode: child.exitCode, stdout: child.stdout.toString(), stderr: child.stderr.toString() };
+    return { exitCode: requireExitCode(child), stdout: child.stdout.toString(), stderr: child.stderr.toString() };
   }
 
   const waitBody = {
@@ -1149,7 +1151,7 @@ describe("agent wait and agent children", () => {
     const child = Bun.spawnSync([process.execPath, "-e", script], {
       cwd: process.cwd(), env: { ...process.env, NO_COLOR: "1" }, stdout: "pipe", stderr: "pipe",
     });
-    return { exitCode: child.exitCode, options: JSON.parse(child.stderr.toString().match(/OPTIONS (.*)/)![1]!) };
+    return { exitCode: requireExitCode(child), options: JSON.parse(child.stderr.toString().match(/OPTIONS (.*)/)![1]!) };
   }
 
   test("agent wait --children and session wait replace Bun's ~360 s default fetch timeout with their own deadline", () => {

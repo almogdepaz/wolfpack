@@ -80,9 +80,11 @@ test("changed patch bytes and unexpected output digests fail closed", async () =
 
 for (const kind of ["offset", "fuzz"] as const) test(`unified hunks requiring ${kind} are never accepted`, async () => {
   const f = fixture();
-  let patch = readFileSync(patchPath, "utf8");
-  patch = kind === "offset" ? patch.replace("@@ -1339,6 +1339,7 @@", "@@ -1338,6 +1338,7 @@")
-    : patch.replace(" const RENDER_COLOR_CACHE_LIMIT = 256;", " const RENDER_COLOR_CACHE_LIMIT = 257;");
+  const original = readFileSync(patchPath, "utf8");
+  const patch = kind === "offset"
+    ? original.replace(/^@@ -(\d+),(\d+) \+(\d+),/m, (_, from, count, to) => `@@ -${Number(from) - 1},${count} +${Number(to) - 1},`)
+    : original.replace(" const RENDER_COLOR_CACHE_LIMIT = 256;", " const RENDER_COLOR_CACHE_LIMIT = 257;");
+  expect(patch).not.toBe(original);
   f.save(patch);
   await expect(withGhosttyWebStage(async () => undefined, f.options)).rejects.toThrow("no fuzz/offset");
   f.expectClean();

@@ -3,6 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import pkg from "../../package.json";
+import { requireExitCode } from "../require-exit-code.ts";
 
 const root = process.cwd();
 const temporaryHomes: string[] = [];
@@ -196,7 +197,7 @@ function runSetupFlow(home: string, fixture?: SetupFlowFixture): SetupFlowResult
   });
 
   return {
-    exitCode: child.exitCode,
+    exitCode: requireExitCode(child),
     stdout: child.stdout.toString(),
     stderr: child.stderr.toString(),
   };
