@@ -181,11 +181,11 @@ node("a provider that is not offered, a missing model and a broken Pi refuse bef
   expect(f.calls()).toEqual([]);
 });
 
-node("launches are limited in number, one per copy, and a lost broker cancels those still starting", async () => {
+node("any number of copies can start at once, one Pi each, and a lost broker cancels those still starting", async () => {
   const f = await fixture();
   // The helper never gets ready, so each launch keeps its place.
   writeFileSync(join(f.packageDir, "dist/index.js"), "export class ModelRuntime { static create() { return new Promise(() => setInterval(() => {}, 1000)); } }");
-  const copies = Array.from({ length: 9 }, () => {
+  const copies = Array.from({ length: 12 }, () => {
     const folder = join(f.root, "dev/.wolfpack-copies", crypto.randomUUID());
     mkdirSync(join(folder, "work"), { recursive: true });
     writeFileSync(join(folder, "copy.json"), "{}");
@@ -194,16 +194,15 @@ node("launches are limited in number, one per copy, and a lost broker cancels th
   const client = { request: async () => ({ status: "ok", payload: { sessions: [] } }) };
   const backend = new BrokerBackend(client as never, undefined, { piPackageDir: () => f.packageDir });
   const launch = (cwd: string) => backend.createSession("x", cwd, "pi", () => ({ agentCmd: "pi" }), { restricted: true, piModel: { provider: "anthropic", model } });
-  const starting = copies.slice(0, 8).map(cwd => launch(cwd).then(() => "started", (error: Error) => error.message));
+  const starting = copies.map(cwd => launch(cwd).then(() => "started", (error: Error) => error.message));
   await expect(launch(copies[0]!)).rejects.toThrow("already being started");
-  await expect(launch(copies[8]!)).rejects.toThrow("8 sandboxed Pi sessions already have model access");
   await Bun.sleep(300);
   const from = Date.now();
   backend.revokeRestrictedPlan();
   expect(new Set(await Promise.all(starting))).toEqual(new Set(["Pi could not open this model on the host. Check that Pi is signed in there, then try again."]));
   expect(Date.now() - from).toBeLessThan(3000);
-  // Their places are free again.
-  const again = launch(copies[8]!).catch((error: Error) => error.message);
+  // Each copy can be started again.
+  const again = launch(copies[0]!).catch((error: Error) => error.message);
   await Bun.sleep(50);
   backend.revokeRestrictedPlan();
   expect(await again).toContain("Pi could not open this model");

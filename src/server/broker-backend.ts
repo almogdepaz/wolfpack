@@ -641,8 +641,6 @@ interface KillRequestState {
   exit?: PendingSessionExit;
 }
 
-/** Each sandboxed Pi with a model is a few processes and its own request guard; this only stops runaway launching. */
-const MAX_MODEL_SESSIONS = 8;
 
 export class BrokerBackend implements SessionBackend, PtyBackendMethods, SessionPromptBackendMethods {
   private readonly client: BrokerClientApi;
@@ -992,9 +990,6 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
 
   private async claimModel<T extends { trial: RestrictedPlanTrial }>(cwd: string, open: (signal: AbortSignal) => Promise<T>): Promise<T> {
     if (this.pendingModels.has(cwd)) throw new RestrictedPiError("Pi is already being started in this project.");
-    if (this.pendingModels.size + this.openTrials().length >= MAX_MODEL_SESSIONS) {
-      throw new RestrictedPiError(`${MAX_MODEL_SESSIONS} sandboxed Pi sessions already have model access. Stop one before starting another.`);
-    }
     // Reserve before the first await; a disconnect also cancels a launch waiting on the keyring.
     const pending = new AbortController();
     this.pendingModels.set(cwd, pending);

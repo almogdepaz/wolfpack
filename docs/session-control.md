@@ -232,7 +232,7 @@ Use this when Pi should work without touching your project at all. Pi gets a pri
 - **Pi with a Claude model**, if `pi` on this machine is signed in to Anthropic (`/login`). Wolfpack asks your installed Pi to make each request on the host; the login never enters the sandbox. **With a Claude account sign-in, Anthropic bills this per token as extra usage, not from your plan.** An API key is billed as usual. Images are not sent.
 - **A shell**, without any agent or model. **New shell** also opens one beside Pi in an existing copy. It has the same limits as Pi and cannot ask for packages or pages.
 
-You can work in several copies at once: up to 8 sandboxed Pi sessions have model access, one per copy. Shells do not count. The link in the header says how many are waiting for you, and **Settings → ChatGPT** can stop the model access of each one.
+You can work in as many copies at once as you like, with one Pi per copy. Each session has its own request guard, so several together can use a plan or an account faster. The link in the header says how many are waiting for you, and **Settings → ChatGPT** can stop the model access of each one.
 
 1. **Start.** Check what will be copied. The page lists the uncommitted files it will include and those it leaves out (names that look like secrets, links, files over 16 MB). Ignored files are never included. Tick the skills Pi should have. **Committed history is copied as it is**, with any secret that is in it.
 2. **Work.** Pi can commit in the copy, but it has no remote, network or credentials. Locked packages are installed first (Bun, npm, pnpm and Yarn lockfiles), with scripts off.
