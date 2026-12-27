@@ -20,6 +20,13 @@
 .attention .card-info { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 12px; align-items: center; }
 .attention .card-name { grid-area: 1 / 1; min-width: 0; flex-wrap: wrap; }
 .attention .card-name-text { flex: 0 1 auto; }
+/* Keep the disclosure away from the center of the row's Review target. */
+.card .card-name span.delegation-sidebar-toggle { pointer-events: none; cursor: inherit; padding: 0; border: 0; background: none; }
+.attention .card-name button.delegation-sidebar-toggle { order: -1; margin-left: 0; min-height: 28px; padding-inline: 9px; }
+@media (pointer: coarse) {
+  .attention .card-name button.delegation-sidebar-toggle { min-height: 44px; }
+}
+.attention .delegation-sidebar-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .attention .card-age { grid-area: 1 / 2; justify-self: end; color: var(--text-3); font: 400 12px var(--font-ui); font-variant-numeric: tabular-nums; }
 .attention .card-preview { grid-area: 2 / 1; min-width: 0; }
 .attention .card-meta { grid-area: 2 / 2; justify-content: flex-end; margin: 0; }

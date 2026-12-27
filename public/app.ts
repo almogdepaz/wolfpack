@@ -1730,18 +1730,20 @@ function delegationCardAttributes(row: DelegationSessionRow<DelegationSessionLik
   };
 }
 
-const expandedSidebarDelegationParents = new Set<string>();
+// Absent = automatic (surface unread Inbox rows), false = the user folded the entire subtree.
+const delegationExpansion = new Map<string, boolean>();
+type ChooserRow = DelegationSessionRow<DelegationSessionLike> & { readonly expanded?: boolean };
 
 function sidebarDelegationParentKey(machineUrl: string, parentSessionId: string): string {
   return `${machineUrl}\u001f${parentSessionId}`;
 }
 
-function sidebarDelegationToggleHtml(row: DelegationSessionRow<DelegationSessionLike>, machineUrl: string): string {
+function sidebarDelegationToggleHtml(row: ChooserRow, machineUrl: string): string {
   if (!row.childSummary) return "";
   const sessionId = sessionIdentityId(row.session);
   if (!sessionId) return "";
   const key = sidebarDelegationParentKey(machineUrl, sessionId);
-  const expanded = expandedSidebarDelegationParents.has(key);
+  const expanded = row.expanded;
   const count = row.childSummary.total;
   const status = row.childSummary.status;
   const statusText = {
@@ -1751,34 +1753,50 @@ function sidebarDelegationToggleHtml(row: DelegationSessionRow<DelegationSession
     idle: "all descendants idle",
     unavailable: "descendant status unavailable",
   }[status];
-  const accessibleLabel = `${expanded ? "Collapse" : "Expand"} ${count} child ${count === 1 ? "agent" : "agents"}; ${statusText}`;
   const visibleLabel = `${count} ${count === 1 ? "agent" : "agents"}`;
-  return `<button type="button" class="delegation-sidebar-toggle descendant-${status}${expanded ? " expanded" : ""}" data-action="delegation-toggle" data-delegation-key="${escAttr(key)}" aria-expanded="${expanded ? "true" : "false"}" aria-label="${escAttr(accessibleLabel)}" title="${escAttr(accessibleLabel)}"><span class="delegation-sidebar-toggle-icon" aria-hidden="true"></span><span>${esc(visibleLabel)}</span></button>`;
+  const summary = `${count} child ${count === 1 ? "agent" : "agents"}; ${statusText}`;
+  const classes = `delegation-sidebar-toggle descendant-${status}`;
+  if (expanded === undefined) return `<span class="${classes}" role="img" aria-label="${summary}" title="${summary}">${visibleLabel}</span>`;
+  const accessibleLabel = `${expanded ? "Collapse" : "Expand"} ${summary}`;
+  return `<button type="button" class="${classes}${expanded ? " expanded" : ""}" data-group-key="${escAttr(key)}" aria-expanded="${expanded ? "true" : "false"}" aria-label="${escAttr(accessibleLabel)}" title="${escAttr(accessibleLabel)}"><span class="delegation-sidebar-toggle-icon" aria-hidden="true"></span><span>${esc(visibleLabel)}</span></button>`;
 }
 
-function visibleDelegationRows(rows: readonly DelegationSessionRow<DelegationSessionLike>[], machineUrl: string, attention = false): DelegationSessionRow<DelegationSessionLike>[] {
-  const renderedSessionIds = new Set(rows.map(row => sessionIdentityId(row.session)).filter((id): id is string => id !== null));
-  const hiddenSessionIds = new Set<string>();
-  const visibleRows: DelegationSessionRow<DelegationSessionLike>[] = [];
+function visibleDelegationRows(rows: readonly ChooserRow[], machineUrl: string, query: string | undefined, attention = false): ChooserRow[] {
+  // Search exposes matches irrespective of expansion. Do not offer inert toggles.
+  if (query) return [...rows];
+
+  // A parent can have children in a different section or outside the selected filter.
+  // If all its children here are already visible, the first click must collapse.
+  const allShown = new Map<string, boolean>();
   for (const row of rows) {
-    const sessionId = sessionIdentityId(row.session);
-    const parentId = row.parent?.wolfpackSessionId;
-    const hiddenByAncestor = parentId ? hiddenSessionIds.has(parentId) : false;
-    const hiddenByCollapsedParent = row.role === "child"
-      && parentId !== undefined
-      && renderedSessionIds.has(parentId)
-      && !expandedSidebarDelegationParents.has(sidebarDelegationParentKey(machineUrl, parentId));
-    // An actionable child stays visible and controls its own subtree even under a collapsed parent.
-    if ((hiddenByAncestor || hiddenByCollapsedParent) && !(attention && promotedSection(row.session))) {
-      if (sessionId) hiddenSessionIds.add(sessionId);
-      continue;
+    if (row.role !== "child" || !row.parent) continue;
+    const id = row.parent.wolfpackSessionId;
+    allShown.set(id, allShown.get(id) !== false && attention && !!promotedSection(row.session));
+  }
+
+  // Parent-first order. Automatic hiding lets urgent descendants through, but
+  // explicit collapse folds the whole branch, preserving nested choices.
+  const branches = new Map<string, boolean | undefined>();
+  const visible: ChooserRow[] = [];
+  for (const row of rows) {
+    const parent = row.parent?.wolfpackSessionId;
+    const id = sessionIdentityId(row.session);
+    if (parent && branches.has(parent)) {
+      const open = branches.get(parent);
+      if (open === false || (open === undefined && !(attention && promotedSection(row.session)))) {
+        if (id) branches.set(id, open);
+        continue;
+      }
     }
-    visibleRows.push(row);
-    if (row.childSummary && sessionId && !expandedSidebarDelegationParents.has(sidebarDelegationParentKey(machineUrl, sessionId))) {
-      hiddenSessionIds.add(sessionId);
+    if (id && allShown.has(id)) {
+      const choice = delegationExpansion.get(sidebarDelegationParentKey(machineUrl, id));
+      branches.set(id, choice);
+      visible.push({ ...row, expanded: choice ?? allShown.get(id) });
+    } else {
+      visible.push(row);
     }
   }
-  return visibleRows;
+  return visible;
 }
 
 // Never make a review tap open a terminal just because its module is still loading.
@@ -1839,26 +1857,16 @@ function renderSessionListFromState(): void {
   if (summary && summary.innerHTML !== summaryHtml) summary.innerHTML = summaryHtml;
   const el = document.getElementById("session-list");
   if (!el || !state.lastSessionGroups.length) return;
-  const multiMachine = state.lastSessionGroups.some(group => group.machine.url);
-  const groups = machineGroupsInPresentationOrder(state.lastSessionGroups);
-  const canonicalLocalGroup = state.lastSessionGroups.find(group => group.machine.url === "");
-  const machineHtml = multiMachine
-    ? groups.map((group, index) => renderMachineGroupHtml(group, true, "main", index)).join("")
-    : canonicalLocalGroup
-      ? renderMachineGroupHtml(canonicalLocalGroup, false, "main", 0)
-      : "";
-  const html = renderAttentionHtml(multiMachine ? groups : canonicalLocalGroup ? [canonicalLocalGroup] : []) + machineHtml;
-  renderSessionSurface("dashboard", el, html);
+  renderSessionSurface("dashboard", el, sessionChooserHtml("main", machineGroupsInPresentationOrder(state.lastSessionGroups)));
 }
 
-function toggleSidebarDelegationChildren(key: string, event?: Event): void {
-  event?.stopPropagation();
-  event?.preventDefault();
-  if (expandedSidebarDelegationParents.has(key)) expandedSidebarDelegationParents.delete(key);
-  else expandedSidebarDelegationParents.add(key);
-  renderSessionListFromState();
-  renderSidebar();
-  if (state.drawerOpen) renderDrawerList();
+// Use one machine scope for the Inbox families and the remaining inventory.
+function sessionChooserHtml(surface: MachineGroupSurface, groups: typeof state.lastSessionGroups): string {
+  const multiMachine = groups.some(group => group.machine.url);
+  const local = state.lastSessionGroups.find(group => group.machine.url === "");
+  const shown = multiMachine ? groups : local ? [local] : [];
+  const inventory = shown.map((group, index) => renderMachineGroupHtml(group, multiMachine, surface, index)).join("");
+  return surface === "main" ? renderAttentionHtml(shown) + inventory : inventory;
 }
 
 function delegationParentMissingHtml(row: DelegationSessionRow<DelegationSessionLike>): string {
@@ -2061,7 +2069,7 @@ function renderDashboardSessionCardHtml(
 }
 
 function renderAttentionHtml(groups: typeof state.lastSessionGroups): string {
-  const query = (document.getElementById("dashboard-search") as HTMLInputElement | null)?.value.trim();
+  const query = sessionQuery("dashboard");
   // A family follows its most urgent promoted member. Collapse hides only its contextual members.
   const families = groups.filter(group => group.online).flatMap(group => {
     const machine = group.machine;
@@ -2070,14 +2078,14 @@ function renderAttentionHtml(groups: typeof state.lastSessionGroups): string {
     return rows.filter(root => roots.get(root) === root).map(root => {
       const members = rows.filter(row => roots.get(row) === root);
       const lead = members.map(row => row.session).filter(session => promotedSection(session)).sort(compareSessionAttention)[0]!;
-      const shown = query ? members : visibleDelegationRows(members, machine.url || "", true);
-      const visible = shown.filter(row => matchesSessionCardView(row.session));
+      const matching = members.filter(row => matchesSessionCardView(row.session));
+      const visible = visibleDelegationRows(matching, machine.url || "", query, true);
       return { machine, root, visible, lead, section: promotedSection(lead) };
     });
   }).sort((left, right) => compareSessionAttention(left.lead, right.lead));
   const sectionHtml = (section: "need" | "review", label: string, className: string, dot: string): string => {
     const cards = families.filter(family => family.section === section).flatMap(({ machine, root, visible }) => visible.map(row =>
-      ({ row, machine, nested: row !== root }))).map(({ row, machine, nested }, index) =>
+      ({ row, machine, nested: row.session !== root.session }))).map(({ row, machine, nested }, index) =>
       renderDashboardSessionCardHtml(row, machine.url || "", index, machine.name, nested)).join("");
     return cards && `<section class="machine-group attention ${className}" aria-label="${label}"><h2 class="machine-header needs-you-header"><span class="dot ${dot}" aria-hidden="true"></span>${label}</h2><div class="machine-group-body">${cards}</div></section>`;
   };
@@ -2086,7 +2094,7 @@ function renderAttentionHtml(groups: typeof state.lastSessionGroups): string {
 }
 
 function sessionLabelGroupsHtml(inventory: readonly DelegationSessionLike[], rows: readonly DelegationSessionRow<DelegationSessionLike>[], machine: string, surface: "main" | "sidebar" | "drawer"): string {
-  const query = surface === "drawer" ? "" : (document.getElementById(surface === "main" ? "dashboard-search" : "sidebar-search") as HTMLInputElement | null)?.value.trim() ?? "";
+  const query = surface === "drawer" ? "" : sessionQuery(surface === "main" ? "dashboard" : surface);
   const filtering = !!query || surface !== "drawer" && state.sessionCardView !== SESSION_CARD_VIEW.ALL;
   return projectSessionGroups(inventory, rows).map(group => {
     const key = sessionGroupKey(machine, group.kind, group.label);
@@ -2095,7 +2103,7 @@ function sessionLabelGroupsHtml(inventory: readonly DelegationSessionLike[], row
     // Obsolete null/unknown collapse preferences must never hide these rows.
     const collapsed = named && !filtering && collapsedSessionGroups.has(key);
     const bodyId = `${surface}-session-group-${encodeURIComponent(key)}`;
-    const visible = query ? group.rows : visibleDelegationRows(group.rows, machine);
+    const visible = visibleDelegationRows(group.rows, machine, query);
     const cards = visible.map((row, index) => surface === "drawer"
       ? drawerItemHtml(row, machine)
       : surface === "sidebar" ? sidebarCardHtml(row, machine) : renderDashboardSessionCardHtml(row, machine, index)).join("");
@@ -2106,15 +2114,21 @@ function sessionLabelGroupsHtml(inventory: readonly DelegationSessionLike[], row
 }
 
 document.addEventListener("click", event => {
-  const button = event.target instanceof Element ? event.target.closest<HTMLButtonElement>(".session-group-toggle") : null;
+  const button = event.target instanceof Element ? event.target.closest<HTMLButtonElement>("button[data-group-key]") : null;
   if (!button?.dataset.groupKey) return;
   event.preventDefault(); event.stopPropagation();
   const key = button.dataset.groupKey;
-  if (collapsedSessionGroups.has(key)) collapsedSessionGroups.delete(key); else collapsedSessionGroups.add(key);
   const restore = captureSessionActionFocus(button);
-  const saved = saveSessionGroupCollapse(safeLocalStorage(), collapsedSessionGroups);
+  let saved = true;
+  if (button.matches(".delegation-sidebar-toggle")) {
+    delegationExpansion.set(key, button.getAttribute("aria-expanded") !== "true");
+  } else {
+    if (collapsedSessionGroups.has(key)) collapsedSessionGroups.delete(key); else collapsedSessionGroups.add(key);
+    saved = saveSessionGroupCollapse(safeLocalStorage(), collapsedSessionGroups);
+  }
   renderSessionListFromState(); renderSidebar(); if (state.drawerOpen) renderDrawerList();
-  requestAnimationFrame(() => restore?.());
+  // Rendering is synchronous. A later frame could override the user's next focus.
+  restore?.();
   if (!saved) announceSessionOrder("Group preference could not be saved");
 });
 
@@ -5047,10 +5061,13 @@ function sessionSearchActive(): boolean {
   return !!input?.value.trim();
 }
 
+function sessionQuery(surface: SessionSurface): string {
+  return (document.getElementById(`${surface}-search`) as HTMLInputElement | null)?.value.trim().toLocaleLowerCase() || "";
+}
+
 function filterSessionSurface(surface: SessionSurface): void {
-  const input = document.getElementById(`${surface}-search`) as HTMLInputElement | null;
   const root = document.getElementById(surface === "dashboard" ? "session-list" : "sidebar-session-list");
-  const query = input?.value.trim().toLocaleLowerCase() || "";
+  const query = sessionQuery(surface);
   if (!root) return;
   const cards = renderedCards[surface];
   let matched = false;
@@ -5763,14 +5780,7 @@ function _renderSidebarNow() {
   // Don't wipe sidebar with empty content if sessions haven't loaded yet
   if (!groups.length && sidebarInitialRender) return;
   if (groups.length) sidebarInitialRender = true;
-  const multiMachine = groups.some(group => group.machine.url);
-  const local = state.lastSessionGroups.find(group => group.machine.url === "");
-  const sidebarGroups = multiMachine ? groups : local ? [local] : [];
-  let html = "";
-  for (const [index, g] of sidebarGroups.entries()) {
-    html += renderMachineGroupHtml(g, multiMachine, "sidebar", index);
-  }
-  renderSessionSurface("sidebar", el, html);
+  renderSessionSurface("sidebar", el, sessionChooserHtml("sidebar", groups));
 }
 
 function sidebarCardHtml(row: DelegationSessionRow<DelegationSessionLike>, machineUrl: string) {
@@ -6178,7 +6188,6 @@ function bindHtmlEventListeners(): void {
     quickMove: moveQuickCmd,
     quickEdit: index => { void editQuickCmd(index); },
     quickDelete: deleteQuickCmd,
-    delegationToggle: toggleSidebarDelegationChildren,
     newSession: machine => { void showProjectPicker(machine); },
     openSession: (session, machine) => { void openSession(session, machine); },
     killSession: (session, event, machine) => { void killSession(session, event, machine); },

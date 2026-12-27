@@ -314,7 +314,8 @@ export function createInbox(host: InboxHost): Inbox {
   }
 
   function nextHtml(from: InboxTarget): string {
-    const item = requests.peek(dashboard() ? items.filter(visibleRow) : items, from);
+    // A folded family still has pending requests. Search and status filters constrain Next.
+    const item = requests.peek(dashboard() && lastScope !== NO_FILTER ? items.filter(visibleRow) : items, from);
     if (!item) return "";
     // Under a terminal, Next means the next terminal. On the dashboard it means the next brief.
     const [key, label] = anchor && dialog.open || host.current() ? ["open-next", "Open next: "] : ["next", "Next: "];

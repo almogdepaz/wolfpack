@@ -622,6 +622,91 @@ test("Inbox stays accessible, compact and inside a narrow viewport", async ({ pa
 const inventory = (page: Page, name: string) => page.locator(`#session-list .machine-group:not(.attention) .card-open[data-session="${name}"]`);
 const everywhere = (page: Page, name: string) => page.locator(`#session-list .card[data-machine] .card-name-text`).filter({ hasText: new RegExp(`^${name}$`) });
 
+const disclosure = (page: Page, name: string) => everywhere(page, name).locator("..").locator("button.delegation-sidebar-toggle");
+
+test("Inbox disclosure hides even unread children, without acknowledging them or losing Next", async ({ page }, info) => {
+  const f = await open(page, [session("parent", "needs-input", { minutes: 60, unseen: true }),
+    session("waiting", "failed", { parent: "parent", unseen: true }), session("leaf", "working", { parent: "waiting" })]);
+  const toggle = disclosure(page, "parent");
+  await expect(row(page, "waiting")).toBeVisible();
+  const press = () => desktop(info) ? toggle.click() : toggle.tap();
+  await press();
+  await expect(everywhere(page, "waiting")).toHaveCount(0);
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect(page.locator("#session-summary")).toContainText("2 need you");
+  if (desktop(info)) await expect(brief(page, info).locator(".brief-next")).toContainText("waiting");
+  f.sessions.push(session("refresh", "working"));
+  await refresh(page);
+  await expect(inventory(page, "refresh")).toBeVisible();
+  await expect(everywhere(page, "waiting")).toHaveCount(0);
+  await press();
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await expect(row(page, "waiting")).toBeVisible();
+  await expect(everywhere(page, "leaf")).toHaveCount(0);
+  if (!desktop(info)) expect((await toggle.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  expect(f.attaches).toEqual([]);
+  expect(f.writes).toEqual([]);
+  if (desktop(info)) {
+    await press();
+    await brief(page, info).locator(".brief-next").click();
+    await expect(brief(page, info).locator("h2")).toHaveText("waiting");
+    await expect.poll(() => f.writes).toEqual(["/api/agent-runtime-state/ack"]);
+    expect(f.sessions[0]!.runtimeState.unseen).toBe(true);
+    expect(f.attaches).toEqual([]);
+  }
+});
+
+test("Inbox disclosure keeps keyboard focus and closes a mixed family including its urgent row", async ({ page }, info) => {
+  test.skip(!desktop(info), "keyboard focus");
+  const f = await open(page, [session("parent", "done", { unseen: true }), session("asking", "needs-input", { parent: "parent" }),
+    session("helper", "working", { parent: "parent" })]);
+  const toggle = disclosure(page, "parent");
+  await toggle.press("Enter");
+  await expect(names(page, ".needs-you")).toHaveText(["parent", "asking", "helper"]);
+  await expect(toggle).toBeFocused();
+  await page.keyboard.press("Space");
+  await expect(names(page, ".needs-you")).toHaveText(["parent"]);
+  await expect(toggle).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(names(page, ".needs-you")).toHaveText(["parent", "asking", "helper"]);
+  // Moving on before the next frame must not let a delayed restore steal focus back.
+  await toggle.evaluate(button => new Promise<void>(resolve => {
+    (button as HTMLButtonElement).click();
+    document.querySelector<HTMLInputElement>("#dashboard-search")!.focus();
+    requestAnimationFrame(() => resolve());
+  }));
+  await expect(page.locator("#dashboard-search")).toBeFocused();
+  expect(f.attaches).toEqual([]);
+  expect(f.writes).toEqual([]);
+});
+
+test("Inbox disclosure only hides urgent grandchildren on explicit collapse", async ({ page }) => {
+  await open(page, [session("parent", "needs-input"), session("middle", "working", { parent: "parent" }),
+    session("urgent", "failed", { parent: "middle" })]);
+  const toggle = disclosure(page, "parent");
+  await expect(names(page, ".needs-you")).toHaveText(["parent", "urgent"]);
+  await toggle.click();
+  await expect(names(page, ".needs-you")).toHaveText(["parent", "middle", "urgent"]);
+  await toggle.click();
+  await expect(names(page, ".needs-you")).toHaveText(["parent"]);
+});
+
+test("Inbox disclosure never offers a toggle with no children in this section", async ({ page }, info) => {
+  await open(page, [session("quiet", "idle"), session("urgent", "needs-input", { parent: "quiet" }),
+    session("group", "needs-input"), session("helper", "working", { parent: "group" })]);
+  await expect(row(page, "urgent")).toBeVisible();
+  await expect(inventory(page, "quiet")).toBeVisible();
+  await expect(disclosure(page, "quiet")).toHaveCount(0);
+  await expect(everywhere(page, "quiet").locator("..").getByRole("img", { name: "1 child agent; a descendant needs input" })).toBeVisible();
+  await expect(disclosure(page, "group")).toBeVisible();
+  if (!desktop(info)) await page.locator(".mobile-session-search > summary").click();
+  const search = page.locator(desktop(info) ? "#dashboard-search" : "#mobile-search");
+  await search.fill("group");
+  await expect(disclosure(page, "group")).toHaveCount(0);
+  await search.fill("");
+  await expect(disclosure(page, "group")).toHaveAttribute("aria-expanded", "false");
+});
+
 test("a promoted parent takes its subtree into the Inbox and returns it as one unit", async ({ page }, info) => {
   if (!desktop(info)) await page.setViewportSize({ width: 320, height: 640 });
   const f = await open(page, [session("parent", "needs-input"), session("child", "working", { parent: "parent" }),
@@ -684,9 +769,11 @@ test("an actionable child can expand its own subtree while its parent stays coll
 test("filters and search show contextual children only where they match", async ({ page }, info) => {
   await open(page, [session("parent", "needs-input"), session("child", "working", { parent: "parent" })]);
   await page.locator('#dashboard-session-filter [data-session-card-view="need"]').click();
-  await page.locator("#session-list .needs-you .delegation-sidebar-toggle").click();
+  await expect(disclosure(page, "parent")).toHaveCount(0);
   await expect(names(page, "")).toHaveText(["parent"]);
   await page.locator('#dashboard-session-filter [data-session-card-view="need"]').click();
+  await expect(disclosure(page, "parent")).toHaveAttribute("aria-expanded", "false");
+  await disclosure(page, "parent").click();
   await expect(names(page, ".needs-you")).toHaveText(["parent", "child"]);
   await page.locator("#session-list .needs-you .delegation-sidebar-toggle").click();
   await expect(names(page, ".needs-you")).toHaveText(["parent"]);

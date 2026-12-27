@@ -17,7 +17,6 @@ export interface DelegatedAppActions {
   quickMove(index: number, offset: -1 | 1): void;
   quickEdit(index: number): void;
   quickDelete(index: number): void;
-  delegationToggle(key: string, event: MouseEvent): void;
   newSession(machine?: string): void;
   openSession(session: string, machine?: string): void;
   killSession(session: string, event: MouseEvent, machine?: string): void;
@@ -47,7 +46,6 @@ export function bindDelegatedAppActions(root: Document, actions: DelegatedAppAct
     else if (action === "quick-move" && Number.isInteger(index)) actions.quickMove(index, button.dataset.offset === "-1" ? -1 : 1);
     else if (action === "quick-edit" && Number.isInteger(index)) actions.quickEdit(index);
     else if (action === "quick-delete" && Number.isInteger(index)) actions.quickDelete(index);
-    else if (action === "delegation-toggle" && button.dataset.delegationKey) actions.delegationToggle(button.dataset.delegationKey, event);
     else if (action === "new-session") { event.stopPropagation(); actions.newSession(machine); }
     else if (action === "open-session" && session) actions.openSession(session, machine);
     else if (action === "kill-session" && session) actions.killSession(session, event, machine);

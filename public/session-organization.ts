@@ -18,7 +18,7 @@ export interface OrganizationEditorOptions {
 
 /** Follow the same action within its chooser when a session enters or leaves Needs you. */
 export function captureSessionActionFocus(invoker: Element | null): (() => void) | undefined {
-  if (!(invoker instanceof HTMLButtonElement) || !invoker.matches('[data-action="organize-session"], .session-group-toggle, .continuation-badge, .card-open[data-session-id], .card-terminal')) return undefined;
+  if (!(invoker instanceof HTMLButtonElement) || !invoker.matches('[data-action="organize-session"], [data-group-key], .continuation-badge, .card-open[data-session-id], .card-terminal')) return undefined;
   const chooser = invoker.closest<HTMLElement>('#session-list, #sidebar-session-list, #drawer-list');
   if (!chooser) return undefined;
   const { sessionId, machine, groupKey } = invoker.dataset;
@@ -26,7 +26,7 @@ export function captureSessionActionFocus(invoker: Element | null): (() => void)
   const action = invoker.matches(".card-open, .card-terminal")
     ? `[data-action="${CSS.escape(invoker.dataset.action ?? "")}"]`
     : invoker.matches(".continuation-badge") ? ".continuation-badge" : ".organize-btn";
-  const selector = groupKey !== undefined ? `.session-group-toggle[data-group-key="${CSS.escape(groupKey)}"]`
+  const selector = groupKey !== undefined ? `[data-group-key="${CSS.escape(groupKey)}"]`
     : `${action}[data-session-id="${CSS.escape(sessionId ?? "")}"][data-machine="${CSS.escape(machine ?? "")}"]`;
   return () => {
     if (document.querySelector("dialog[open]")) return;
