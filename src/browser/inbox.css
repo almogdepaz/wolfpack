@@ -21,7 +21,7 @@
 .attention .card-name { grid-area: 1 / 1; min-width: 0; flex-wrap: wrap; }
 .attention .card-name-text { flex: 0 1 auto; }
 /* Keep the disclosure away from the center of the row's Review target. */
-.card .card-name span.delegation-sidebar-toggle { pointer-events: none; cursor: inherit; padding: 0; border: 0; background: none; }
+.drawer-item-row > span.delegation-sidebar-toggle, .card .card-name span.delegation-sidebar-toggle { pointer-events: none; cursor: inherit; padding: 0; border: 0; background: none; }
 .attention .card-name button.delegation-sidebar-toggle { order: -1; margin-left: 0; min-height: 28px; padding-inline: 9px; }
 @media (pointer: coarse) {
   .attention .card-name button.delegation-sidebar-toggle { min-height: 44px; }

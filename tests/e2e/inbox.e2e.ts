@@ -656,6 +656,45 @@ test("Inbox disclosure hides even unread children, without acknowledging them or
   }
 });
 
+test("Inbox disclosure keeps folded requests in Needs you navigation without leaking other filters", async ({ page }, info) => {
+  test.skip(!desktop(info), "side pane");
+  const f = await open(page, [session("parent", "needs-input", { minutes: 60, unseen: true }),
+    session("waiting", "failed", { parent: "parent", unseen: true }), session("finished", "done", { unseen: true })]);
+  const view = brief(page, info);
+  await page.locator('#dashboard-session-filter [data-session-card-view="need"]').click();
+  await disclosure(page, "parent").click();
+  await expect(row(page, "waiting")).toHaveCount(0);
+  await expect(view.locator(".brief-next")).toContainText("waiting");
+  await page.locator("#dashboard-search").fill("parent");
+  await expect(view.locator(".brief-next")).toHaveCount(0);
+  await page.locator("#dashboard-search").fill("");
+  await view.locator(".brief-next").click();
+  await expect(view.locator("h2")).toHaveText("waiting");
+  await expect.poll(() => f.writes).toEqual(["/api/agent-runtime-state/ack"]);
+  // Next cycles back to the still-unread parent, never to the filtered completion.
+  await expect(view.locator(".brief-next")).toContainText("parent");
+  expect(f.sessions[0]!.runtimeState.unseen).toBe(true);
+  expect(f.attaches).toEqual([]);
+  await view.getByRole("button", { name: "Close", exact: true }).press("Enter");
+  await expect(row(page, "parent")).toBeFocused();
+});
+
+test("Inbox disclosure never inherits an inventory fold when a parent is promoted", async ({ page }) => {
+  const f = await open(page, [session("parent", "working"), session("child", "working", { parent: "parent" })]);
+  const toggle = disclosure(page, "parent");
+  await toggle.click();
+  await expect(inventory(page, "child")).toBeVisible();
+  await toggle.click();
+  await expect(inventory(page, "child")).toHaveCount(0);
+  f.sessions[1] = session("child", "needs-input", { parent: "parent", unseen: true });
+  await refresh(page);
+  await expect(row(page, "child")).toBeVisible();
+  f.sessions[0] = session("parent", "done", { unseen: true });
+  await refresh(page);
+  await expect(names(page, ".needs-you")).toHaveText(["parent", "child"]);
+  expect(f.writes).toEqual([]);
+});
+
 test("Inbox disclosure keeps keyboard focus and closes a mixed family including its urgent row", async ({ page }, info) => {
   test.skip(!desktop(info), "keyboard focus");
   const f = await open(page, [session("parent", "done", { unseen: true }), session("asking", "needs-input", { parent: "parent" }),

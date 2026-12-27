@@ -1732,18 +1732,11 @@ function delegationCardAttributes(row: DelegationSessionRow<DelegationSessionLik
 
 // Absent = automatic (surface unread Inbox rows), false = the user folded the entire subtree.
 const delegationExpansion = new Map<string, boolean>();
-type ChooserRow = DelegationSessionRow<DelegationSessionLike> & { readonly expanded?: boolean };
+type ChooserRow = DelegationSessionRow<DelegationSessionLike> & { readonly disclosure?: { key: string; expanded: boolean } };
 
-function sidebarDelegationParentKey(machineUrl: string, parentSessionId: string): string {
-  return `${machineUrl}\u001f${parentSessionId}`;
-}
-
-function sidebarDelegationToggleHtml(row: ChooserRow, machineUrl: string): string {
+function sidebarDelegationToggleHtml(row: ChooserRow): string {
   if (!row.childSummary) return "";
-  const sessionId = sessionIdentityId(row.session);
-  if (!sessionId) return "";
-  const key = sidebarDelegationParentKey(machineUrl, sessionId);
-  const expanded = row.expanded;
+  const expanded = row.disclosure?.expanded;
   const count = row.childSummary.total;
   const status = row.childSummary.status;
   const statusText = {
@@ -1753,12 +1746,13 @@ function sidebarDelegationToggleHtml(row: ChooserRow, machineUrl: string): strin
     idle: "all descendants idle",
     unavailable: "descendant status unavailable",
   }[status];
-  const visibleLabel = `${count} ${count === 1 ? "agent" : "agents"}`;
-  const summary = `${count} child ${count === 1 ? "agent" : "agents"}; ${statusText}`;
-  const classes = `delegation-sidebar-toggle descendant-${status}`;
-  if (expanded === undefined) return `<span class="${classes}" role="img" aria-label="${summary}" title="${summary}">${visibleLabel}</span>`;
-  const accessibleLabel = `${expanded ? "Collapse" : "Expand"} ${summary}`;
-  return `<button type="button" class="${classes}${expanded ? " expanded" : ""}" data-group-key="${escAttr(key)}" aria-expanded="${expanded ? "true" : "false"}" aria-label="${escAttr(accessibleLabel)}" title="${escAttr(accessibleLabel)}"><span class="delegation-sidebar-toggle-icon" aria-hidden="true"></span><span>${esc(visibleLabel)}</span></button>`;
+  const agents = count === 1 ? "agent" : "agents";
+  const visibleLabel = `${count} ${agents}`;
+  const action = expanded === undefined ? "" : expanded ? "Collapse " : "Expand ";
+  const label = escAttr(`${action}${count} child ${agents}; ${statusText}`);
+  const attrs = `class="delegation-sidebar-toggle descendant-${status}${expanded ? " expanded" : ""}" aria-label="${label}" title="${label}"`;
+  if (!row.disclosure) return `<span ${attrs} role="img">${visibleLabel}</span>`;
+  return `<button type="button" ${attrs} data-group-key="${escAttr(row.disclosure.key)}" aria-expanded="${expanded}"><span class="delegation-sidebar-toggle-icon" aria-hidden="true"></span><span>${esc(visibleLabel)}</span></button>`;
 }
 
 function visibleDelegationRows(rows: readonly ChooserRow[], machineUrl: string, query: string | undefined, attention = false): ChooserRow[] {
@@ -1789,9 +1783,10 @@ function visibleDelegationRows(rows: readonly ChooserRow[], machineUrl: string, 
       }
     }
     if (id && allShown.has(id)) {
-      const choice = delegationExpansion.get(sidebarDelegationParentKey(machineUrl, id));
+      const key = `${machineUrl}\u001f${id}`;
+      const choice = delegationExpansion.get(key);
       branches.set(id, choice);
-      visible.push({ ...row, expanded: choice ?? allShown.get(id) });
+      visible.push({ ...row, disclosure: { key, expanded: choice ?? allShown.get(id)! } });
     } else {
       visible.push(row);
     }
@@ -2057,7 +2052,7 @@ function renderDashboardSessionCardHtml(
     ${reviewable ? open("card-open", "review-session", `Review ${s.name} on ${machineName}`, inbox ? "" : " disabled") : open("card-open", "open-session", `Open ${s.name}`)}
     ${harnessIconHtml(s.identity?.agentKind)}
     <div class="card-info">
-      <div class="card-name"><span class="card-name-text">${esc(s.name)}</span>${chip}${sidebarDelegationToggleHtml(row, machineUrl)}</div>
+      <div class="card-name"><span class="card-name-text">${esc(s.name)}</span>${chip}${sidebarDelegationToggleHtml(row)}</div>
       ${pinned ? "" : delegationParentMissingHtml(row)}
       <div class="card-preview"></div>
       <div class="card-meta"><span class="status st-${tier}" title="${escAttr(ui.title)}">${sessionStatusContent(s, machineUrl)}</span>${continuationBadgeHtml(s.continuation, machineUrl, sessionIdentityId(s) ?? s.name)}${activityHtml(s)}</div>
@@ -2070,7 +2065,7 @@ function renderDashboardSessionCardHtml(
 
 function renderAttentionHtml(groups: typeof state.lastSessionGroups): string {
   const query = sessionQuery("dashboard");
-  // A family follows its most urgent promoted member. Collapse hides only its contextual members.
+  // A family follows its most urgent promoted member, even when explicitly folded.
   const families = groups.filter(group => group.online).flatMap(group => {
     const machine = group.machine;
     const rows = sessionOrderRows(group.sessions, machine.url || "");
@@ -2121,7 +2116,10 @@ document.addEventListener("click", event => {
   const restore = captureSessionActionFocus(button);
   let saved = true;
   if (button.matches(".delegation-sidebar-toggle")) {
-    delegationExpansion.set(key, button.getAttribute("aria-expanded") !== "true");
+    // Only an explicit Inbox fold may override automatic disclosure of urgent rows.
+    const expand = button.getAttribute("aria-expanded") !== "true";
+    if (expand || button.closest(".attention")) delegationExpansion.set(key, expand);
+    else delegationExpansion.delete(key);
   } else {
     if (collapsedSessionGroups.has(key)) collapsedSessionGroups.delete(key); else collapsedSessionGroups.add(key);
     saved = saveSessionGroupCollapse(safeLocalStorage(), collapsedSessionGroups);
@@ -4484,7 +4482,7 @@ function drawerItemHtml(row: DelegationSessionRow<DelegationSessionLike>, machin
       <span class="dot ${isCurrent ? "active" : "inactive"}" title="${isCurrent ? "current session" : "other session"}"></span>
       ${harnessIconHtml(session.identity?.agentKind)}<span class="drawer-item-name">${esc(session.name)}${stoppingSessions.has(stoppingSessionKey(machineUrl, sessionIdentityId(session))) ? " · Stopping…" : ""}</span>
     </button>
-    ${sidebarDelegationToggleHtml(row, machineUrl)}
+    ${sidebarDelegationToggleHtml(row)}
     ${organizationHtml(session, machineUrl)}
   </div>`;
 }
@@ -4618,7 +4616,7 @@ function closeDrawer(instant?: boolean): void {
       const ex = e.changedTouches[0].clientX, ey = e.changedTouches[0].clientY;
       const dist = Math.abs(ex - startX) + Math.abs(ey - startY);
       if (dt < 300 && dist <= TAP_SLOP_PX && touchTarget) {
-        const disclosure = touchTarget.closest(".delegation-sidebar-toggle");
+        const disclosure = touchTarget.closest("button.delegation-sidebar-toggle");
         if (disclosure && drawer.contains(disclosure)) {
           e.preventDefault();
           disclosure.click();
@@ -5802,7 +5800,7 @@ function sidebarCardHtml(row: DelegationSessionRow<DelegationSessionLike>, machi
     <button type="button" class="card-open" data-action="open-session" data-session="${escAttr(s.name)}" data-machine="${machineUrlAttr}" aria-label="Open ${escAttr(s.name)}"${isActive ? ' aria-current="page"' : ''}${ordering.openAttributes}></button>
     <div class="dot ${ui.dot}" title="${ui.title}"></div>
     <div class="card-info">
-      <div class="card-name"><span class="card-name-text">${esc(s.name)}</span>${harnessIconHtml(s.identity?.agentKind)}${sidebarDelegationToggleHtml(row, machineUrl)}</div>
+      <div class="card-name"><span class="card-name-text">${esc(s.name)}</span>${harnessIconHtml(s.identity?.agentKind)}${sidebarDelegationToggleHtml(row)}</div>
       <div class="card-status"><span class="triage-badge ${ui.badge}">${ui.label}</span>${continuationBadgeHtml(s.continuation, machineUrl, sessionIdentityId(s) ?? s.name)}</div>
       ${delegationParentMissingHtml(row)}
       <div class="card-preview"></div>

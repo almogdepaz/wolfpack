@@ -1,5 +1,6 @@
 import { sessionRuntimeUi } from "../src/agent-runtime-ui";
 import { esc, escAttr } from "../src/html-escape";
+import { SESSION_CARD_VIEW } from "./app-action-controller";
 import { continuationBadgeHtml } from "./continuation-badge";
 import { sessionIdentityId, sessionParentReference } from "./delegation-sessions";
 import { attentionItems, attentionKind, createNextRequest, observedChanges, resolveTarget, sameTarget, hasFreshStatus, statusTime } from "./inbox-model";
@@ -51,6 +52,7 @@ interface Surface {
 
 /** No search text and no selected status, as serialized by `update`. */
 const NO_FILTER = JSON.stringify(["", undefined]);
+const NEED_FILTER = JSON.stringify(["", SESSION_CARD_VIEW.NEED]);
 const PANE_MIN_WIDTH = 1100;
 const PHONE_MAX_WIDTH = 768;
 const PREVIEW_LINES = 16;
@@ -244,7 +246,13 @@ export function createInbox(host: InboxHost): Inbox {
     const top = view.stack.at(-1);
     view.stack.length = 0;
     update();
-    if (top && top !== "recent") rowFor(top)?.focus();
+    if (top && top !== "recent") {
+      // Next can open a folded child with no row of its own.
+      const session = resolveTarget(host.groups(), top).session;
+      const parent = session && sessionParentReference(session)?.wolfpackSessionId;
+      (rowFor(top) ?? (parent ? rowFor({ machine: top.machine, sessionId: parent }) : null)
+        ?? required("dashboard-search")).focus();
+    }
   }
 
   function rowSelector(target: InboxTarget): string {
@@ -313,9 +321,13 @@ export function createInbox(host: InboxHost): Inbox {
     }).join("")}</ul></section>`;
   }
 
+  // Folded requests have no row. Search unfolds matches; Needs you excludes completions.
+  function inScope(item: AttentionItem): boolean {
+    return lastScope === NEED_FILTER ? item.kind !== "review" : visibleRow(item);
+  }
+
   function nextHtml(from: InboxTarget): string {
-    // A folded family still has pending requests. Search and status filters constrain Next.
-    const item = requests.peek(dashboard() && lastScope !== NO_FILTER ? items.filter(visibleRow) : items, from);
+    const item = requests.peek(dashboard() && lastScope !== NO_FILTER ? items.filter(inScope) : items, from);
     if (!item) return "";
     // Under a terminal, Next means the next terminal. On the dashboard it means the next brief.
     const [key, label] = anchor && dialog.open || host.current() ? ["open-next", "Open next: "] : ["next", "Next: "];
@@ -484,7 +496,8 @@ export function createInbox(host: InboxHost): Inbox {
       // Reading the last filtered item removes its row, not the brief being read.
       const read = opened.reviewed && opened.reviewed === session?.runtimeState?.transitionSequence
         && opened.reviewed === session.runtimeState.acknowledgedSequence;
-      if (scope !== lastScope || (scope !== NO_FILTER && session && !read)) pane.stack.length = 0;
+      const folded = items.some(item => sameTarget(item, opened) && inScope(item));
+      if (scope !== lastScope || (scope !== NO_FILTER && session && !read && !folded)) pane.stack.length = 0;
     }
     lastScope = scope;
     const visible = paneFits() && pane.stack.length > 0;
