@@ -14,6 +14,23 @@ function record() {
   return r;
 }
 
+test("stalls and failed work do not count as decisions; real approval takes precedence", () => {
+  const r = record();
+  const reminder = openDecision(r, "no_progress_after_wake", { kind: "step", id: "check" }, now, Bun.randomUUIDv7());
+  const project = () => projectContinuationOwner([r], owner, false);
+  expect(project()).toMatchObject({ state: "stalled", openDecisions: 0 });
+  expect(continuationBadgeHtml(project())).toContain(">Agent stalled<");
+  r.steps[0]!.status = "failed";
+  expect(project()).toMatchObject({ state: "blocked", openDecisions: 0 });
+  expect(continuationBadgeHtml(project())).toContain(">Plan blocked<");
+  reminder.acknowledgedAt = now;
+  expect(project()).toMatchObject({ state: "active", openDecisions: 0, records: [{ summary: "blocked" }] });
+  openDecision(r, "human_gate", { kind: "step", id: "check" }, now, Bun.randomUUIDv7());
+  expect(project()).toMatchObject({ state: "needs_decision", openDecisions: 1 });
+  delete reminder.acknowledgedAt;
+  expect(project()).toMatchObject({ state: "needs_decision", openDecisions: 1 });
+});
+
 test("owner projection counts only its nonterminal records and open decisions", () => {
   const active = record(), paused = record(), terminal = record(), other = record();
   paused.state = "paused"; terminal.state = "abandoned"; other.owner.sessionId = Bun.randomUUIDv7();

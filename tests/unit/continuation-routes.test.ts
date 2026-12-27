@@ -3,6 +3,7 @@ import { createServer, type Server } from "node:http";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { openDecision } from "../../src/continuation/domain.js";
 import { ContinuationGateway } from "../../src/continuation/gateway.js";
 import { ContinuationStore } from "../../src/continuation/store.js";
 import { createContinuationRoutes } from "../../src/server/continuation-routes.js";
@@ -53,7 +54,8 @@ test("dashboard and session status expose decision summaries without evaluating 
 test("HTTP continuation routes preserve errors, caller identity and owner listing", async () => {
   const root = mkdtempSync(join(tmpdir(), "continuation-routes-")); roots.push(root);
   const owner = Bun.randomUUIDv7();
-  const gateway = new ContinuationGateway({ store: new ContinuationStore(root), session: id => id === owner ? { sessionId: id, projectPath: root, alive: true } : undefined });
+  const store = new ContinuationStore(root);
+  const gateway = new ContinuationGateway({ store, session: id => id === owner ? { sessionId: id, projectPath: root, alive: true } : undefined });
   const routes = createContinuationRoutes({ continuationGateway: gateway });
   const server = createServer((req, res) => { const route = routes[`${req.method} ${new URL(req.url!, "http://localhost").pathname}`]; if (route) void route(req, res); else { res.statusCode = 404; res.end(); } });
   servers.push(server);
@@ -74,6 +76,17 @@ test("HTTP continuation routes preserve errors, caller identity and owner listin
     expect(denied.status).toBe(403);
     expect((await denied.json()).error.code).toBe("CONTINUATION_CALLER_NOT_ALLOWED");
   }
+  const reminder = await store.transact(created.record.id, record =>
+    openDecision(record, "no_progress_after_wake", { kind: "record" }, new Date().toISOString(), Bun.randomUUIDv7()));
+  const ack = { id: created.record.id, decisionId: reminder.id, action: "acknowledge", opId: Bun.randomUUIDv7(), expectRevision: reminder.openedRevision };
+  expect((await post("decide", { ...ack, callerSession: owner })).status).toBe(403);
+  expect((await post("decide", { ...ack, expectRevision: created.record.revision })).status).toBe(409);
+  expect((await post("decide", ack)).status).toBe(200);
+  const saved = await new ContinuationStore(root).get(ack.id);
+  expect(saved.decisions[0]?.acknowledgedAt).toBeTruthy();
+  expect(saved.decisions[0]?.resolution).toBeUndefined();
+  expect((await (await post("decide", ack)).json()).record.revision).toBe(saved.revision);
+
   const abandoned = await post("set-state", { id: created.record.id, callerSession: owner, opId: Bun.randomUUIDv7(), state: "abandoned" });
   expect(abandoned.status).toBe(200);
   const id = Bun.randomUUIDv7(), scope = { id, gateId: "speed", approachId: "local" };

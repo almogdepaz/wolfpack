@@ -57,7 +57,8 @@
 .brief-head p { margin: 3px 0 0; color: var(--text-3); font-size: 13px; }
 .brief-head .brief-kind { margin: 0 0 4px; font-weight: 600; }
 .brief-head .brief-close { width: 36px; padding: 0; font-size: 20px; line-height: 1; }
-.brief-kind[data-kind="decision"], .brief-kind[data-kind="input"] { color: var(--attn); }
+.brief-kind:is([data-kind="decision"], [data-kind="input"], [data-kind="blocked"], [data-kind="stalled"]),
+.continuation-badge:is([data-state="blocked"], [data-state="stalled"]) { color: var(--attn); }
 .brief-kind[data-kind="failure"] { color: var(--danger); }
 .brief-kind[data-kind="review"] { color: var(--review); }
 .brief-body { flex: 1; min-height: 0; overflow: auto; padding: 16px 18px; }

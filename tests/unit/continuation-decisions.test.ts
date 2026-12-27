@@ -16,6 +16,54 @@ function fixture() {
   return r;
 }
 
+test("acknowledging a failed-step reminder never releases its retry or consumes a human gate", () => {
+  const r = fixture();
+  const stepId = "independent";
+  const attemptId = op();
+  mutateContinuation(r, { verb: "start", opId: attemptId, stepId }, owner, now);
+  mutateContinuation(r, { verb: "finish", opId: op(), attemptId, stepId, status: "failed" }, owner, now);
+  const reminder = openDecision(r, "no_progress_after_wake", { kind: "step", id: stepId }, now, op());
+  const gate = openDecision(r, "human_gate", { kind: "step", id: "publish" }, now, op());
+  const command = { verb: "decide", action: "acknowledge", decisionId: reminder.id, opId: op(), expectRevision: r.revision };
+  expect(() => mutateContinuation(r, command, owner, now)).toThrow();
+  expect(() => mutateContinuation(r, { ...command, decisionId: gate.id }, null, now)).toThrow();
+  expect(() => mutateContinuation(r, { ...command, expectRevision: undefined }, null, now)).toThrow();
+  const steps = structuredClone(r.steps);
+  // Older clients can still offer a wake action. Neither that nor pause/resume is retry consent.
+  expect(() => mutateContinuation(structuredClone(r), { ...command, action: "retry_wake" }, null, now)).toThrow();
+  const paused = structuredClone(r);
+  mutateContinuation(paused, { ...command, action: "pause" }, null, now);
+  expect(paused.state).toBe("paused");
+  mutateContinuation(paused, { verb: "set-state", state: "active", opId: op() }, null, now);
+  expect(runnableSteps(paused)).toEqual([]);
+  expect(paused.steps).toEqual(steps);
+  const result = mutateContinuation(r, command, null, now);
+  expect(mutateContinuation(r, command, null, now)).toEqual(result);
+  expect(r.decisions[0]).toMatchObject({ acknowledgedAt: now });
+  expect(r.decisions.some(d => d.resolution)).toBeFalse();
+  expect(r.steps).toEqual(steps);
+  expect(runnableSteps(r)).toEqual([]);
+  expect(validateContinuation(JSON.parse(JSON.stringify(r)))).toBeTrue();
+  expect(() => mutateContinuation(r, { ...command, opId: op() }, null, now)).toThrow();
+  mutateContinuation(r, { ...command, opId: op(), action: "retry", expectRevision: r.revision }, null, now);
+  expect(runnableSteps(r).map(s => s.id)).toEqual([stepId]);
+});
+
+test("a consumed failure replaces the acknowledged item stall without releasing dependents", () => {
+  const r = createContinuation({ id: op(), owner, goal: "await worker", now });
+  mutateContinuation(r, { verb: "add", opId: op(), items: [{ id: "child" }], steps: [
+    { id: "publish", title: "publish", gate: "approved", rerun: "safe", approvalRef: "approved", after: ["child"] },
+  ] }, owner, now);
+  const stale = openDecision(r, "no_progress_after_wake", { kind: "item", id: "child" }, now, op());
+  mutateContinuation(r, { verb: "decide", action: "acknowledge", decisionId: stale.id, opId: op(), expectRevision: r.revision }, null, now);
+  for (const verb of ["report", "consume"]) mutateContinuation(r, { verb, itemId: "child", status: "failed", opId: op() }, owner, now);
+  const open = r.decisions.filter(d => !d.resolution);
+  expect(open).toHaveLength(1);
+  expect(open[0]!.id).not.toBe(stale.id);
+  expect(open[0]!.acknowledgedAt).toBeUndefined();
+  expect(runnableSteps(r)).toEqual([]);
+});
+
 function ongoing() {
   const r = createContinuation({ id: op(), owner, goal: "timing", now });
   r.format = "wolfpack.continuation/v2";

@@ -1328,6 +1328,7 @@
             "pattern": "^(?:[a-z0-9-]{1,32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$"
           },
           "action": {
+            "description": "acknowledge requires expectRevision and only silences the selected inactivity reminder. It does not resolve the blocker.",
             "enum": [
               "approve",
               "reject",
@@ -1336,6 +1337,7 @@
               "retry",
               "accept",
               "clear",
+              "acknowledge",
               "retry_wake",
               "pause",
               "abandon",
@@ -6181,6 +6183,8 @@
             "none",
             "active",
             "paused",
+            "blocked",
+            "stalled",
             "needs_decision",
             "unavailable"
           ]
@@ -6189,7 +6193,7 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 200,
-          "description": "Goal of the first continuation needing a decision, otherwise the first active or paused goal."
+          "description": "Goal of the first continuation needing a decision, then an unseen reminder, otherwise the first active or paused goal."
         },
         "records": {
           "type": "array",
@@ -6204,6 +6208,8 @@
               "summary": {
                 "enum": [
                   "needs_decision",
+                  "blocked",
+                  "stalled",
                   "runnable",
                   "waiting",
                   "dead_end",
@@ -6653,6 +6659,14 @@
                 "minLength": 1,
                 "maxLength": 280,
                 "description": "Single-line plain text with visible content; control characters and explicit bidi controls are not allowed."
+              },
+              "acknowledgedAt": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "failureGeneration": {
+                "type": "integer",
+                "minimum": 0
               }
             }
           }
@@ -6689,6 +6703,8 @@
         "summary": {
           "enum": [
             "needs_decision",
+            "blocked",
+            "stalled",
             "runnable",
             "waiting",
             "dead_end",
@@ -6767,6 +6783,8 @@
         "summary": {
           "enum": [
             "needs_decision",
+            "blocked",
+            "stalled",
             "runnable",
             "waiting",
             "dead_end",

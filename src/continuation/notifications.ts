@@ -1,3 +1,4 @@
+import { reminderKind } from "../continuation-actions";
 import type { Continuation, Decision } from "./domain";
 import type { ContinuationStore } from "./store";
 import type { createPushService } from "../server/push";
@@ -18,7 +19,7 @@ function isTerminal(record: Continuation): boolean {
 }
 export function nextNotificationAt(record: Continuation): number | undefined {
   if (isTerminal(record)) return undefined;
-  const at = Math.min(...record.decisions.filter(d => !d.resolution && d.notify.state === "pending").map(dueAt));
+  const at = Math.min(...record.decisions.filter(d => !d.resolution && !d.acknowledgedAt && d.notify.state === "pending").map(dueAt));
   return Number.isFinite(at) ? at : undefined;
 }
 /** Provider calls never hold a record lock. A crash after acceptance may duplicate. */
@@ -28,7 +29,7 @@ export async function notifyDecisions(store: ContinuationStore, id: string, push
     const record = await store.get(id);
     if (isTerminal(record)) return record;
     const current = record.decisions.find(d => d.id === decision.id);
-    if (!current || current.resolution || current.notify.state !== "pending" || dueAt(current) > now()) continue;
+    if (!current || current.resolution || current.acknowledgedAt || current.notify.state !== "pending" || dueAt(current) > now()) continue;
     let state: Decision["notify"]["state"], attempted = false;
     if (current.notify.attempts >= MAX_ATTEMPTS) state = "failed";
     else if (push.getSubscriptionCount() === 0) state = "no_endpoints";
@@ -36,7 +37,10 @@ export async function notifyDecisions(store: ContinuationStore, id: string, push
       attempted = true;
       let sent = 0;
       try {
-        sent = (await push.sendPush({ title: "Wolfpack", body: `Continuation needs a decision: ${current.question ?? current.reason}`,
+        const kind = reminderKind(record, current);
+        const body = kind === "blocked" ? "Plan blocked. Review the failed work." : kind === "stalled" ? "Agent stalled. No progress after reminders."
+          : `Continuation needs a decision: ${current.question ?? current.reason}`;
+        sent = (await push.sendPush({ title: "Wolfpack", body,
           tag: `wolfpack-continuation-${id}-${current.id}`,
           url: buildSessionNotificationUrl({ sessionId: record.owner.sessionId, sessionName: sessionName ?? record.owner.sessionId, machineIdentity: LOCAL_MACHINE_IDENTITY }),
         }, { retry: false })).sent;

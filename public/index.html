@@ -118,6 +118,24 @@
 
     <main id="view-container">
     <!-- Sessions view -->
+    <template id="empty-inbox">
+      <section class="zero-session-card" aria-label="No sessions yet">
+        <h2>No sessions yet</h2>
+        <p>A session runs an installed agent or Shell inside a project on this machine.</p>
+        <button type="button" class="zero-session-primary" data-action="new-session">Create your first session</button>
+        <ol class="zero-session-steps" aria-label="Session creation steps">
+          <li>Choose project</li>
+          <li>Choose agent</li>
+          <li>Open persistent terminal</li>
+        </ol>
+        <div class="zero-session-links">
+          <a data-guide target="_blank" rel="noopener noreferrer">First session guide</a>
+          <a data-cli target="_blank" rel="noopener noreferrer">Use the CLI instead</a>
+          <a data-trust target="_blank" rel="noopener noreferrer">Why Tailnet access is shell access</a>
+        </div>
+      </section>
+    </template>
+
     <div id="sessions-view" class="view visible" role="region" aria-label="Sessions">
       <div id="notification-prompt" class="notification-setting" hidden>
         <span id="notification-prompt-message">Get notified when an agent needs you.</span>
@@ -533,5 +551,15 @@
       <a id="mobile-settings" href="#settings-terminal"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10m4 0h2M4 17h2m4 0h10M14 4v6M6 14v6"/></svg>Settings</a>
     </nav>
 
+    <template id="plan-template">
+      <dialog class="app-dialog continuation-dialog" aria-labelledby="continuation-heading">
+        <header class="continuation-header">
+          <h2 id="continuation-heading"></h2>
+          <button type="button" class="continuation-close" aria-label="Close plan details"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+          <p class="continuation-status" role="status"></p>
+        </header>
+        <fieldset class="continuation-records"></fieldset>
+      </dialog>
+    </template>
   </body>
 </html>

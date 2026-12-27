@@ -30,7 +30,8 @@ export function compareSessionTriage(left: TriageSession, right: TriageSession):
 
 /** Where the Inbox promotes a session. Only a fresh, unseen DONE is ready to review. */
 export function sessionAttention(session: DelegationSessionLike, includeViewed = false): "need" | "review" | null {
-  if ((session.continuation?.openDecisions ?? 0) > 0) return "need";
+  const plan = session.continuation;
+  if ((plan?.openDecisions ?? 0) > 0 || plan?.state === "blocked" || plan?.state === "stalled") return "need";
   const runtime = session.runtimeState;
   if (!includeViewed && runtime?.acknowledgedSequence && runtime.acknowledgedSequence === runtime.transitionSequence) return null;
   const tier = sessionTier(session);

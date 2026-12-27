@@ -40,20 +40,20 @@ test("terminal continuation retires the reminder in Needs you and an already ope
   await page.goto(server.baseUrl);
   await page.locator("#session-list .needs-you .continuation-badge").click();
   const dialog = page.locator(".continuation-dialog");
-  await expect(dialog.getByRole("button", { name: "Wake again" })).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Continue in terminal" })).toBeVisible();
   const racingConfirmation = info.project.name === "desktop";
   if (racingConfirmation) {
     await dialog.getByText("More actions", { exact: true }).click();
     await dialog.getByRole("button", { name: "Skip step" }).click();
-    await expect(page.getByRole("dialog", { name: "Skip step decision?" })).toBeVisible();
+    await expect(page.getByRole("dialog", { name: "Skip step?" })).toBeVisible();
   }
   resumed = true;
   await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
   await expect(page.locator("#session-summary strong")).toHaveText("0 need you", { timeout: 12_000 });
   await expect(dialog.getByRole("status")).toHaveText("No open decisions.");
-  await expect(dialog.getByRole("button", { name: "Wake again" })).toHaveCount(0);
+  await expect(dialog.getByRole("article")).toHaveCount(0);
   if (racingConfirmation) {
-    const confirmation = page.getByRole("dialog", { name: "Skip step decision?" });
+    const confirmation = page.getByRole("dialog", { name: "Skip step?" });
     await confirmation.getByRole("button", { name: "Skip step" }).click();
     await expect(confirmation).toBeHidden();
     await expect(dialog.getByRole("status")).toHaveText("No open decisions.");
@@ -382,10 +382,10 @@ test("destructive confirmation names the affected branch or whole continuation",
   await page.keyboard.press("End");
   await expect.poll(() => list.evaluate(el => el.scrollTop + el.clientHeight >= el.scrollHeight - 1)).toBe(true);
   await dialog.getByText("More actions", { exact: true }).click();
-  for (const action of ["Reject", "Skip step", "Abandon"]) {
+  for (const action of ["Reject", "Skip step", "End this plan"]) {
     await dialog.getByRole("button", { name: action, exact: true }).click();
     const confirmation = page.locator("#app-dialog");
-    if (action === "Abandon") {
+    if (action === "End this plan") {
       expect.soft(await confirmation.innerText()).toContain("ends the whole plan");
       expect.soft(await confirmation.innerText()).toContain(goal);
     } else {
@@ -464,7 +464,7 @@ test("late Copy feedback does not replace a decision error", async ({ page }) =>
   await dialog.getByRole("button", { name: "Copy replace owner command" }).click();
   await dialog.getByRole("button", { name: "Approve", exact: true }).click();
   await page.locator("#app-dialog-confirm").click();
-  await expect(status).toHaveText("Saving decision…");
+  await expect(status).toHaveText("Saving…");
   retry.resolve();
   await expect(status).toHaveText("refused: revision changed");
   await page.evaluate(() => (window as unknown as { settleCopy: () => void }).settleCopy());
@@ -510,7 +510,7 @@ test("session badge supports keyboard decisions, confirmation, human identity an
   const dialog = page.locator(".continuation-dialog");
   await expect(dialog).toHaveAccessibleName("Release update");
   await expect(dialog).toContainText("Machine: Studio · Owner: continuation-owner · Revision 3");
-  await expect(dialog.getByRole("status")).toHaveText("3 open decisions");
+  await expect(dialog.getByRole("status")).toHaveText("2 open decisions");
   await expect(dialog.getByRole("heading", { name: "Approval needed" })).toBeVisible();
   const steps = dialog.getByRole("list", { name: "Step progress" });
   await expect.soft(dialog.locator(".continuation-count")).toHaveText("Needs you 2 of 4 done · 1 skipped");
@@ -520,8 +520,8 @@ test("session badge supports keyboard decisions, confirmation, human identity an
   await expect(gate.getByText(/human_gate/)).toBeHidden();
   await gate.getByText("Details", { exact: true }).click();
   await expect(gate.getByText("record record · decision gate · step: publish · human_gate")).toBeVisible();
-  const wake = dialog.getByRole("article").filter({ has: page.getByRole("heading", { name: "Agent did not respond after wake" }) });
-  await expect(wake.getByRole("button", { name: "Wake again" })).toBeVisible();
+  const wake = dialog.getByRole("article").filter({ has: page.getByRole("heading", { name: "Agent stalled" }) });
+  await expect(wake.getByRole("button", { name: "Continue in terminal" })).toBeVisible();
   await expect(wake.getByRole("button", { name: "Skip step" })).toBeHidden();
   await wake.getByText("More actions", { exact: true }).click();
   await expect(wake.getByRole("button", { name: "Skip step" })).toBeVisible();
@@ -910,4 +910,262 @@ test("a paused record with an open decision still says it is paused", async ({ p
     decisions: [{ id: "ask", reason: "owner_request", question: "Ship now?", scope: { kind: "record" } }] };
   const dialog = await openRecords(page, [paused], "needs_decision");
   await expect(dialog.locator(".continuation-state")).toHaveText("Paused · needs you");
+});
+
+type ReminderPlan = { step?: string; paused?: boolean; acknowledged?: boolean; approval?: boolean; item?: boolean; rerun?: "safe" | "never"; autonomous?: boolean };
+/** Call the shipped Plan bundle directly: its result is the contract the app uses for navigation. */
+async function openReminder(page: Page, plan: ReminderPlan = {}) {
+  const posts: Record<string, unknown>[] = [];
+  const reads = { owner: "owner", count: 0 };
+  const reply = { status: 200, gate: Promise.resolve(), read: Promise.resolve() };
+  await page.route("**/api/sessions", route => route.fulfill({ json: { sessions: [] } }));
+  await page.route("**/api/continuations/v1/get?*", async route => {
+    reads.count++;
+    await reply.read;
+    return route.fulfill({ json: { record: {
+      id: "r", state: plan.paused ? "paused" : "active", revision: 4, goal: "Ship the picker", owner: { sessionId: reads.owner },
+      ...(plan.autonomous && { autonomy: { gates: [], recoveries: [] } }),
+      items: plan.item ? [{ id: "result", consumed: { status: "failed" } }] : [],
+      steps: [{ id: "build", title: "Build", status: plan.step ?? "failed", gate: "approved", rerun: plan.rerun ?? "never" }, { id: "publish", title: "Publish", status: "pending", gate: "human", after: ["build"] }],
+      decisions: [
+        { id: "reminder", reason: "no_progress_after_wake", scope: plan.item ? { kind: "item", id: "result" } : { kind: "step", id: "build" },
+          ...(plan.acknowledged && { acknowledgedAt: "2026-01-01T00:00:00.000Z" }) },
+        ...(plan.approval ? [{ id: "gate", reason: "human_gate", scope: { kind: "step", id: "publish" } }] : []),
+      ],
+    } } });
+  });
+  await page.route("**/api/continuations/v1/decide", async route => {
+    posts.push(route.request().postDataJSON());
+    await reply.gate;
+    await route.fulfill(reply.status === 200 ? { json: { ok: true } } : { status: reply.status, json: { error: { message: "decision refused" } } });
+  });
+  await page.goto(server.baseUrl);
+  await page.evaluate(async () => {
+    const src = document.querySelector<HTMLMetaElement>('meta[name="wolfpack-plan-src"]')!.content;
+    const { showPlan } = await import(src) as typeof import("../../public/continuation-decisions");
+    const invoker = document.createElement("button");
+    Object.assign(invoker.dataset, { machine: "", sessionId: "owner", continuationRecords: "r", state: "blocked" });
+    const request = async (path: string, options?: RequestInit) => {
+      const response = await fetch("/api" + path, options);
+      const data = await response.json();
+      if (!response.ok) throw Object.assign(new Error("request failed"), { data });
+      return data;
+    };
+    const confirm = ({ title, message, confirmLabel }: { title: string; message?: string; confirmLabel: string }) => new Promise<Record<string, string> | null>(resolve => {
+      const dialog = document.createElement("dialog");
+      dialog.id = "test-confirm";
+      dialog.setAttribute("aria-label", title);
+      const text = document.createElement("p"), ok = document.createElement("button"), cancel = document.createElement("button");
+      text.textContent = message ?? ""; ok.textContent = confirmLabel; cancel.textContent = "Cancel";
+      const settle = (value: Record<string, string> | null) => { dialog.close(); dialog.remove(); resolve(value); };
+      ok.onclick = () => settle({}); cancel.onclick = () => settle(null);
+      dialog.append(text, ok, cancel); document.body.append(dialog); dialog.showModal();
+    });
+    const target = window as unknown as { planResult: unknown; refreshPlan?: (sessions: unknown[]) => void };
+    target.planResult = "open";
+    void showPlan(invoker, request, confirm as never, undefined, refresh => { target.refreshPlan = refresh as never; })
+      .then(result => { target.planResult = result; });
+  });
+  const dialog = page.locator(".continuation-dialog");
+  await expect(dialog.getByRole("article").first()).toBeVisible();
+  return {
+    posts, reads, reply, dialog, confirm: page.locator("#test-confirm"),
+    primary: dialog.getByRole("button", { name: "Continue in terminal", exact: true }),
+    result: () => page.evaluate(() => (window as unknown as { planResult: unknown }).planResult),
+    refresh: (continuation: object) => page.evaluate(continuation => {
+      (window as unknown as { refreshPlan?: (sessions: unknown[]) => void }).refreshPlan?.([{ name: "owner", machineUrl: "", identity: { wolfpackSessionId: "owner" }, continuation }]);
+    }, continuation),
+  };
+}
+
+for (const [name, plan, title, pill, stepLabel] of [
+  ["failed step", {}, "Plan blocked", "Blocked", "Failed"],
+  ["failed item", { item: true, step: "pending" }, "Plan blocked", "Blocked", "Pending"],
+  ["started step", { step: "started" }, "Agent stalled", "Stalled", "In progress"],
+  ["paused plan", { paused: true }, "Plan blocked", "Paused · blocked", "Failed"],
+] as const) {
+  test(`reminder: ${name} is not an open decision`, async ({ page }) => {
+    const { dialog, primary } = await openReminder(page, plan);
+    const card = dialog.getByRole("article");
+    await expect(dialog.getByRole("status")).toHaveText("No open decisions.");
+    await expect(card.getByRole("heading")).toHaveText(title);
+    await expect(card).toContainText("No progress recorded after reminders.");
+    await expect(dialog.locator(".continuation-state")).toHaveText(pill);
+    await expect(dialog.getByRole("listitem").filter({ hasText: "Build" })).toContainText(stepLabel);
+    await expect(dialog).not.toContainText("Needs decision");
+    await expect(primary).toHaveClass(/continuation-primary/);
+    await expect(card.getByRole("button", { name: "End this plan" })).toBeVisible();
+    const wake = card.getByRole("button", { name: "Wake again" });
+    await expect(wake).toBeHidden();
+    await card.getByText("More actions", { exact: true }).click();
+    await expect(wake).toBeVisible();
+    await expect(wake).not.toHaveClass(/continuation-primary/);
+    await expect(card.getByText("Evidence · no reports", { exact: true })).toBeVisible();
+    await expect(card.getByRole("button")).toHaveText(["Continue in terminal", "End this plan", "Pause", "Wake again", ...("item" in plan ? [] : ["Retry step", "Skip step"]), "Dismiss reminder"]);
+    expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  });
+}
+
+test("reminder: only a true decision is counted beside one", async ({ page }) => {
+  const { dialog } = await openReminder(page, { approval: true });
+  await expect(dialog.getByRole("status")).toHaveText("1 open decision");
+  await expect(dialog.locator(".continuation-state")).toHaveText("Needs you");
+  await expect(dialog.getByRole("listitem").filter({ hasText: "Build" })).toContainText("Failed");
+  await expect(dialog.getByRole("listitem").filter({ hasText: "Publish" })).toContainText("Needs decision");
+  await expect(dialog.getByRole("article").getByRole("heading")).toHaveText(["Approval needed", "Plan blocked"]);
+  await expect(dialog.getByRole("button", { name: "Approve", exact: true })).toBeVisible();
+});
+
+test("reminder: Continue in terminal confirms, acknowledges once and requests navigation", async ({ page }) => {
+  const { dialog, primary, confirm, posts, result } = await openReminder(page);
+  await primary.click();
+  await expect(confirm).toHaveAccessibleName("Continue in terminal?");
+  await expect(confirm).toContainText("This only removes the reminder. No work is retried or approved.");
+  await confirm.getByRole("button", { name: "Cancel" }).click();
+  await expect(primary).toBeFocused();
+  expect(posts).toEqual([]);
+  expect(await result()).toBe("open");
+  await primary.click();
+  await confirm.getByRole("button", { name: "Continue in terminal" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect.poll(result).toBe(true);
+  expect(posts).toHaveLength(1);
+  expect(posts[0]).toMatchObject({ id: "r", decisionId: "reminder", action: "acknowledge", expectRevision: 4 });
+});
+
+test("reminder: an acknowledged one stays blocked and continues without a write", async ({ page }) => {
+  const { dialog, primary, confirm, posts, reads, result } = await openReminder(page, { acknowledged: true });
+  await expect(dialog.locator(".continuation-state")).toHaveText("Blocked");
+  await expect(dialog.getByRole("article")).toContainText("Reminder acknowledged. Work is still blocked.");
+  await expect(dialog.getByRole("article")).not.toContainText("removes the reminder");
+  await primary.click();
+  await expect.poll(result).toBe(true);
+  await expect(confirm).toHaveCount(0);
+  expect(posts).toEqual([]);
+  expect(reads.count).toBe(2);
+});
+
+test("reminder: an acknowledged one never follows a replaced owner", async ({ page }) => {
+  const { dialog, primary, reads, result } = await openReminder(page, { acknowledged: true });
+  reads.owner = "replacement";
+  await primary.click();
+  await expect(dialog.getByRole("status")).toHaveText("Plan owner changed. Reopen the plan from its current session.");
+  await expect(primary).toHaveCount(0);
+  expect(await result()).toBe("open");
+  await page.keyboard.press("Escape");
+  await expect.poll(result).toBe(false);
+});
+
+test("reminder: a refused acknowledgement stays in the plan", async ({ page }) => {
+  const { dialog, primary, confirm, reply, result } = await openReminder(page);
+  reply.status = 409;
+  await primary.click();
+  await confirm.getByRole("button", { name: "Continue in terminal" }).click();
+  await expect(dialog.getByRole("status")).toHaveText("decision refused");
+  await expect(primary).toBeEnabled();
+  expect(await result()).toBe("open");
+  await dialog.getByRole("button", { name: "Close plan details" }).click();
+  await expect.poll(result).toBe(false);
+});
+
+test("reminder: closing during the acknowledgement never requests navigation", async ({ page }) => {
+  const { dialog, primary, confirm, reply, posts, result } = await openReminder(page);
+  const held = Promise.withResolvers<void>();
+  reply.gate = held.promise;
+  await primary.click();
+  await confirm.getByRole("button", { name: "Continue in terminal" }).click();
+  await expect.poll(() => posts.length).toBe(1);
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  const saved = page.waitForResponse("**/api/continuations/v1/decide");
+  held.resolve();
+  await (await saved).finished();
+  await expect.poll(result).toBe(false);
+});
+
+test("reminder: Dismiss stays in the Plan and keeps failed work and recovery controls", async ({ page }) => {
+  const plan: ReminderPlan = { rerun: "safe" };
+  const { dialog, confirm, posts, result, primary } = await openReminder(page, plan);
+  const more = dialog.getByText("More actions", { exact: true });
+  const dismiss = dialog.getByRole("button", { name: "Dismiss reminder" });
+  await more.click();
+  await dismiss.click();
+  await expect(confirm).toContainText("No work is retried or approved.");
+  await confirm.getByRole("button", { name: "Cancel" }).click();
+  await expect(dismiss).toBeFocused();
+  expect(posts).toEqual([]);
+  await dismiss.click();
+  plan.acknowledged = true;
+  await confirm.getByRole("button", { name: "Dismiss reminder" }).click();
+  await expect(dialog).toContainText("Reminder acknowledged.");
+  expect(posts).toEqual([{ action: "acknowledge", decisionId: "reminder", expectRevision: 4, id: "r", opId: expect.any(String) }]);
+  expect(await result()).toBe("open");
+  await expect(primary).toBeVisible();
+  await more.click();
+  await expect(dismiss).toHaveCount(0);
+  await expect(dialog.getByRole("button", { name: "Retry step" })).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Wake again" })).toHaveCount(0);
+  await expect(dialog.getByRole("listitem").filter({ hasText: "Build" })).toContainText("Failed");
+});
+
+test("reminder: closing during the owner check never requests navigation", async ({ page }) => {
+  const { dialog, primary, reads, reply, result } = await openReminder(page, { acknowledged: true });
+  const held = Promise.withResolvers<void>();
+  reply.read = held.promise;
+  await primary.click();
+  await expect.poll(() => reads.count).toBe(2);
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  const checked = page.waitForResponse("**/api/continuations/v1/get?*");
+  held.resolve();
+  await (await checked).finished();
+  await expect.poll(result).toBe(false);
+});
+
+for (const [name, plan, offered] of [
+  ["safe failed step", { rerun: "safe" }, false],
+  ["failed step that never reruns", { rerun: "never" }, true],
+  ["stalled safe step", { rerun: "safe", step: "started" }, true],
+  ["failed item", { rerun: "safe", item: true }, true],
+  ["autonomous safe failed step", { rerun: "safe", autonomous: true }, true],
+] as const) test(`reminder: Wake again is ${offered ? "offered" : "withheld"} for a ${name}`, async ({ page }) => {
+  const { dialog } = await openReminder(page, plan);
+  await dialog.getByText("More actions", { exact: true }).click();
+  await expect(dialog.getByRole("button", { name: "Pause", exact: true })).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Wake again" })).toHaveCount(offered ? 1 : 0);
+  await expect(dialog.getByText("Wake again allows another wake attempt.")).toHaveCount(offered ? 1 : 0);
+  if (!offered) await expect(dialog.getByRole("button", { name: "Retry step" })).toBeVisible();
+});
+
+test("reminder: no other action requests navigation", async ({ page }) => {
+  const { dialog, confirm, posts, reads, result } = await openReminder(page);
+  for (const [action, label] of [["abandon", "End this plan"], ["pause", "Pause"], ["retry_wake", "Wake again"], ["retry", "Retry step"], ["skip", "Skip step"]] as const) {
+    const control = dialog.getByRole("button", { name: label, exact: true });
+    if (!(await control.isVisible())) await dialog.getByText("More actions", { exact: true }).click();
+    await control.click();
+    await expect(confirm).toHaveAccessibleName(`${label}?`);
+    await confirm.getByRole("button", { name: label }).click();
+    await expect.poll(() => posts.at(-1)?.action).toBe(action);
+    await expect.poll(() => reads.count).toBe(posts.length + 1); // Reloaded in place.
+    await expect(dialog.getByRole("status")).toHaveText("No open decisions.");
+    expect(await result()).toBe("open");
+  }
+  expect(posts).toHaveLength(5);
+  await page.keyboard.press("Escape");
+  await expect.poll(result).toBe(false);
+});
+
+test("reminder: another viewer's change invalidates an open confirmation", async ({ page }) => {
+  const { dialog, primary, confirm, posts, reads, refresh, result } = await openReminder(page);
+  await refresh({ state: "blocked", openDecisions: 0, unavailable: false });
+  expect(reads.count).toBe(1);
+  await primary.click();
+  await expect(confirm).toBeVisible();
+  await refresh({ state: "active", openDecisions: 0, unavailable: false });
+  await expect.poll(() => reads.count).toBe(2);
+  await expect(dialog.getByRole("status")).toHaveText("No open decisions.");
+  await confirm.getByRole("button", { name: "Continue in terminal" }).click();
+  await expect(confirm).toHaveCount(0);
+  expect(posts).toEqual([]);
+  expect(await result()).toBe("open");
 });

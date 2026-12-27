@@ -20,7 +20,7 @@ export interface InboxTarget {
   readonly sessionId: string;
 }
 
-export type AttentionKind = "decision" | "input" | "failure" | "review";
+export type AttentionKind = "decision" | "blocked" | "stalled" | "input" | "failure" | "review";
 
 export interface AttentionItem extends InboxTarget {
   readonly kind: AttentionKind;
@@ -50,6 +50,8 @@ export function attentionKind(session: InboxSession, includeViewed = false): Att
   const attention = sessionAttention(session, includeViewed);
   if (attention !== "need") return attention;
   if ((session.continuation?.openDecisions ?? 0) > 0) return "decision";
+  const state = session.continuation?.state;
+  if (state === "blocked" || state === "stalled") return state;
   return sessionTier(session) === "fail" ? "failure" : "input";
 }
 

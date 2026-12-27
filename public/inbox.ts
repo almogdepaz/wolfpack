@@ -1,7 +1,7 @@
 import { sessionRuntimeUi } from "../src/agent-runtime-ui";
 import { esc, escAttr } from "../src/html-escape";
 import { SESSION_CARD_VIEW } from "./app-action-controller";
-import { continuationBadgeHtml } from "./continuation-badge";
+import type { continuationBadgeHtml } from "./continuation-badge";
 import { sessionIdentityId, sessionParentReference } from "./delegation-sessions";
 import { attentionItems, attentionKind, createNextRequest, observedChanges, resolveTarget, sameTarget, hasFreshStatus, statusTime } from "./inbox-model";
 import type { AttentionItem, AttentionKind, InboxGroup, InboxSession, InboxTarget } from "./inbox-model";
@@ -9,6 +9,7 @@ import type { SessionInspectorTarget, SessionSnapshot } from "./session-inspecto
 
 /** The Inbox can mark an explicitly reviewed transition seen, but cannot send input. */
 export interface InboxHost {
+  badge: typeof continuationBadgeHtml;
   groups(): readonly InboxGroup[];
   /** The focused terminal session, or null outside the terminal view. */
   current(): InboxTarget | null;
@@ -21,6 +22,7 @@ export interface InboxHost {
 }
 
 export interface Inbox {
+  openTerminal(target: InboxTarget): void;
   /** Reconcile every Inbox surface with the current session groups. */
   update(): void;
 }
@@ -60,14 +62,21 @@ const REFRESH_MS = 5_000;
 const CLOCK_SKEW_MS = 60_000;
 
 const KIND_LABEL: Readonly<Record<AttentionKind, string>> = {
+  blocked: "Plan blocked", stalled: "Agent stalled",
   decision: "Plan decision", input: "Needs input", failure: "Failed", review: "Ready to review",
 };
 const KIND_REASON: Readonly<Record<AttentionKind, string>> = {
   decision: "A plan step waits for your decision. Open the plan to see its effect.",
+  blocked: "A plan step failed. Review the plan before retrying.",
+  stalled: "No progress after reminders. Open the plan to continue.",
   input: "The agent reports that it needs input. Answer in the terminal.",
   failure: "The agent reports a failure. Check the last output before you retry or close it.",
   review: "The agent reports that it is done. Select the result or open its terminal to mark it as seen.",
 };
+
+function planAttention(kind: AttentionKind | null): boolean {
+  return kind === "decision" || kind === "blocked" || kind === "stalled";
+}
 
 function required<T extends HTMLElement>(id: string): T {
   const element = document.getElementById(id);
@@ -155,7 +164,7 @@ export function createInbox(host: InboxHost): Inbox {
     const { session } = resolveTarget(host.groups(), target);
     if (!session) { update(); announce(`${name} is no longer available.`); return; }
     if (dialog.open) dialog.close();
-    host.open(session.name, target.machine);
+    if (!sameTarget(host.current(), target)) host.open(session.name, target.machine);
   }
 
   /** The label named this request, so a finished or replaced one must not open. */
@@ -170,7 +179,7 @@ export function createInbox(host: InboxHost): Inbox {
 
   // Only explicit review navigation comes here. Auto-selection and refresh stay passive.
   function viewed(pinned: Pinned, item: AttentionItem | undefined): void {
-    if (!item || item.kind === "decision" || !item.session.runtimeState?.unseen) return;
+    if (!item || planAttention(item.kind) || !item.session.runtimeState?.unseen) return;
     pinned.reviewed = item.session.runtimeState.transitionSequence;
     host.acknowledge(item.sessionId, item.machine);
   }
@@ -363,7 +372,7 @@ export function createInbox(host: InboxHost): Inbox {
     if (!underneath) loadPreview(view, pinned, session);
     const changed = statusTime(session);
     // A decision can wait behind any runtime state, so name both.
-    const label = kind === "decision" ? `${KIND_LABEL.decision} · Agent ${stateLabel(session).toLowerCase()}` : kind ? KIND_LABEL[kind] : stateLabel(session);
+    const label = kind && planAttention(kind) ? `${KIND_LABEL[kind]} · Agent ${stateLabel(session).toLowerCase()}` : kind ? KIND_LABEL[kind] : stateLabel(session);
     const eyebrow = `<p class="brief-kind" data-kind="${kind ?? "none"}">${esc(label)}</p>`;
     const agent = session.identity?.agentKind;
     const where = `${esc(group.machine.name)}${agent ? ` · ${esc(agent)}` : ""}${changed === null ? "" : ` · Status changed ${timeHtml(changed)}`}`;
@@ -373,8 +382,8 @@ export function createInbox(host: InboxHost): Inbox {
       : pinned.reviewed && pinned.reviewed === session.runtimeState?.transitionSequence ? "You reviewed this update."
       : pinned.needed ? `${session.name} no longer needs you.` : "This session does not need you now.";
     const goal = session.continuation?.headline;
-    const badge = continuationBadgeHtml(session.continuation, pinned.machine, pinned.sessionId);
-    const controls = underneath ? badge : kind === "decision" ? badge + actions("") : actions("") + badge;
+    const badge = host.badge(session.continuation, pinned.machine, pinned.sessionId);
+    const controls = underneath ? badge : planAttention(kind) ? badge + actions("") : actions("") + badge;
     return `${headHtml(view, session.name, where, eyebrow)}<div class="brief-body"><p class="brief-why">${esc(why)}</p>${
       goal ? `<p class="brief-goal"><span>Plan</span> ${esc(goal)}</p>` : ""}${
       controls && `<div class="brief-actions">${controls}</div>`}${underneath ? "" : previewHtml(view.preview, session)}${relatedHtml(group, session, pinned)}</div>${foot}`;
@@ -433,7 +442,7 @@ export function createInbox(host: InboxHost): Inbox {
         card.querySelector(".card-info")?.append(age);
       }
       // The status time says when input was requested, but not when a decision was.
-      const changed = item.kind === "decision" ? null : statusTime(item.session);
+      const changed = planAttention(item.kind) ? null : statusTime(item.session);
       const text = changed === null ? "" : ageText(changed).replace(" ago", "");
       if (age.textContent !== text) age.textContent = text;
     }
@@ -448,7 +457,7 @@ export function createInbox(host: InboxHost): Inbox {
     const kind = session ? attentionKind(session) : null;
     now.dataset.kind = kind ?? "none";
     now.textContent = session && group ? [session.name, multiMachine() ? group.machine.name : "", kind ? KIND_LABEL[kind] : stateLabel(session)].filter(Boolean).join(" · ") : "";
-    const badge = session && current ? continuationBadgeHtml(session.continuation, current.machine, current.sessionId) : "";
+    const badge = session && current ? host.badge(session.continuation, current.machine, current.sessionId) : "";
     if (lastBadge !== badge) {
       const focused = plan.contains(document.activeElement);
       plan.innerHTML = lastBadge = badge;
@@ -555,5 +564,5 @@ export function createInbox(host: InboxHost): Inbox {
   recent.addEventListener("click", () => openSheet("recent", "#inbox-recent"));
   recent.hidden = false;
   update();
-  return { update };
+  return { update, openTerminal };
 }

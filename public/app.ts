@@ -1276,9 +1276,20 @@ document.addEventListener("click", async event => {
     if (!current) return;
     restore = captureSessionActionFocus(current);
     const group = sessionGroup(machine);
-    await plan.showPlan(current, api, showAppDialog, group, refresh => {
+    const proceed = await plan.showPlan(current, api, showAppDialog, group, refresh => {
       refreshOpenPlan = refresh;
     });
+    if (proceed && sessionId) {
+      restore = undefined;
+      const view = state.currentView;
+      await refreshMachineSessions(machine || "", true);
+      if (view !== state.currentView) return;
+      if (inbox) inbox.openTerminal({ machine: machine || "", sessionId });
+      else {
+        const target = onlineSession(machine || "", sessionId);
+        if (target) await openSession(target.name, machine);
+      }
+    }
   } catch (error) {
     console.error("Could not open plan", error);
     const current = currentBadge();
@@ -1666,8 +1677,7 @@ function harnessIconHtml(agentKind: unknown): string {
   return knownHarnessIconHtml(agentKind) || '<span class="harness-icon" data-harness="shell" role="img" aria-label="Terminal" title="Terminal"></span>';
 }
 
-function sessionStatusContent(session: DelegationSessionLike, machineUrl: string): string {
-  const label = sessionChooserUi(session, machineUrl).label;
+function sessionStatusContent(label: string): string {
   return `<i aria-hidden="true"></i>${esc(label.charAt(0).toUpperCase() + label.slice(1))}`;
 }
 
@@ -1759,13 +1769,14 @@ function visibleDelegationRows(rows: readonly ChooserRow[], machineUrl: string, 
   // Search exposes matches irrespective of expansion. Do not offer inert toggles.
   if (query) return [...rows];
 
-  // A parent can have children in a different section or outside the selected filter.
-  // If all its children here are already visible, the first click must collapse.
-  const allShown = new Map<string, boolean>();
-  for (const row of rows) {
+  // Rows are parent-first. Propagate automatic visibility from the leaves so
+  // one visible descendant, even through a hidden parent, makes the first click fold.
+  const shown = new Map<string, boolean>();
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const row = rows[i]!;
     if (row.role !== "child" || !row.parent) continue;
-    const id = row.parent.wolfpackSessionId;
-    allShown.set(id, allShown.get(id) !== false && attention && !!promotedSection(row.session));
+    const parent = row.parent.wolfpackSessionId;
+    shown.set(parent, attention && !!(shown.get(parent) || promotedSection(row.session) || shown.get(sessionIdentityId(row.session)!)));
   }
 
   // Parent-first order. Automatic hiding lets urgent descendants through, but
@@ -1782,11 +1793,11 @@ function visibleDelegationRows(rows: readonly ChooserRow[], machineUrl: string, 
         continue;
       }
     }
-    if (id && allShown.has(id)) {
+    if (id && shown.has(id)) {
       const key = `${machineUrl}\u001f${id}`;
       const choice = delegationExpansion.get(key);
       branches.set(id, choice);
-      visible.push({ ...row, disclosure: { key, expanded: choice ?? allShown.get(id)! } });
+      visible.push({ ...row, disclosure: { key, expanded: choice ?? shown.get(id)! } });
     } else {
       visible.push(row);
     }
@@ -2007,26 +2018,18 @@ function idleSessionEmptyHtml(): string {
   const label = { all: "available", idle: "idle", need: "waiting for you", work: "working", fail: "failed" }[state.sessionCardView];
   return `<section class="idle-session-empty" aria-label="No ${label} sessions">
     <h2>No sessions are currently ${label}</h2>
-    <p>${state.sessionCardView === SESSION_CARD_VIEW.NEED ? "Matches: awaiting input or a decision on a plan, or failed." : "Sessions will appear here when their runtime status matches this view."}</p>
+    <p>${state.sessionCardView === SESSION_CARD_VIEW.NEED ? "Matches: awaiting input or a decision on a plan, stalled, blocked or failed." : "Sessions will appear here when their runtime status matches this view."}</p>
   </section>`;
 }
 
 function zeroSessionOnboardingHtml(machineUrl: string): string {
-  return `<section class="zero-session-card" aria-label="No sessions yet">
-    <h2>No sessions yet</h2>
-    <p>A session runs an installed agent or Shell inside a project on this machine.</p>
-    <button type="button" class="zero-session-primary" data-action="new-session" data-machine="${escAttr(machineUrl)}">Create your first session</button>
-    <ol class="zero-session-steps" aria-label="Session creation steps">
-      <li>Choose project</li>
-      <li>Choose agent</li>
-      <li>Open persistent terminal</li>
-    </ol>
-    <div class="zero-session-links">
-      <a href="${escAttr(FIRST_SESSION_GUIDE_URL)}" target="_blank" rel="noopener noreferrer">First session guide</a>
-      <a href="${escAttr(SESSION_CONTROL_CREATE_URL)}" target="_blank" rel="noopener noreferrer">Use the CLI instead</a>
-      <a href="${escAttr(SECURITY_AND_TRUST_URL)}" target="_blank" rel="noopener noreferrer">Why Tailnet access is shell access</a>
-    </div>
-  </section>`;
+  const template = document.querySelector<HTMLTemplateElement>("#empty-inbox")!;
+  const card = template.content.firstElementChild!.cloneNode(true) as HTMLElement;
+  card.querySelector("button")!.dataset.machine = machineUrl;
+  card.querySelector<HTMLAnchorElement>("[data-guide]")!.href = FIRST_SESSION_GUIDE_URL;
+  card.querySelector<HTMLAnchorElement>("[data-cli]")!.href = SESSION_CONTROL_CREATE_URL;
+  card.querySelector<HTMLAnchorElement>("[data-trust]")!.href = SECURITY_AND_TRUST_URL;
+  return card.outerHTML;
 }
 
 function renderDashboardSessionCardHtml(
@@ -2055,7 +2058,7 @@ function renderDashboardSessionCardHtml(
       <div class="card-name"><span class="card-name-text">${esc(s.name)}</span>${chip}${sidebarDelegationToggleHtml(row)}</div>
       ${pinned ? "" : delegationParentMissingHtml(row)}
       <div class="card-preview"></div>
-      <div class="card-meta"><span class="status st-${tier}" title="${escAttr(ui.title)}">${sessionStatusContent(s, machineUrl)}</span>${continuationBadgeHtml(s.continuation, machineUrl, sessionIdentityId(s) ?? s.name)}${activityHtml(s)}</div>
+      <div class="card-meta"><span class="status st-${tier}" title="${escAttr(ui.title)}">${sessionStatusContent(ui.label)}</span>${continuationBadgeHtml(s.continuation, machineUrl, sessionIdentityId(s) ?? s.name)}${activityHtml(s)}</div>
     </div>
     ${organizationHtml(s, machineUrl)}
     ${reviewable ? "" : '<svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>'}
@@ -2175,7 +2178,7 @@ interface DelegationWorkspaceContext {
 }
 
 function delegationWorkspaceContext(sessionName: string, machineUrl: string): DelegationWorkspaceContext | null {
-  const group = state.lastSessionGroups.find(candidate => (candidate.machine.url || "") === (machineUrl || ""));
+  const group = sessionGroup(machineUrl || "");
   if (!group) return null;
   const target = group.sessions.find(session => session.name === sessionName);
   if (!target) return null;
@@ -2532,14 +2535,17 @@ function loadSessions(force = false): Promise<void> {
   return Promise.all(machines.map(identity => refreshMachineSessions(identity, force))).then(() => undefined);
 }
 
+function onlineSession(machine: string, id: string) {
+  const group = sessionGroup(machine);
+  return group?.online && group.sessions.find(session => sessionIdentityId(session) === id);
+}
+
 async function openSessionFromNotificationRoute(expectedLoadEpoch: number): Promise<void> {
   if (expectedLoadEpoch !== state.loadSessionsEpoch) return;
   const route = parseSessionNotificationRoute(location.search);
   if (!route) return;
   const machineIdentity = route.machineIdentity === LOCAL_MACHINE_IDENTITY ? "" : route.machineIdentity;
-  const group = state.lastSessionGroups.find(candidate =>
-    (candidate.machine.url || "") === machineIdentity && candidate.online);
-  const session = group?.sessions.find(candidate => sessionIdentityId(candidate) === route.sessionId);
+  const session = onlineSession(machineIdentity, route.sessionId);
   if (!session) {
     console.warn("notification target is unavailable; refresh Tailnet discovery and retry");
     return;
@@ -6385,6 +6391,7 @@ window.addEventListener("resize", () => {
 document.getElementById("inbox-home")?.addEventListener("click", backToSessions);
 importBundle<typeof import("./inbox")>("inbox").then(module => {
   inbox = module.createInbox({
+    badge: continuationBadgeHtml,
     groups: () => state.lastSessionGroups,
     current: () => {
       if (state.currentView !== "terminal") return null;

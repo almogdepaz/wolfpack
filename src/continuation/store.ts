@@ -138,12 +138,18 @@ export class ContinuationStore {
   viewerResumeTarget(owner: string): Pick<Continuation, "id" | "revision"> | undefined {
     if (this.uncertain.size) return;
     let match: Continuation | undefined;
+    let paused = false;
     for (const record of this.records.values()) {
       if (record.owner.sessionId !== owner || record.terminalAt) continue;
+      if (record.state === "paused") { paused = true; continue; }
       if (match || record.state !== "active") return;
       match = record;
     }
     if (!match?.decisions.some(d => !d.resolution && d.reason === "no_progress_after_wake")) return;
+    // With a paused sibling we can only silence a failed-step alert, never
+    // release work. All other submissions still require one unfinished Plan.
+    if (paused && !match.decisions.some(d => !d.resolution && d.scope.kind === "step"
+      && match.steps.some(s => s.id === d.scope.id && s.status === "failed"))) return;
     return { id: match.id, revision: match.revision };
   }
 

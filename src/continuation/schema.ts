@@ -42,7 +42,7 @@ const fields: Record<string, Schema> = {
   itemId: nodeId, taskId: uuid, stepId: nodeId, attemptId: uuid, status: { enum: ["completed", "failed", "succeeded"] }, ref: string(4096),
   resultRef: string(4096), digest, question, reason: { enum: ["owner_request", "ambiguous_side_effect"] },
   scope: object({ kind: { enum: ["record", "step", "item"] }, id: nodeId }, ["kind"]),
-  decisionId: nodeId, action: { enum: ["approve", "reject", "mark_succeeded", "mark_failed", "retry", "accept", "clear", "retry_wake", "pause", "abandon", "skip", "replace_owner", "resume", ...gateActions] },
+  decisionId: nodeId, action: { description: "acknowledge requires expectRevision and only silences the selected inactivity reminder. It does not resolve the blocker.", enum: ["approve", "reject", "mark_succeeded", "mark_failed", "retry", "accept", "clear", "acknowledge", "retry_wake", "pause", "abandon", "skip", "replace_owner", "resume", ...gateActions] },
   reportIndex: integer, newSessionId: uuid, state: { enum: ["paused", "active", "abandoned"] },
 };
 const required: Readonly<Record<string, readonly string[]>> = {
@@ -52,12 +52,12 @@ const required: Readonly<Record<string, readonly string[]>> = {
   assess: ["expectRevision", ...CONTINUATION_MUTATION_FIELDS.assess!],
   report: ["itemId", "status"], consume: ["itemId", "status"], escalate: ["reason", "scope", "question"], decide: ["decisionId", "action"], "set-state": ["state"], complete: [],
 };
-const viewProperties = { record: ref("ContinuationRecord"), summary: { enum: ["needs_decision", "runnable", "waiting", "dead_end", "done_pending_complete", "reassessment_due"] },
+const viewProperties = { record: ref("ContinuationRecord"), summary: { enum: ["needs_decision", "blocked", "stalled", "runnable", "waiting", "dead_end", "done_pending_complete", "reassessment_due"] },
   runnable: { type: "array", items: nodeId }, due: { type: "array", items: object({ recordId: uuid, revision: { type: "integer", minimum: 0 }, key: string(), nodeId,
     reason: { enum: ["outcome_ready", "open_attempt", "child_ended", "item_overdue", "approved_step", "dead_end"] } }, ["recordId", "revision", "key", "nodeId", "reason"]) }, result: { type: "object" } };
 export const continuationDefinitions: Record<string, Schema> = {
-  ContinuationOwnerSummary: object({ state: { enum: ["none", "active", "paused", "needs_decision", "unavailable"] },
-    headline: { ...string(200), description: "Goal of the first continuation needing a decision, otherwise the first active or paused goal." },
+  ContinuationOwnerSummary: object({ state: { enum: ["none", "active", "paused", "blocked", "stalled", "needs_decision", "unavailable"] },
+    headline: { ...string(200), description: "Goal of the first continuation needing a decision, then an unseen reminder, otherwise the first active or paused goal." },
     records: { type: "array", maxItems: 8, items: object({ id: uuid, summary: viewProperties.summary, openDecisions: integer }, ["id", "summary", "openDecisions"]) },
     active: integer, paused: integer, openDecisions: integer, unavailable: { type: "boolean" } }, ["state", "records", "active", "paused", "openDecisions", "unavailable"]),
   ContinuationRecord: {
@@ -69,7 +69,7 @@ export const continuationDefinitions: Record<string, Schema> = {
       format: { enum: ["wolfpack.continuation/v1", "wolfpack.continuation/v2"] }, id: uuid, revision: { type: "integer", minimum: 1 }, owner: object({ sessionId: uuid }, ["sessionId"]),
       state: { enum: ["active", "paused", "complete", "abandoned"] }, goal: string(200),
       items: { type: "array", maxItems: 16, items: { type: "object" } }, steps: { type: "array", maxItems: 32, items: { type: "object" } },
-      decisions: { type: "array", maxItems: 48, items: { type: "object", properties: { question } } }, wake: { type: "object" }, ops: { type: "array", maxItems: 64, items: { type: "object" } },
+      decisions: { type: "array", maxItems: 48, items: { type: "object", properties: { question, acknowledgedAt: at, failureGeneration: integer } } }, wake: { type: "object" }, ops: { type: "array", maxItems: 64, items: { type: "object" } },
       ownerHistory: { type: "array", items: { type: "object" } }, terminalAt: { type: "string", format: "date-time" } }, additionalProperties: false,
   },
   ContinuationView: object(viewProperties, ["record", "summary", "runnable"]),

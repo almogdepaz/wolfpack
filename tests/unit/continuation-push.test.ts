@@ -56,6 +56,51 @@ test("superseded delivery decisions do not send or retry and retain sent notific
   }
 });
 
+test("a reminder is not a decision and acknowledgement prevents repeat pushes after restart", async () => {
+  const f = await fixture(1, 1);
+  const reminder = crypto.randomUUID();
+  await f.store.transact(f.id, record => {
+    openDecision(record, "no_progress_after_wake", { kind: "record" }, new Date().toISOString(), reminder);
+  });
+  const calls: PushPayload[] = [];
+  const pending = await notifyDecisions(f.store, f.id, { getSubscriptionCount: () => 1,
+    sendPush: async payload => { calls.push(payload); return { sent: 0, failed: 1, pruned: 0 }; } }, Date.now);
+  expect(calls.map(p => p.body)).toEqual([expect.stringContaining("Agent stalled")]);
+  await f.gateway.execute("decide", { id: f.id, opId: crypto.randomUUID(), decisionId: reminder,
+    action: "acknowledge", expectRevision: pending.revision });
+  await f.runtime.idle();
+  await f.restart();
+  await f.advance(600_001);
+  expect(f.calls).toHaveLength(1);
+  expect((await f.store.get(f.id)).decisions.every(d => !d.resolution)).toBeTrue();
+});
+
+test("a late push receipt for a stalled attempt does not hide its subsequent failure", async () => {
+  const f = await fixture(1, 1);
+  const command = (verb: string, fields: Record<string, unknown>) => f.gateway.execute(verb, {
+    id: f.id, callerSession: f.owner, opId: crypto.randomUUID(), ...fields,
+  });
+  await command("add", { steps: [{ id: "check", title: "Check", rerun: "safe", gate: "approved", approvalRef: "approved" }] });
+  const { record } = await command("start", { stepId: "check" });
+  await f.runtime.idle();
+  f.runtime.dispose();
+  const stale = crypto.randomUUID();
+  await f.store.transact(f.id, value => {
+    openDecision(value, "no_progress_after_wake", { kind: "step", id: "check" }, new Date().toISOString(), stale);
+  });
+  const messages: PushPayload[] = [];
+  const push = { getSubscriptionCount: () => 1, sendPush: async (payload: PushPayload) => {
+    messages.push(payload);
+    if (messages.length === 1) await command("finish", { stepId: "check", attemptId: record.steps[1]!.attempt!.id, status: "failed" });
+    return { sent: 1, failed: 0, pruned: 0 };
+  } };
+  const after = await notifyDecisions(f.store, f.id, push, Date.now);
+  expect(after.decisions.at(-1)?.notify).toEqual({ state: "pending", attempts: 0 });
+  await notifyDecisions(f.store, f.id, push, Date.now);
+  expect(messages.map(p => p.body)).toEqual([expect.stringContaining("Agent stalled"), expect.stringContaining("Plan blocked")]);
+  expect(messages[1]!.tag).not.toBe(messages[0]!.tag);
+});
+
 test("an escalation push includes the owner's question", async () => {
   const f = await fixture(1, 1), question = "Which target should receive the release?";
   await f.gateway.execute("escalate", { id: f.id, callerSession: f.owner, opId: crypto.randomUUID(), reason: "owner_request", scope: { kind: "record" }, question });

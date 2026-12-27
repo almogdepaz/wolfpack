@@ -3,6 +3,14 @@ import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import * as appBuilder from "../../scripts/bundle-app.ts";
 
+test("the Plan module keeps its public exports under the lazy bundle budget", async () => {
+  const code = await appBuilder.buildPlanBundle();
+  const plan = await import("data:text/javascript;base64," + Buffer.from(code).toString("base64"));
+  expect(plan.showPlan).toBeFunction();
+  expect(plan.actionLabels.acknowledge).toBe("Continue in terminal");
+  expect(code).toBe(readFileSync(join(import.meta.dirname, "../../public/plan.bundle.js"), "utf8"));
+});
+
 const output = join(import.meta.dirname, "../../public/app.bundle.js");
 
 test("canonical app builder supplies owned browser fixtures without writing public files", async () => {

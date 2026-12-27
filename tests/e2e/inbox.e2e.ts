@@ -36,7 +36,7 @@ interface Fixture {
   snapshotStatus: number;
 }
 
-async function open(page: Page, sessions: Fixture["sessions"], peer: Fixture["peer"] = null): Promise<Fixture> {
+async function open(page: Page, sessions: Fixture["sessions"], peer: Fixture["peer"] = null, inbox = true): Promise<Fixture> {
   const f: Fixture = { sessions, peer, peerOnline: true, attaches: [], input: [], writes: [], snapshots: [], snapshotStatus: 200 };
   const cors = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "*" };
   page.on("request", request => {
@@ -81,7 +81,7 @@ async function open(page: Page, sessions: Fixture["sessions"], peer: Fixture["pe
   }));
   await page.goto(server.baseUrl);
   await expect(page.locator("#session-list .card").first()).toBeVisible();
-  await expect(page.locator("#inbox-recent")).toBeVisible();
+  if (inbox) await expect(page.locator("#inbox-recent")).toBeVisible();
   return f;
 }
 
@@ -154,7 +154,10 @@ test("explicit review retires just that transition, never an automatic preview o
 test("reading the parent restores its quiet children but leaves its unread child in the queue", async ({ page }, info) => {
   const f = await open(page, [session("parent", "needs-input", { unseen: true }),
     session("waiting", "failed", { parent: "parent", unseen: true }), session("quiet", "working", { parent: "parent" })]);
-  await page.locator("#session-list .needs-you .delegation-sidebar-toggle").click();
+  const toggle = disclosure(page, "parent");
+  await toggle.click();
+  await expect(names(page, ".needs-you")).toHaveText(["parent"]);
+  await toggle.click();
   await expect(row(page, "quiet")).toBeVisible();
   await row(page, "parent").click();
   await expect(row(page, "parent")).toHaveCount(0);
@@ -345,6 +348,70 @@ test("a filtered selection closes when a refresh takes its row out of the filter
   await refresh(page);
   await expect(page.locator("#dashboard-search-status")).toHaveText("No matching sessions");
   await expect(view).toBeHidden();
+});
+
+test("Inbox distinguishes blocked and stalled reminders from actual decisions", async ({ page }) => {
+  const owner = session("owner", "idle", { decisions: 1 });
+  const plan = owner.continuation!;
+  plan.openDecisions = 0;
+  plan.state = "blocked";
+  plan.records = [{ id: "record-1", summary: "blocked", openDecisions: 0 }];
+  const f = await open(page, [owner]);
+  const badge = page.locator("#session-list .needs-you .continuation-badge");
+  await expect(badge).toHaveText("Plan blocked");
+  plan.state = "stalled";
+  await refresh(page);
+  await expect(badge).toHaveText("Agent stalled");
+  plan.state = "active";
+  await refresh(page);
+  await expect(badge).toHaveCount(0);
+  await expect(page.locator("#session-list .continuation-badge")).toHaveText("View plan");
+  plan.state = "needs_decision";
+  plan.openDecisions = 1;
+  await refresh(page);
+  await expect(badge).toHaveText("1 decision");
+  expect(f.writes).toEqual([]);
+  expect(f.attaches).toEqual([]);
+});
+
+for (const route of ["brief", "replacement", "fallback"]) test(`Continue in terminal acknowledges only the blocked reminder: ${route}`, async ({ page }, info) => {
+  test.skip(route !== "brief" && !desktop(info), "desktop navigation guards");
+  if (route === "fallback") await page.route("**/inbox.bundle.js*", intercept => intercept.abort());
+  const owner = session("owner", "idle", { decisions: 1 });
+  const plan = owner.continuation!;
+  plan.openDecisions = 0;
+  plan.state = "blocked";
+  plan.records = [{ id: "record-1", summary: "blocked", openDecisions: 0 }];
+  const f = await open(page, [owner], null, route !== "fallback");
+  const decision = { id: "reminder", reason: "no_progress_after_wake", scope: { kind: "step", id: "publish" } };
+  const record = { id: "record-1", state: "active", revision: 7, goal: "Publish changes", owner: { sessionId: "id-owner" },
+    steps: [{ id: "publish", title: "Publish", status: "failed", gate: "approved", rerun: "safe", after: [] }], items: [], decisions: [decision] };
+  await page.route("**/api/continuations/v1/get?*", route => route.fulfill({ json: { record } }));
+  const posts: unknown[] = [];
+  const replaced = route === "replacement";
+  await page.route("**/api/continuations/v1/decide", route => {
+    posts.push(route.request().postDataJSON());
+    Object.assign(decision, { acknowledgedAt: new Date().toISOString() });
+    record.revision++;
+    plan.state = "active";
+    if (replaced) f.sessions = [session("owner", "idle", { id: "replacement" })];
+    return route.fulfill({ json: { ok: true, record } });
+  });
+  if (!desktop(info)) await row(page, "owner").click();
+  const view = route === "fallback" ? page.locator("#session-list") : brief(page, info);
+  if (route !== "fallback") await expect(view.locator(".brief-kind")).toContainText("Plan blocked");
+  await view.locator(".continuation-badge").click();
+  await page.locator(".continuation-dialog").getByRole("button", { name: "Continue in terminal" }).click();
+  expect(f.attaches).toEqual([]);
+  await page.locator("dialog:not(.continuation-dialog)").getByRole("button", { name: "Continue in terminal" }).click();
+  if (replaced) {
+    await expect(page.locator("#inbox-status")).toContainText("no longer available");
+    expect(f.attaches).toEqual([]);
+  } else await expect.poll(() => f.attaches).toEqual(["owner"]);
+  expect(posts).toEqual([expect.objectContaining({ action: "acknowledge", id: "record-1", decisionId: "reminder", expectRevision: 7 })]);
+  expect(f.input).toEqual([]);
+  expect(f.writes).toEqual(["/api/continuations/v1/decide"]);
+  await expect(page.locator("#inbox-dialog")).toBeHidden();
 });
 
 test("the brief opens the existing plan controls for its owner", async ({ page }, info) => {
@@ -695,12 +762,37 @@ test("Inbox disclosure never inherits an inventory fold when a parent is promote
   expect(f.writes).toEqual([]);
 });
 
+test("Inbox disclosure folds only the selected mixed family on the first click", async ({ page }) => {
+  const f = await open(page, ["a", "b"].flatMap(parent => [session(parent, "needs-input", { unseen: true }),
+    session(parent + "-urgent", "failed", { parent, unseen: true }), session(parent + "-quiet", "working", { parent })]));
+  const toggle = disclosure(page, "a");
+  await expect(row(page, "a-urgent")).toBeVisible();
+  await expect(row(page, "a-quiet")).toHaveCount(0);
+  await toggle.click();
+  await expect(row(page, "a-urgent")).toHaveCount(0);
+  await expect(row(page, "a")).toBeVisible();
+  await expect(row(page, "b-urgent")).toBeVisible();
+  await expect(page.locator("#session-summary")).toContainText("4 need you");
+  await refresh(page);
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await toggle.click();
+  await expect(row(page, "a-urgent")).toBeVisible();
+  await expect(row(page, "a-quiet")).toBeVisible();
+  await expect(row(page, "b-quiet")).toHaveCount(0);
+  expect(f.writes).toEqual([]);
+  expect(f.attaches).toEqual([]);
+});
+
 test("Inbox disclosure keeps keyboard focus and closes a mixed family including its urgent row", async ({ page }, info) => {
   test.skip(!desktop(info), "keyboard focus");
   const f = await open(page, [session("parent", "done", { unseen: true }), session("asking", "needs-input", { parent: "parent" }),
     session("helper", "working", { parent: "parent" })]);
   const toggle = disclosure(page, "parent");
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
   await toggle.press("Enter");
+  await expect(names(page, ".needs-you")).toHaveText(["parent"]);
+  await expect(toggle).toBeFocused();
+  await page.keyboard.press("Space");
   await expect(names(page, ".needs-you")).toHaveText(["parent", "asking", "helper"]);
   await expect(toggle).toBeFocused();
   await page.keyboard.press("Space");
@@ -724,6 +816,8 @@ test("Inbox disclosure only hides urgent grandchildren on explicit collapse", as
     session("urgent", "failed", { parent: "middle" })]);
   const toggle = disclosure(page, "parent");
   await expect(names(page, ".needs-you")).toHaveText(["parent", "urgent"]);
+  await toggle.click();
+  await expect(names(page, ".needs-you")).toHaveText(["parent"]);
   await toggle.click();
   await expect(names(page, ".needs-you")).toHaveText(["parent", "middle", "urgent"]);
   await toggle.click();
@@ -773,13 +867,19 @@ test("a promoted parent takes its subtree into the Inbox and returns it as one u
 test("a child with its own request keeps its row and Next; contextual children add no count or stop", async ({ page }, info) => {
   const f = await open(page, [session("parent", "done", { unseen: true }), session("child", "needs-input", { parent: "parent" }),
     session("sibling", "working", { parent: "parent" })]);
-  // The family follows its most urgent member. The collapsed parent still shows its request.
+  // An automatically visible request makes this family collapsible on the first click.
   await expect(page.locator("#session-list .ready-review")).toHaveCount(0);
   await expect(names(page, ".needs-you")).toHaveText(["parent", "child"]);
   await expect(row(page, "child")).toBeVisible();
   await expect(page.locator("#session-summary")).toContainText("· 1 need you");
   if (desktop(info)) await expect(brief(page, info).getByRole("heading", { name: "child", exact: true })).toBeVisible();
-  await page.locator("#session-list .needs-you .delegation-sidebar-toggle").click();
+  const toggle = disclosure(page, "parent");
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await toggle.click();
+  await expect(names(page, ".needs-you")).toHaveText(["parent"]);
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect(page.locator("#session-summary")).toContainText("· 1 need you");
+  await toggle.click();
   await expect(names(page, ".needs-you")).toHaveText(["parent", "child", "sibling"]);
   expect(f.writes).toEqual([]);
   // A contextual child keeps its one-click terminal Open.
@@ -794,7 +894,7 @@ test("a child with its own request keeps its row and Next; contextual children a
   }
 });
 
-test("an actionable child can expand its own subtree while its parent stays collapsed", async ({ page }) => {
+test("an automatically visible child can expand its own subtree without revealing siblings", async ({ page }) => {
   await open(page, [session("parent", "needs-input"), session("child", "failed", { parent: "parent" }),
     session("grandchild", "working", { parent: "child" }), session("other", "working", { parent: "parent" })]);
   const toggle = page.locator('#session-list .needs-you .card:has([data-session="child"]) .delegation-sidebar-toggle');

@@ -4,6 +4,7 @@ import { escAttr } from "../src/html-escape";
 export function continuationBadgeHtml(summary?: ContinuationOwnerSummary, machine = "", owner = ""): string {
   if (!summary || summary.state === "none") return "";
   const label = summary.state === "needs_decision" ? `${summary.openDecisions} decision${summary.openDecisions === 1 ? "" : "s"}`
+    : summary.state === "blocked" ? "Plan blocked" : summary.state === "stalled" ? "Agent stalled"
     : summary.state === "unavailable" ? "Plan unavailable"
     : summary.state === "paused" ? "Plan paused" : "View plan";
   // Keep the visible label in the accessible name and disclose partial results.
