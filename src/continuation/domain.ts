@@ -500,6 +500,8 @@ function decide(record: Continuation, command: Record<string, unknown>, opId: st
       record.owner.sessionId = newSessionId;
       record.wake.owner = { status: "unknown", updatedAtMs: 0, episode: record.wake.owner.episode + 1 };
       record.wake.undelivered = { settledMs: 0, counting: false };
+      // Only the old owner saw the viewer's prompt. Keep spent wakes and uncertain delivery evidence.
+      for (const key of Object.values(record.wake.keys)) delete key.viewerResumed;
       supersedeOwnerDelivery(record, "superseded_by_owner_replaced", now);
       for (const started of record.steps.filter(s => s.status === "started")) {
         // New autonomous owners inspect and finish an interrupted safe attempt

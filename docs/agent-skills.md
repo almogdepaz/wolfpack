@@ -300,7 +300,7 @@ Opt-in changes follow-through, not permissions, budgets or human approvals. It d
 
 If **Agent did not respond after wake** is the only open decision, continue in the owning session through the Wolfpack terminal or `wolfpack attach`. Submit a short message such as “go” followed by Enter. **Skip step** is not a dismissal: it skips the step and its dependent steps.
 
-For one unambiguous active Plan with a live agent, Wolfpack can retire that inactivity reminder for the current attempt or a ready, approved, never-started safe step. It records the viewer submission, not the text. Typing alone, navigation, programmatic sends and automated wakes do not count. Ambiguous input, including complex terminal sequences, can leave the reminder open.
+For one unambiguous active Plan with a live agent, Wolfpack can retire that inactivity reminder for the current attempt or a ready, approved, never-started safe step. It records the viewer submission, not the text. Typing alone, navigation, programmatic sends and automated wakes do not count. Editing with Backspace, pressing Escape or scrolling before Enter can leave the reminder open. Check whether the agent received your message before sending another one.
 
 The dashboard updates on its next refresh. This does not approve, start, finish, skip or retry work. Human decisions and approach limits remain in force. If the agent remains idle for another ten minutes, a new inactivity reminder can appear.
 

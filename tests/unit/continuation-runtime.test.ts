@@ -36,7 +36,8 @@ async function fixture() {
     flush: async id => { calls.push(id); return { kind: "busy" }; } });
   cleanup.push(() => { runtime.dispose(); rmSync(root, { recursive: true, force: true }); });
   await runtime.initialize();
-  const gateway = new ContinuationGateway({ store, session: id => sessions.get(id), now: () => now, committed: (id, owner) => runtime.mutated(id, owner) });
+  const gateway = new ContinuationGateway({ store, session: id => sessions.get(id), dead: id => sessions.get(id)?.alive === false,
+    now: () => now, committed: (id, owner) => runtime.mutated(id, owner) });
   const created = await gateway.execute("create", { callerSession: owner, opId: Bun.randomUUIDv7(), goal: "goal", steps: [{ id: "check", title: "check", gate: "approved", rerun: "safe", approvalRef: "approved" }] });
   await runtime.idle();
   const table = (mark: number, state: "idle" | "working" | null = "idle", stamp = now) => notifySessionTable([{ name: "owner", alive: true,
@@ -194,7 +195,27 @@ for (const order of ["before", "after"]) test(`missing program status ${order} v
   else expect(open).toMatchObject([{ reason: "wake_undelivered", detail: "no_program_status" }]);
 });
 
-test("viewer submission releases a never-started approved step without starting it", async () => {
+async function expectReplacementWake(f: Awaited<ReturnType<typeof fixture>>, id: string, reason: "approved_step" | "open_attempt") {
+  const resumed = await f.store.get(id);
+  f.sessions.get(f.owner)!.alive = false;
+  f.death.noteSessionAlive(f.owner);
+  f.death.noteSessionExit(f.owner);
+  await f.runtime.idle();
+  const gone = (await f.store.get(id)).decisions.find(d => !d.resolution && d.reason === "owner_gone")!;
+  const next = Bun.randomUUIDv7();
+  f.sessions.set(next, { sessionId: next, alive: true, projectPath: f.root });
+  await f.gateway.execute("decide", { id, opId: Bun.randomUUIDv7(), decisionId: gone.id, action: "replace_owner", newSessionId: next });
+  await f.runtime.idle();
+  await f.advance(61_000, false);
+  const pointers = await f.runtime.take(next, f.now());
+  expect(pointers.map(p => p.reason)).toEqual([reason]);
+  const transferred = await f.store.get(id);
+  expect(transferred.steps).toEqual(resumed.steps);
+  expect(transferred.autonomy).toEqual(resumed.autonomy);
+  expect(transferred.wake.keys[pointers[0]!.key]!.attempts).toBe(2);
+}
+
+async function resumedPendingStep() {
   const f = await fixture();
   await f.advance(61_000);
   const pointers = await f.runtime.take(f.owner, f.now());
@@ -212,11 +233,21 @@ test("viewer submission releases a never-started approved step without starting 
   expect(resumed.decisions[0]!.resolution).toMatchObject({ source: "viewer_submission", by: "server" });
   expect(runnableSteps(resumed).map(s => s.id)).toEqual(["check"]);
   expect(await f.runtime.take(f.owner, f.now())).toEqual([]);
+  return f;
+}
+
+test("viewer submission releases a never-started approved step without starting it", async () => {
+  const f = await resumedPendingStep();
   const started = await f.command("start", { stepId: "check" });
   expect(started.record.steps[0]!.attempt?.n).toBe(1);
 });
 
-test("viewer submission cannot spend an autonomous approach or retry its started step", async () => {
+test("a replacement owner still receives the approved step after viewer resume", async () => {
+  const f = await resumedPendingStep();
+  await expectReplacementWake(f, f.id, "approved_step");
+});
+
+test("viewer resume preserves the autonomous attempt and lets a replacement owner inspect it", async () => {
   const f = await fixture(), id = Bun.randomUUIDv7();
   await f.command("set-state", { state: "abandoned" });
   await f.gateway.execute("create", { callerSession: f.owner, opId: Bun.randomUUIDv7(), goal: "implement", autonomy: {
@@ -243,6 +274,7 @@ test("viewer submission cannot spend an autonomous approach or retry its started
   expect(resumed.decisions[0]!.resolution?.by).toBe("server");
   expect(resumed.steps).toEqual(before.steps);
   expect(resumed.autonomy).toEqual(before.autonomy);
+  await expectReplacementWake(f, id, "open_attempt");
 });
 
 for (const count of [17, 32]) test(`${count} durable gates drain through resolution mutations and expose capacity health`, async () => {
