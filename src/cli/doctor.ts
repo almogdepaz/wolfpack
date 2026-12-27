@@ -26,7 +26,7 @@ import pkg from "../../package.json";
 import { print, yellow } from "../terminal-output.js";
 import { bold, green, red, dim } from "./formatting.js";
 import { checkStorageCapacity, type StorageCapacity } from "./storage-capacity.ts";
-import { checkClaudeTaskIntegration, checkPiTasksPackage } from "./doctor-integrations.js";
+import { checkClaudeTaskIntegration, checkControlSkills, checkPiTasksPackage } from "./doctor-integrations.js";
 
 const log = createLogger("doctor");
 const CLI_VERSION: string = pkg.version;
@@ -756,7 +756,7 @@ export async function doctor({
   fix: doFix = process.argv.includes("--fix"),
   json = process.argv.includes("--json"),
   storage = false,
-  checkGroups = storage ? [() => checkStorageCapacity(WOLFPACK_DIR)] : [checkDeps, checkConfig, checkService, checkConnectivity, checkSecurity, checkBinary, checkDoctorBroker, checkEnvironment, () => checkPiTasksPackage(), () => checkClaudeTaskIntegration(), checkLogs, () => checkStorageCapacity(WOLFPACK_DIR)],
+  checkGroups = storage ? [() => checkStorageCapacity(WOLFPACK_DIR)] : [checkDeps, checkConfig, checkService, checkConnectivity, checkSecurity, checkBinary, checkDoctorBroker, checkEnvironment, () => checkControlSkills(), () => checkPiTasksPackage(), () => checkClaudeTaskIntegration(), checkLogs, () => checkStorageCapacity(WOLFPACK_DIR)],
 }: DoctorOptions = {}) {
   if (storage && doFix) throw new TypeError("doctor --storage is read-only and cannot be combined with --fix");
 

@@ -13,6 +13,7 @@ import {
   CHILD_EVENT_NOTE_LIMITS,
   createChildEventDelivery,
   type ChildEventDeliveryDeps,
+  type ContinuationProvider,
   type ParentObservation,
 } from "../../src/server/child-event-delivery.ts";
 import { HOST_ENVELOPE_ACCEPTANCE } from "../../src/task-relay/volatile-protocol.ts";
@@ -56,7 +57,7 @@ function event(overrides: Partial<ChildEventPayload> = {}): ChildEventPayload {
  * `guarded` sends evaluate the write guard like the backend does: once before the note text (refused: nothing
  * written) and once before its Enter (refused: partial write), with an idle parent status at each write.
  */
-function harness(options: { relay?: VolatileHostEnvelopeResult; sends?: SessionSendObservationResult[]; enabled?: boolean; guarded?: boolean } = {}) {
+function harness(options: { send?: ChildEventDeliveryDeps["send"]; childEventConsumed?: ChildEventDeliveryDeps["childEventConsumed"]; relay?: VolatileHostEnvelopeResult; sends?: SessionSendObservationResult[]; enabled?: boolean; guarded?: boolean; resolveParent?: () => ParentObservation | undefined; continuation?: ContinuationProvider } = {}) {
   let now = START;
   let enabled = options.enabled ?? true;
   let viewerInputAt: number | undefined;
@@ -71,21 +72,23 @@ function harness(options: { relay?: VolatileHostEnvelopeResult; sends?: SessionS
   let hold = false;
   const deps: ChildEventDeliveryDeps = {
     hostEnvelope: async input => { relayCalls.push(input); return options.relay ?? { kind: "unsupported" }; },
-    send: async (sessionId, sessionName, text, writeGuard) => {
+    send: options.send ?? (async (sessionId, sessionName, text, writeGuard) => {
       sends.push({ sessionId, sessionName, text });
       guards.push(writeGuard);
       if (hold) await new Promise<void>(resolve => { release = resolve; });
       if (options.guarded) {
         const idle = { id: "", state: PROGRAM_STATUS_STATE.IDLE, updatedAtMs: now };
-        if (!writeGuard(idle)) return REFUSED_BEFORE_WRITE;
+        if (!await writeGuard(idle)) return REFUSED_BEFORE_WRITE;
         written.push(text);
-        if (!writeGuard(idle)) return REFUSED_BEFORE_ENTER;
+        if (!await writeGuard(idle)) return REFUSED_BEFORE_ENTER;
       }
       return results.shift() ?? SUBMITTED;
-    },
+    }),
     typedNotesEnabled: () => enabled,
+    resolveParent: options.resolveParent,
+    continuation: options.continuation,
     lastViewerInputAt: sessionId => (sessionId === PARENT_ID ? viewerInputAt : undefined),
-    childEventConsumed: payload => consumed.has(payload.eventId),
+    childEventConsumed: options.childEventConsumed ?? (payload => consumed.has(payload.eventId)),
     now: () => now,
   };
   const delivery = createChildEventDelivery(deps);
@@ -113,6 +116,60 @@ function harness(options: { relay?: VolatileHostEnvelopeResult; sends?: SessionS
     now: () => now,
   };
 }
+
+for (const [mode, expected] of [
+  ["consumed-before", ["pointer", "batch"]],
+  ["consumed-after", ["pointer", "batch", "text", "pointer", "enter", "pointer", "retry enter"]],
+  ["denied-before", ["pointer"]],
+  ["denied-after", ["pointer", "batch", "text", "pointer"]],
+] satisfies [string, string[]][]) test(`mixed child and continuation note checks each write: ${mode}`, async () => {
+  const trace: string[] = [];
+  let sending = false, textWritten = false, note = "";
+  const h = harness({
+    continuation: {
+      take: async () => [{ recordId: PARENT_ID, revision: 1, nodeId: "check", key: "step:check:1", reason: "approved_step" }],
+      allows: async () => { trace.push("pointer"); return mode !== (textWritten ? "denied-after" : "denied-before"); },
+      commit: async () => {},
+    },
+    childEventConsumed: () => {
+      if (!sending) return false;
+      trace.push("batch");
+      return mode === (textWritten ? "consumed-after" : "consumed-before");
+    },
+    send: async (_id, _name, text, guard) => {
+      sending = true; note = text;
+      for (const part of ["text", "enter", "retry enter"]) {
+        if (!await guard({ id: "", state: PROGRAM_STATUS_STATE.IDLE, updatedAtMs: START })) {
+          return textWritten ? REFUSED_BEFORE_ENTER : REFUSED_BEFORE_WRITE;
+        }
+        trace.push(part);
+        textWritten = true;
+      }
+      return SUBMITTED;
+    },
+  });
+  try {
+    await deliver(h, event()); await observe(h);
+    expect(note).toContain("worker-1");
+    expect(note).toContain("[wolfpack] continuation");
+    expect(trace).toEqual(expected);
+  } finally { h.delivery.dispose(); }
+});
+
+test("continuation commit failure does not lose cleanly refused child events", async () => {
+  const h = harness({ sends: [REFUSED_BEFORE_WRITE], continuation: {
+    take: async () => [{ recordId: PARENT_ID, revision: 1, nodeId: "check", key: "step:check:1", reason: "approved_step" }],
+    commit: async () => { throw new Error("uncertain ledger"); },
+  } });
+  await deliver(h, event()); await observe(h);
+  expect(h.delivery.hasPending()).toBe(true);
+});
+
+test("observation admission does not depend on a continuation cache entry", async () => {
+  const h = harness({ resolveParent: () => undefined });
+  await deliver(h, event()); await observe(h);
+  expect(h.sends).toHaveLength(1);
+});
 
 const settle = () => new Promise<void>(resolve => setTimeout(resolve, 0));
 

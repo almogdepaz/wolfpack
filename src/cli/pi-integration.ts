@@ -1,17 +1,16 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmdirSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { AGENT_KIND } from "../agent-kind.js";
 import { detectInstalledProviderCommands } from "../provider-readiness.js";
 import { sleepSync } from "./config.js";
-import { WOLFPACK_PI_CONTROL_SKILL_FILES } from "./pi-skill.js";
+import { installControlSkill, type ControlSkillFailure } from "./control-skill.js";
 
 export const PI_TASKS_PACKAGE = "npm:@sgtbeatdown/wolfpack-tasks";
 /** The package's name before the Claude integration; setup and doctor migrate it to `PI_TASKS_PACKAGE`. */
 export const LEGACY_PI_TASKS_PACKAGE = "npm:@sgtbeatdown/pi-tasks";
 export const PI_INTEGRATION_PACKAGES = [PI_TASKS_PACKAGE] as const;
-const PI_CONTROL_SKILL_NAME = "wolfpack-tailnet-control";
 const PI_INSTALL_COMMAND_PREFIX = `${AGENT_KIND.PI.cmd} install`;
 const PI_REMOVE_COMMAND_PREFIX = `${AGENT_KIND.PI.cmd} remove`;
 
@@ -31,8 +30,14 @@ function isLegacyPiTasksSource(source: string): boolean {
   return source === LEGACY_PI_TASKS_PACKAGE || source.startsWith(`${LEGACY_PI_TASKS_PACKAGE}@`);
 }
 
-function isPiTasksSource(source: string): boolean {
-  return source === PI_TASKS_PACKAGE || source.startsWith(`${PI_TASKS_PACKAGE}@`);
+function isPiTasksEntry(entry: unknown): boolean {
+  const source = packageEntrySource(entry);
+  return source !== undefined && (source === PI_TASKS_PACKAGE || source.startsWith(`${PI_TASKS_PACKAGE}@`));
+}
+
+export function hasPiTasksPackage(agentDirectory: string): boolean {
+  const packages = readPiSettings(agentDirectory)?.packages;
+  return Array.isArray(packages) && packages.some(isPiTasksEntry);
 }
 
 /** The legacy package's settings entry: its source and the resource filters of an object entry. */
@@ -234,10 +239,7 @@ function restorePiTasksFilters(agentDirectory: string, filters: Readonly<Record<
     const settings = readPiSettings(agentDirectory);
     const packages = settings?.packages;
     if (settings === undefined || !Array.isArray(packages)) return false;
-    const index = packages.findIndex((entry: unknown) => {
-      const source = packageEntrySource(entry);
-      return source !== undefined && isPiTasksSource(source);
-    });
+    const index = packages.findIndex(isPiTasksEntry);
     if (index === -1) return false;
     const entry: unknown = packages[index];
     const current = typeof entry === "string" ? { source: entry } : entry as Record<string, unknown>;
@@ -352,17 +354,6 @@ export interface InstalledPiIntegration {
   readonly installedSources: readonly string[];
 }
 
-export interface ExistingPiSkill {
-  readonly status: "skill_exists";
-  readonly skillPath: string;
-}
-
-export interface FailedPiSkillInstall {
-  readonly status: "skill_write_failed";
-  readonly skillPath: string;
-  readonly canRetry: boolean;
-}
-
 export interface FailedPiExtensionInstall {
   readonly status: "extension_failed";
   readonly installedSources: readonly string[];
@@ -372,8 +363,7 @@ export interface FailedPiExtensionInstall {
 
 export type PiIntegrationInstallResult =
   | InstalledPiIntegration
-  | ExistingPiSkill
-  | FailedPiSkillInstall
+  | ControlSkillFailure
   | FailedPiExtensionInstall;
 
 export function planPiIntegrationSetup(
@@ -389,47 +379,11 @@ export function acceptsPiIntegrationInstall(answer: string): boolean {
   return answer.toLowerCase() === "y";
 }
 
-function piControlSkillPath(piAgentDirectory: string | undefined): string {
-  return join(
-    piAgentDirectory ?? join(homedir(), ".pi", "agent"),
-    "skills",
-    PI_CONTROL_SKILL_NAME,
-  );
-}
-
-function installWolfpackPiSkill(skillPath: string): ExistingPiSkill | FailedPiSkillInstall | undefined {
-  if (existsSync(skillPath)) {
-    return { status: "skill_exists", skillPath };
-  }
-
-  let createdSkillDirectory = false;
-  try {
-    mkdirSync(dirname(skillPath), { recursive: true });
-    mkdirSync(skillPath);
-    createdSkillDirectory = true;
-    for (const { filename, content } of WOLFPACK_PI_CONTROL_SKILL_FILES) {
-      writeFileSync(join(skillPath, filename), content);
-    }
-  } catch {
-    let canRetry = true;
-    if (createdSkillDirectory) {
-      try {
-        rmSync(skillPath, { recursive: true, force: true });
-      } catch {
-        canRetry = false;
-      }
-    }
-    return { status: "skill_write_failed", skillPath, canRetry };
-  }
-  return undefined;
-}
-
 export function installPiIntegration(
   options: PiIntegrationInstallOptions,
 ): PiIntegrationInstallResult {
-  const skillPath = piControlSkillPath(options.piAgentDirectory);
-  const skillFailure = installWolfpackPiSkill(skillPath);
-  if (skillFailure) return skillFailure;
+  const skill = installControlSkill(options.piAgentDirectory ?? piAgentDirectory(options.env), "missing");
+  if (skill.status !== "installed") return skill;
 
   const installedSources: string[] = [];
   const env = {

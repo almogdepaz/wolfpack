@@ -41,6 +41,12 @@ if (import.meta.main) {
     console.error(`bundle-app: ${ENTRY} not found — skipping`);
     process.exit(0);
   }
+  const plan = await Bun.build({
+    entrypoints: [join(ROOT, "public", "continuation-decisions.ts")],
+    target: "browser", format: "esm", minify: true,
+  });
+  if (!plan.success || plan.outputs.length !== 1) throw new Error(`plan bundle failed: ${plan.logs.join("\n")}`);
+  writeFileSync(join(ROOT, "public", "plan.bundle.js"), await plan.outputs[0].text());
   const bundle = await buildAppBundle();
   writeFileSync(OUT_PATH, bundle);
   const sizeKB = (Buffer.byteLength(bundle) / 1024).toFixed(1);

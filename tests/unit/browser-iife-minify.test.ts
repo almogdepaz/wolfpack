@@ -32,7 +32,7 @@ test("safe IIFE minification preserves getters, properties, names/arity, hooks, 
   expect(execute(optimized)).toEqual(execute(fixture));
   expect(optimized).toContain("@license fixture notice must survive");
   expect(optimized).toContain("debugger");
-  expect(APP_MINIFIER_VERSION).toBe("5.51.2");
+  expect(APP_MINIFIER_VERSION).toBe("5.51.4");
 });
 
 test("app minification is deterministic and parse failures remain actionable", async () => {

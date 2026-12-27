@@ -7,13 +7,51 @@ The repository, not a compiled executable, is the source of truth.
 Bundled skill:
 
 - `wolfpack-tailnet-control` - top-level session creation, child spawning
-  (same harness by default), and safe local/Tailscale session inspection/control workflows.
+  (same harness by default), local/Tailscale control, and same-machine Plans.
+
+## Control skill setup and upgrades
+
+Interactive `wolfpack setup` detects Pi and Claude Code on `PATH`. The bundled
+skill teaches an owner to create, resume, verify and complete Plans with the
+Wolfpack CLI. A solo Plan needs neither the Tasks plugin nor personal agent
+instructions. A skill guides an agent; it cannot guarantee the agent will use
+it. Structured delegation needs Tasks, and automatic Plan binding requires
+a version that exposes the continuation field.
+
+- **Claude Code:** accept the default-no skill prompt to copy the bundle to
+  `$CLAUDE_CONFIG_DIR/skills/wolfpack-tailnet-control` (default
+  `~/.claude/skills/wolfpack-tailnet-control`). This does not install a plugin,
+  enable a channel or require sudo. The Claude task integration is a separate
+  choice, even if you skip the skill.
+- **Pi:** the default destination is `~/.pi/agent/skills/wolfpack-tailnet-control`.
+  `PI_CODING_AGENT_DIR` overrides the agent directory. The initial combined
+  offer is described below. If Pi Tasks is already registered from npm, or
+  setup offers its migration, the missing skill gets a separate offer.
+- **Both:** non-interactive setup only gives guidance for skills. After an
+  install or upgrade, start a fresh session (or use `/reload` in idle Pi).
+
+Run `wolfpack doctor` to compare the files in these user directories with the
+CLI bundle. The checks do not verify session activation or scan other skill
+roots. Missing or outdated optional skills produce warnings, not failures.
+Even `doctor --fix` never writes skills.
+
+Rerun interactive `wolfpack setup` to upgrade an exact known older bundle.
+Review the source first. The default is no. Accepting stages the full new
+bundle, retains the previous directory under
+`<agent-directory>/.wolfpack-skill-*/previous` outside skill discovery, and
+prints its location. Upgrading does not reinstall Tasks. If interrupted during
+replacement, check that backup before retrying. Restore only to an absent
+destination after reviewing both copies.
+
+Setup leaves current files alone. Linked, customized, incomplete, unreadable or
+unknown bundles require manual review. This includes linked agent or skills
+directories, additional files and hard-linked skill files. For a shared
+checkout, review and update its source instead of replacing the link.
 
 ## Pi opt-in setup
 
-`wolfpack setup` checks for `pi` on `PATH`. Pi users receive one default-no,
-opt-in offer for the Wolfpack control skill plus Pi Tasks; users without Pi
-receive no offer. Accepting copies the bundled control skill into Pi before it
+On a fresh Pi installation, setup offers the control skill plus Pi Tasks
+(default no). Accepting copies the bundled control skill into Pi before it
 runs Pi's package manager with this command:
 
 ```bash
@@ -52,9 +90,9 @@ server-owned task store is machine-global, and trusted Tailnet peer routing uses
 stable broker session IDs rather than a project-local filesystem store. See
 the [control API schema](generated/control-api.schema.json) for the canonical task gateway contract.
 
-Declining changes nothing. If writing the control skill fails, setup removes the
-newly created skill directory before advising a retry; if cleanup also fails, it
-identifies the partial path for review and manual removal. Non-interactive setup
+Declining the combined offer changes nothing. If staging the skill fails, setup
+does not run Pi's installer. If cleanup or restoration fails, review the
+reported recovery directory before retrying. Non-interactive setup
 installs nothing and directs Pi users to rerun `wolfpack setup` interactively. Package extensions and skills
 can execute commands with the user's permissions, so review them before opting
 in. Start a fresh agent context afterward, or run `/reload` in an existing Pi
@@ -148,12 +186,11 @@ less "$REPO/skills/wolfpack-tailnet-control/SKILL.md"
 Skills can direct an agent to run commands. Do not skip this audit merely
 because the source came from the Wolfpack repository.
 
-## Manual installation required for non-Pi harnesses
+## Manual installation
 
-`wolfpack setup` installs the control skill only for Pi after explicit opt-in.
-If you use Claude, Codex, Gemini, Cursor, or another Agent Skills-capable
-harness, manually add `wolfpack-tailnet-control` to that harness's global skill
-root before expecting the agent to control Wolfpack sessions.
+For Codex, Gemini, Cursor or another Agent Skills-capable harness, manually add
+`wolfpack-tailnet-control` to its global skill root. This is also an alternative
+to setup for Pi and Claude Code.
 
 Known global roots relevant to Wolfpack are:
 
@@ -233,12 +270,99 @@ control skill documents the tailnet/global auth boundary and references
 canonical session-control and identity docs instead of duplicating those
 contracts.
 
+## Autonomous plans
+
+A finite request ends at its deliverable. For an ongoing outcome, the coordinator
+owns the original objective even after a worker finishes. Register authorized
+follow-ups before yielding, or leave a reliable wait or a specific decision.
+An automated wake is not user input. The assignment and its explicit constraints
+remain authoritative; ordinary reasoning and testing are not new approval gates.
+
+Use `wolfpack continuation create --help` for the optional `autonomy` object.
+Create once, before adding steps. Use one stable UUID for the objective and
+record ID. Reuse that record through handoffs and subsequent phases. An
+acceptance gate measures an outcome; a step's `gate` still controls approval.
+An owner cannot configure limits. A human creating the plan may set
+`autonomy.defaultLimit` and individual `gates[].limit` (1–10 including
+extensions). They override the server's `WOLFPACK_APPROACH_LIMIT` (default 5).
+A changed default does not replenish existing plans.
+
+1. Record a distinct hypothesis, difference, test and evidence with `approach`.
+   Use `add` with both `gateId` and `approachId` for steps and items. Verify
+   worker artifacts and consume exact outcomes as usual.
+2. Use `recover` only after diagnosis and only when safe (three per approach
+   or a stricter local limit). Never replay an uncertain external effect.
+   Use `assess` for a verified pass, a disproved approach or a technical dead
+   end (`blocked`, not charged). A new hypothesis is not another technical retry.
+3. On exhaustion, a human can extend by a specific increment, redirect and
+   retire the gate, accept a documented limitation or stop the gate. Only a
+   measured pass satisfies dependents. Continue independent work. Stop early
+   when no useful alternatives remain. Use `complete` with `success` or
+   `exhausted` and evidence; see each verb's help. Use fresh operation IDs,
+   retain them on exact retries, and reread on revision conflict.
+4. Keep permission and budget history in the same record. The server cannot
+   detect paraphrased duplicate objectives or prove the truth of evidence.
+   Ordinary API authentication and honest caller declarations apply: an
+   agent must retain its session identity. This does not isolate a malicious
+   local process with the human's credentials. Do not use it as a spending
+   authorization mechanism.
+
+**Suspension:** configure the server with `WOLFPACK_AUTONOMOUS_STARTS=0` to
+stop new autonomous starts while preserving settlement, evidence and decisions.
+Pause affected records as needed. Existing bounded plans keep their behavior.
+Do not downgrade a store containing v2 records: v1-only readers quarantine them.
+Before any migration, preserve a private store backup. If an old reader ran,
+stop writes, retain both stores and reconcile quarantined files against the
+backup by exact ID and revision with a v2-capable reader. Verify the owner,
+history, counters and outstanding decisions before resuming. Never recreate an
+objective to work around a quarantined ledger.
+
+### Opt-in behavioral audit
+
+No collector runs by default. Only for authorized, enrolled assignments, the
+coordinator maintains a private JSON Lines file outside the checkout (mode
+0600, at most 1 MiB). At each eligible phase boundary, including implicit
+stops, record the verified result and actual next action, not a promise. Use
+opaque local IDs and epoch milliseconds; never include raw transcripts,
+credentials or artifact contents. Keep a private mapping for independent
+verification. For example:
+
+```json
+{"id":"e1","project":"p1","policy":"v1","mode":"autonomous","objective":"o1","gate":"g1","approach":"a1","at":1800000000000,"action":"start","outcome":"verified","recommended":true,"evidence":"r1","tokens":305}
+{"review":"e1","classification":"justified"}
+```
+
+Run `bun scripts/autonomy-audit.ts <file>` from the source checkout on
+resume, at each boundary and weekly during active use. Check overdue reviews
+on the next authorized session; no timer or paid service is required. Review
+the first ten per cohort, every policy change, escalation, restart, suspected
+incident, exhaustion and regression, and sample successes. Assign a separate
+read-only reviewer to verify the evidence and classify each due event as
+`justified`, `avoidable`, `technical` or `insufficient`. The coordinator
+appends the verified review row. Use the closed event vocabulary in the script.
+Never infer idle time from gaps; `idleSeconds` requires affirmative evidence.
+Missing token data makes cost per result unknown. Rotate after 30 days or at
+the size limit; retain unresolved incidents and due cases separately until
+resolved. Keep only de-identified rollups and regression cases thereafter.
+
+An incident yields exit 2 and lists affected boundary IDs under `suspend`.
+**Immediately suspend that path**; the read-only report does not pause a live
+server. Preserve the evidence, fix and regression-test before authorized
+resumption. At each review report cohort sizes, misses, owner and next check.
+Compare avoidable pauses per eligible boundary and actual starts per
+recommendation with a comparably labeled baseline. Target half as many pauses
+without reducing verified results or increasing waste. Do not infer progress
+from incomplete reviews, dissimilar cohorts or simulated examples. Convert
+confirmed misses to redacted regressions, adjust one cause at a time, rerun
+held-out cases and compare the next cohort. Retain, revise or roll back the
+change on that evidence. Never change permissions or limits in response to
+a score.
+
 ## Distribution boundary
 
 The npm package includes `skills/` for inspection, but it is the Wolfpack
 application package and Wolfpack does not install it inside Pi. The released CLI
-bundles the control skill and copies it into Pi only after explicit opt-in.
+bundles the control skill for Pi and Claude Code and requires explicit opt-in.
 Platform binaries do not expose skills as files. Setup edits Pi settings only to
-move the old Pi Tasks entry's resource filters during the migration above, and
-does not overwrite skill directories. The cloned repository remains the auditable
+move the old Pi Tasks entry's resource filters during the migration above. The cloned repository remains the auditable
 source of truth for manual installation.

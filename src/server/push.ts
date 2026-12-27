@@ -647,8 +647,8 @@ export function createPushService(options: PushServiceOptions = {}) {
     return { sent, failed, pruned: expiredCurrentEndpoints.size, successfulEndpoints, failedEndpoints };
   }
 
-  async function sendPush(payload: PushPayload): Promise<PushDeliveryResult> {
-    const { sent, failed, pruned } = await sendPushToSubscriptions(payload, undefined);
+  async function sendPush(payload: PushPayload, delivery: { retry?: boolean } = {}): Promise<PushDeliveryResult> {
+    const { sent, failed, pruned } = await sendPushToSubscriptions(payload, undefined, delivery.retry === false ? [] : PUSH_RETRY_DELAYS_MS);
     return { sent, failed, pruned };
   }
 

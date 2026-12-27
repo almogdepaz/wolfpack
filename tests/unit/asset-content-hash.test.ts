@@ -30,6 +30,14 @@ describe("per-asset browser cache versions", () => {
     expect(new Set(Object.values(ASSET_VERSIONS)).size).toBeGreaterThan(2);
   });
 
+  test("the plan dialog has its own versioned URL and loads only on demand", () => {
+    const version = ASSET_VERSIONS["plan.bundle.js"];
+    expect(version).toMatch(/^[0-9a-f]{16}$/);
+    expect(assets.get("index.html")?.content).toContain(`content="/plan.bundle.js?v=${version}"`);
+    expect(assets.get("app.bundle.js")?.content).not.toContain("Close plan details");
+    expect(assets.get("sw.js")?.content).not.toContain("plan.bundle.js");
+  });
+
   test("the lazy renderer references the same versioned binary as its preload", () => {
     const script = assets.get("ghostty-web.bundle.js")!.content as string;
     expect(script).toContain(`/ghostty-vt.wasm?v=${ASSET_VERSIONS["ghostty-vt.wasm"]}`);

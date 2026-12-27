@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import pkg from "../../package.json";
@@ -184,6 +184,7 @@ function runSetupFlow(home: string, fixture?: SetupFlowFixture): SetupFlowResult
       ...process.env,
       HOME: home,
       CLAUDE_CONFIG_DIR: join(home, ".claude"),
+      PI_CODING_AGENT_DIR: join(home, ".pi", "agent"),
       NO_COLOR: "1",
       PATH: providerPath,
     },
@@ -397,12 +398,78 @@ describe("first-run setup", () => {
     expect(JSON.parse(readFileSync(join(home, ".wolfpack", "config.json"), "utf-8"))).toEqual(existingConfig);
   });
 
+  test("a pinned Pi Tasks install needs only the missing skill", () => {
+    const home = mkdtempSync(join(tmpdir(), "wolfpack-setup-flow-"));
+    temporaryHomes.push(home);
+    const agent = join(home, ".pi/agent");
+    mkdirSync(agent, { recursive: true });
+    const settings = JSON.stringify({ packages: [{ source: "npm:@sgtbeatdown/wolfpack-tasks@0.4.1", skills: [] }] });
+    writeFileSync(join(agent, "settings.json"), settings);
+    const result = runSetupFlow(home, {
+      providerCommands: ["pi"],
+      claude: { interactive: true, answers: { "Install Wolfpack's control skill for Pi": "y" } },
+    });
+    expectSuccessfulSetup(result);
+    expect(result.stdout).not.toContain("pi install npm:");
+    expect(existsSync(join(agent, "skills/wolfpack-tailnet-control/SKILL.md"))).toBe(true);
+    expect(readFileSync(join(agent, "settings.json"), "utf8")).toBe(settings);
+  });
+
+  test("Claude can install Plans without enabling Tasks, and leaves a current skill alone", () => {
+    const home = mkdtempSync(join(tmpdir(), "wolfpack-setup-flow-"));
+    temporaryHomes.push(home);
+    const fixture = {
+      providerCommands: ["claude"],
+      claude: { interactive: true, answers: { "Install Wolfpack's control skill for Claude": "y" } },
+    };
+    const first = runSetupFlow(home, fixture);
+    expectSuccessfulSetup(first);
+    expect(first.stdout).toContain("user permissions");
+    expect(first.stdout).toContain("Skipped the optional Claude task integration.");
+    expect(first.stdout).not.toContain("Use sudo");
+    const skill = "skills/wolfpack-tailnet-control";
+    for (const file of ["SKILL.md", "references.md"]) {
+      expect(readFileSync(join(home, ".claude", skill, file))).toEqual(readFileSync(join(root, skill, file)));
+    }
+    expect(existsSync(join(home, ".pi", "agent", skill))).toBe(false);
+    const again = runSetupFlow(home, fixture);
+    expectSuccessfulSetup(again);
+    expect(again.stdout).not.toContain("PROMPT=Install Wolfpack's control skill");
+    expect(again.stdout).toContain("Claude control skill is current");
+  });
+
+  test.each(["pi", "claude"])("%s upgrades a known skill only on explicit consent, without installing Tasks", (provider) => {
+    const home = mkdtempSync(join(tmpdir(), "wolfpack-setup-flow-"));
+    temporaryHomes.push(home);
+    const agent = join(home, provider === "pi" ? ".pi/agent" : ".claude");
+    const dest = join(agent, "skills/wolfpack-tailnet-control");
+    mkdirSync(dest, { recursive: true });
+    const original = readFileSync(join(root, "tests/fixtures/control-skill-v1.6.12.txt"));
+    writeFileSync(join(dest, "SKILL.md"), original);
+    for (const answer of ["", "y"]) {
+      const result = runSetupFlow(home, {
+        providerCommands: [provider],
+        claude: { interactive: true, answers: { "Upgrade Wolfpack's control skill": answer } },
+      });
+      expectSuccessfulSetup(result);
+      expect(result.stdout).toContain("PROMPT=Upgrade Wolfpack's control skill");
+      expect(result.stdout).not.toContain("pi install npm:");
+      if (!answer) expect(readFileSync(join(dest, "SKILL.md"))).toEqual(original);
+    }
+    expect(readFileSync(join(dest, "SKILL.md"))).toEqual(readFileSync("skills/wolfpack-tailnet-control/SKILL.md"));
+    expect(existsSync(join(dest, "references.md"))).toBe(true);
+    const backup = readdirSync(agent).find(name => name.startsWith(".wolfpack-skill-"));
+    expect(readFileSync(join(agent, backup!, "previous", "SKILL.md"))).toEqual(original);
+  });
+
   test("non-interactive setup only points claude users at the interactive opt-in", () => {
     const home = mkdtempSync(join(tmpdir(), "wolfpack-setup-flow-"));
     temporaryHomes.push(home);
     const result = runSetupFlow(home, { providerCommands: ["claude"] });
     expectSuccessfulSetup(result);
     expect(result.stdout).toContain("Claude detected; non-interactive mode skipped the optional Claude task integration.");
+    expect(result.stdout).toContain("Claude control skill is missing");
+    expect(existsSync(join(home, ".claude", "skills"))).toBe(false);
     expect(result.stdout).not.toContain("CLAUDE_ENABLE");
     expect(JSON.parse(readFileSync(join(home, ".wolfpack", "config.json"), "utf-8"))).not.toHaveProperty("claudeTaskIntegration");
   });
@@ -425,6 +492,7 @@ describe("first-run setup", () => {
     });
     expectSuccessfulSetup(result);
     expect(result.stdout).toContain("CLAUDE_ENABLE");
+    expect(existsSync(join(home, ".claude", "skills"))).toBe(false);
     expect(result.stdout).toContain("PROMPT=Use sudo to write /managed.d/wolfpack.json? [y/N]");
     const config = JSON.parse(readFileSync(join(home, ".wolfpack", "config.json"), "utf-8"));
     if (flagAfter) {

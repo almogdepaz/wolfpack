@@ -17,7 +17,10 @@ export const BUNDLE_BUDGETS: ReadonlyArray<readonly [string, number, number]> = 
   // USER APPROVED merge of main #460 into redesign: app gzip cap 102000 -> 105500; measured 104968
   // USER APPROVED #198 session labels/editor: gzip 105500 -> 109000; raw cap unchanged.
   // USER APPROVED #198 grouping accessibility corrections: gzip 109000 -> 110000; measured 109096; all other caps unchanged.
-  ["public/app.bundle.js", 386_000, 110_000],
+  // USER APPROVED #455 continuation UI action lock: gzip 110000 -> 110500; measured 110035; all other caps unchanged.
+  ["public/app.bundle.js", 386_000, 110_500],
+  // Only fetched when a session plan is opened; not in the startup shell.
+  ["public/plan.bundle.js", 15_000, 5_500],
   // Split renderer + binary stay below the original combined 700000/210000.
   ["public/ghostty-web.bundle.js", 100_000, 30_000],
   ["public/ghostty-vt.wasm", 450_000, 130_000],

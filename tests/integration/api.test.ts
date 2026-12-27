@@ -3155,6 +3155,7 @@ describe("agent-native top-level session control", () => {
     );
     expect(listed).toEqual({
       ok: true,
+      continuation: { state: "none", records: [], active: 0, paused: 0, openDecisions: 0, unavailable: false },
       organization: { status: "unavailable" },
       selector: "wolf-1",
       session: "wolf-1",
@@ -3172,6 +3173,7 @@ describe("agent-native top-level session control", () => {
     expect(status.status).toBe(200);
     expect(await status.json()).toEqual({
       ok: true,
+      continuation: { state: "none", records: [], active: 0, paused: 0, openDecisions: 0, unavailable: false },
       organization: { status: "unavailable" },
       selector: "mock:wolf-1",
       session: "wolf-1",
@@ -4217,6 +4219,7 @@ describe("session control API", () => {
       expect(res.status).toBe(200);
       expect(await res.json()).toEqual({
         ok: true,
+        continuation: { state: "none", records: [], active: 0, paused: 0, openDecisions: 0, unavailable: false },
         organization: { status: "unavailable" },
         selector: "wolf-1",
         session: "wolf-1",

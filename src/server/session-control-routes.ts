@@ -1,4 +1,5 @@
 import { createSessionOrganizationRoutes } from "./session-organization-routes.ts";
+import { projectSessionContinuations } from "./continuation-routes.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { basename } from "node:path";
 import { createLogger, errMsg } from "../log.js";
@@ -409,7 +410,9 @@ async function inspectSessionRoute(req: IncomingMessage, res: ServerResponse, in
         return json(res, { session: inspection.session, sessionId: inspection.sessionId, bootId: ctx.childEvents.inbox.storeId, notifications: ctx.childEvents.inbox.list(inspection.sessionId, since) });
       }
       const relay = await sessionRegistrations([inspection.sessionId]);
-      return json(res, inspectedSessionStatusPayload(selector, inspection, relay.registrations.get(inspection.sessionId), relay.taskRelay));
+      const continuations = await projectSessionContinuations(ctx, [inspection.sessionId]);
+      return json(res, { ...inspectedSessionStatusPayload(selector, inspection, relay.registrations.get(inspection.sessionId), relay.taskRelay),
+        continuation: continuations.get(inspection.sessionId) });
     } catch (error: unknown) {
       if (error instanceof ParentInboxError) return json(res, { error: "parent inbox unavailable", code: error.code }, 503);
       log.warn("session status inspection failed", { error: errMsg(error) });
@@ -438,9 +441,11 @@ return {
       }
       if (names.length === 0) return json(res, { sessions: [] });
       const relay = await sessionRegistrations(names.map(name => identities[name]!.wolfpackSessionId));
+      const continuations = await projectSessionContinuations(ctx, names.map(name => identities[name]!.wolfpackSessionId));
       const sessions = names.map((name) => {
         const identity = identities[name]!;
-        return sessionStatusPayload(name, identity, relay.registrations.get(identity.wolfpackSessionId), relay.taskRelay);
+        return { ...sessionStatusPayload(name, identity, relay.registrations.get(identity.wolfpackSessionId), relay.taskRelay),
+          continuation: continuations.get(identity.wolfpackSessionId) };
       }).sort((left, right) => left.session.localeCompare(right.session));
       json(res, { sessions });
     } catch (error: unknown) {

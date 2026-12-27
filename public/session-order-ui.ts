@@ -338,6 +338,8 @@ class SessionOrderDragController {
     active.card.style.top = `${clientY - active.pointerOffsetY}px`;
 
     const element = document.elementFromPoint(clientX, clientY);
+    // When the target slides away, its preview slot remains a valid drop.
+    if (element === active.placeholder && active.target) return;
     const group = element?.closest<HTMLElement>(".session-label-group");
     active.groupTarget?.classList.remove("group-drop-target");
     active.groupTarget = null;

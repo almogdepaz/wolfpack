@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { checkClaudeTaskIntegration, checkPiTasksPackage, type ClaudeIntegrationDoctorOptions } from "../../src/cli/doctor-integrations.ts";
+import { checkClaudeTaskIntegration, checkControlSkills, checkPiTasksPackage, type ClaudeIntegrationDoctorOptions } from "../../src/cli/doctor-integrations.ts";
 import type { CheckResult } from "../../src/cli/doctor.ts";
 import { CLAUDE_INTEGRATION } from "../../src/claude-integration.ts";
 
@@ -17,6 +17,46 @@ function agentWithPackages(packages: unknown): string {
 
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+
+test("doctor checks only detected harnesses and never repairs optional control skills", () => {
+  const bin = agentWithPackages([]);
+  const agent = agentWithPackages([]);
+  const env = { PATH: bin, PI_CODING_AGENT_DIR: agent, CLAUDE_CONFIG_DIR: join(agent, "other") };
+  expect(checkControlSkills(env)).toEqual([]);
+  for (const cmd of ["claude", "pi"]) {
+    writeFileSync(join(bin, cmd), "#!/bin/sh\nexit 1\n");
+    chmodSync(join(bin, cmd), 0o755);
+  }
+  const checks = checkControlSkills(env);
+  expect(checks).toHaveLength(2);
+  for (const check of checks) {
+    expect(check.detail).toContain("missing");
+    expect(check.fix).toBeUndefined();
+    expect(check.fixHint).toContain("wolfpack setup");
+  }
+  expect(readdirSync(agent)).toEqual(["settings.json"]);
+  const skill = join(agent, "skills/wolfpack-tailnet-control");
+  mkdirSync(skill, { recursive: true });
+  const file = join(skill, "SKILL.md");
+  writeFileSync(file, readFileSync("tests/fixtures/control-skill-v1.6.12.txt"));
+  const pi = () => checkControlSkills(env).find(check => check.name === "pi control skill")!;
+  expect(pi()).toMatchObject({ status: "warn", fixHint: "wolfpack setup" });
+  expect(pi().detail).toContain("outdated");
+  expect(pi().fix).toBeUndefined();
+  for (const name of ["SKILL.md", "references.md"]) {
+    writeFileSync(join(skill, name), readFileSync(join("skills/wolfpack-tailnet-control", name)));
+  }
+  expect(pi().status).toBe("pass");
+  linkSync(file, join(agent, "copy"));
+  expect(pi().status).toBe("warn");
+  rmSync(join(agent, "copy"));
+  writeFileSync(join(skill, "notes"), "mine");
+  expect(pi().detail).toContain("custom");
+  rmSync(file);
+  symlinkSync(join(agent, "absent"), file);
+  rmSync(join(skill, "notes"));
+  expect(pi().detail).toContain("linked");
 });
 
 describe("doctor Pi Tasks package check", () => {
