@@ -168,10 +168,8 @@ export function createChatGPTSettings(
         return json(res, { profile, status, ...summary(profile, status) });
       }
       if (action === "access") {
-        const access = ctx.backend?.restrictedPlanAccess?.() ?? null;
-        return json(res, { access, message: access
-          ? `Model access: active for ${access.session ?? access.sessionId} (${access.model}, profile ${access.profile}).`
-          : "Model access: none." });
+        return json(res, { access: (ctx.backend?.restrictedPlanAccess?.() ?? []).map(access => ({ sessionId: access.sessionId,
+          message: `Model access: active for ${access.session ?? access.sessionId} (${access.model}, profile ${access.profile}).` })) });
       }
       if (action === "stop") {
         const stopped = ctx.backend?.stopRestrictedPlan?.(command.sessionId) ?? false;
@@ -181,10 +179,11 @@ export function createChatGPTSettings(
       }
       if (action === "logout") {
         const result = await manageChatGPT("logout", command.profile, signed);
-        // An idle session of this profile would otherwise keep reporting access and block a new launch.
-        const access = ctx.backend?.restrictedPlanAccess?.();
+        // An idle session of this profile would otherwise keep reporting access.
         // Graceful: a turn in progress was just aborted and is writing Pi's "access ended" event.
-        if (access?.profile === command.profile) ctx.backend?.stopRestrictedPlan?.(access.sessionId, true);
+        for (const access of ctx.backend?.restrictedPlanAccess?.() ?? []) {
+          if (access.profile === command.profile) ctx.backend?.stopRestrictedPlan?.(access.sessionId, true);
+        }
         if (connectedProfile(host.directory) === command.profile) rmSync(join(host.directory, CONNECTED), { force: true });
         return json(res, { profile: command.profile, status: "signed-out", message: result === "unconfirmed"
           ? "Signed out here. Revocation unconfirmed. Disconnect Wolfpack in ChatGPT settings."

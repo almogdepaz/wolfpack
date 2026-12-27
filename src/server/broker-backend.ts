@@ -641,6 +641,9 @@ interface KillRequestState {
   exit?: PendingSessionExit;
 }
 
+/** Each sandboxed Pi with a model is a few processes and its own request guard; this only stops runaway launching. */
+const MAX_MODEL_SESSIONS = 8;
+
 export class BrokerBackend implements SessionBackend, PtyBackendMethods, SessionPromptBackendMethods {
   private readonly client: BrokerClientApi;
   private readonly nameToId = new Map<string, string>();
@@ -666,8 +669,10 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
   private killSequence = 0;
   private brokerUnavailableTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly claudeTaskIntegration: () => boolean;
-  private planTrial?: RestrictedPlanTrial;
-  private pendingPlan?: AbortController;
+  /** Model access of sandboxed sessions, one entry each. Closed ones are dropped when the set is read. */
+  private readonly modelTrials = new Set<RestrictedPlanTrial>();
+  /** Launches that are still opening their access, by project folder. */
+  private readonly pendingModels = new Map<string, AbortController>();
   private identityStore?: SessionIdentityStore;
   readonly childEvents: ReturnType<typeof createChildEvents>;
   readonly sessionDeath: ReturnType<typeof createSessionDeath>;
@@ -682,7 +687,7 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
     private readonly emitEvent: typeof publishEvent = publishEvent,
     private readonly options: BrokerBackendOptions = {},
   ) {
-    this.planTrial = options.restrictedPlanTrial;
+    if (options.restrictedPlanTrial) this.modelTrials.add(options.restrictedPlanTrial);
     this.claudeTaskIntegration = options.claudeTaskIntegration ?? (() => claudeTaskIntegrationState(options.claudeManagedSettingsDropIn).on);
     this.client = client;
     this.childEvents = options.childEvents ?? createChildEvents();
@@ -707,8 +712,8 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
     const tableMark = this.sessionDeath.sessionTableMark();
     const continuationMark = nextSessionFactMark();
     const killsBeforeRead = this.killSequence;
-    const trial = this.planTrial;
-    const trialIdBeforeRead = trial?.sessionId;
+    // Only sessions known before this read can be missing from it.
+    const trialsBeforeRead = this.openTrials().flatMap(trial => trial.sessionId ? [[trial, trial.sessionId] as const] : []);
     const sessions = await this.brokerSessions();
     const identitySessions: Array<{
       wolfpackSessionId: string;
@@ -760,7 +765,7 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
     for (const id of this.idToAgentKind.keys()) {
       if (!liveIds.has(id)) this.idToAgentKind.delete(id);
     }
-    if (trialIdBeforeRead && !liveIds.has(trialIdBeforeRead)) trial?.close();
+    for (const [trial, id] of trialsBeforeRead) if (!liveIds.has(id)) trial.close();
     try { this.childEvents.inbox.reconcile(liveIds, inboxParents); }
     catch (error) { if (!(error instanceof ParentInboxError)) throw error; }
     // A known child that is dead or gone in this table has exited, even if
@@ -944,8 +949,18 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
   }
 
   revokeRestrictedPlan(): void {
-    this.pendingPlan?.abort();
-    this.planTrial?.close();
+    for (const pending of this.pendingModels.values()) pending.abort();
+    for (const trial of this.openTrials()) trial.close();
+  }
+
+  private openTrials(): RestrictedPlanTrial[] {
+    for (const trial of this.modelTrials) if (trial.closed) this.modelTrials.delete(trial);
+    return [...this.modelTrials];
+  }
+
+  /** Ends the model access of a session that ended or is being killed. */
+  private closeTrialOf(sessionId: string): void {
+    for (const trial of this.openTrials()) if (trial.sessionId === sessionId) trial.close();
   }
 
   /** Projects with a live restricted session, from the broker's own table. */
@@ -954,17 +969,17 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
     return new Set(sessions.filter(s => s.alive && envValue(s.env, RESTRICTED_PI_ENV) === "1").map(s => s.cwd));
   }
 
-  restrictedPlanAccess(): RestrictedPlanAccess | undefined {
-    const trial = this.planTrial;
-    const sessionId = trial && !trial.closed ? trial.sessionId : undefined;
-    if (!trial || !sessionId) return undefined;
-    const session = this.idToInfo.get(sessionId)?.name;
-    return { sessionId, ...(session && { session }), model: trial.model, profile: trial.profile, working: trial.working };
+  restrictedPlanAccess(): RestrictedPlanAccess[] {
+    return this.openTrials().flatMap(({ sessionId, model, profile, working }) => {
+      if (!sessionId) return [];
+      const session = this.idToInfo.get(sessionId)?.name;
+      return [{ sessionId, ...(session && { session }), model, profile, working }];
+    });
   }
 
   stopRestrictedPlan(sessionId: string, graceful = false): boolean {
-    const trial = this.planTrial;
-    if (!trial || trial.closed || trial.sessionId !== sessionId) return false;
+    const trial = this.openTrials().find(candidate => candidate.sessionId === sessionId);
+    if (!trial) return false;
     trial.close(graceful);
     return true;
   }
@@ -972,22 +987,27 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
   private claimPlan(cwd: string, id: string) {
     const host = this.options.restrictedPlanHost;
     if (!host || process.platform !== "linux") throw new RestrictedPiError("ChatGPT launches are unavailable on this server.");
-    return this.claimModel(signal => openApprovedPlan(cwd, id, host, signal));
+    return this.claimModel(cwd, signal => openApprovedPlan(cwd, id, host, signal));
   }
 
-  private async claimModel<T extends { trial: RestrictedPlanTrial }>(open: (signal: AbortSignal) => Promise<T>): Promise<T> {
-    if (this.pendingPlan || (this.planTrial && !this.planTrial.closed)) {
-      throw new RestrictedPiError("Another sandboxed Pi session has model access. Stop it before starting another.");
+  private async claimModel<T extends { trial: RestrictedPlanTrial }>(cwd: string, open: (signal: AbortSignal) => Promise<T>): Promise<T> {
+    if (this.pendingModels.has(cwd)) throw new RestrictedPiError("Pi is already being started in this project.");
+    if (this.pendingModels.size + this.openTrials().length >= MAX_MODEL_SESSIONS) {
+      throw new RestrictedPiError(`${MAX_MODEL_SESSIONS} sandboxed Pi sessions already have model access. Stop one before starting another.`);
     }
     // Reserve before the first await; a disconnect also cancels a launch waiting on the keyring.
-    const pending = this.pendingPlan = new AbortController();
+    const pending = new AbortController();
+    this.pendingModels.set(cwd, pending);
     try {
+      // Two of them would overwrite each other's work, and share one folder for what the owner allows.
+      const running = isCopyWork(cwd) ? (await this.brokerSessions()).find(session => session.alive && session.cwd === cwd && brokerSessionAgentKind(session) !== AGENT_KIND.SHELL.id) : undefined;
+      if (running) throw new RestrictedPiError(`Pi is already running in this copy, in session ${running.name}. Stop it before starting another.`);
       const opened = await open(pending.signal);
       if (opened.trial.closed) throw new RestrictedPiError("The launch was cancelled.");
-      this.planTrial = opened.trial;
+      this.modelTrials.add(opened.trial);
       return opened;
     } finally {
-      this.pendingPlan = undefined;
+      this.pendingModels.delete(cwd);
     }
   }
 
@@ -1017,7 +1037,7 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
     if (!shell) this.options.copyAsks?.forget(cwd);
     // Only the caller that claimed this capability can revoke it on a failed launch.
     const approved = options?.chatgptApproval !== undefined ? await this.claimPlan(cwd, options.chatgptApproval)
-      : options?.piModel ? await this.claimModel(signal => openPiModelTrial({ projectDir: cwd, ...options.piModel!, signal, ...(this.options.piPackageDir && { packageDir: this.options.piPackageDir }) })) : undefined;
+      : options?.piModel ? await this.claimModel(cwd, signal => openPiModelTrial({ projectDir: cwd, ...options.piModel!, signal, ...(this.options.piPackageDir && { packageDir: this.options.piPackageDir }) })) : undefined;
     const trial = approved?.trial ?? (options?.restricted && !shell ? this.options.restrictedPlanTrial : undefined);
     const binding = approved?.binding ?? trial?.claim();
     let created: BrokerSessionInfo | undefined;
@@ -1124,8 +1144,7 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
   }
 
   async killSessionById(id: string): Promise<SessionKillDisposition> {
-    const trial = this.planTrial;
-    if (trial?.sessionId === id) trial.close();
+    this.closeTrialOf(id);
     // SIGHUP (1) - interactive bash ignores SIGTERM, but SIGHUP propagates to
     // the foreground process group via the controlling PTY and reliably tears
     // down nested shells (e.g. `bash -lic /bin/zsh`).
@@ -1971,8 +1990,7 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
       case "session_exited": {
         const id = typeof event.session_id === "string" ? event.session_id : undefined;
         if (!id) return;
-        const trial = this.planTrial;
-        if (trial?.sessionId === id) trial.close();
+        this.closeTrialOf(id);
         const info = this.idToInfo.get(id);
         if (info) info.alive = false;
         const exit = lifecycleExit(event);

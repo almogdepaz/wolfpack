@@ -38,6 +38,7 @@ const ready = () => {
   cost.textContent = model.value === SHELL ? "The shell has no network and cannot see your home folder." : costs.get(providerOf(model.value)) ?? "";
 };
 
+const REFRESH_MS = 4_000;
 /** Counts choices of machine or project; an answer for an earlier choice is ignored. */
 let choice = 0;
 /** What the owner picked on the new session page; only the first lists use it. */
@@ -191,6 +192,7 @@ function copyCard(copy: Copy, offers: boolean): HTMLElement {
     note);
 }
 
+let drawn = "";
 /** All copies of this machine, or the one to start in. Also shows when copies are turned off. */
 async function loadCopies(): Promise<void> {
   const list = field("copies");
@@ -198,6 +200,10 @@ async function loadCopies(): Promise<void> {
     const { copies, enabled } = await call<{ copies: Copy[]; enabled: boolean }>("/copies");
     field("off").hidden = enabled;
     if (!starting) {
+      // The page keeps itself up to date; redrawing without a change would take the focus from a button.
+      const now = JSON.stringify([copies, enabled]);
+      if (now === drawn) return;
+      drawn = now;
       return list.replaceChildren(
         ...(enabled ? [el("div", { className: "row" }, el("a", { className: "button", href: "/copies.html?new", textContent: "New copy" }))] : []),
         ...copies.map(copy => copyCard(copy, enabled)),
@@ -212,6 +218,8 @@ async function loadCopies(): Promise<void> {
     showSkills(copy.skills);
     ready();
   } catch (error) {
+    // Offline for a moment: keep what is shown.
+    if (drawn) return;
     field("new").hidden = true;
     list.hidden = false;
     list.replaceChildren(el("p", { className: "warn", textContent: message(error) }));
@@ -278,7 +286,11 @@ else {
   field("all").hidden = !params.has("project");
   if (existing !== null) for (const id of ["where", "sent", "copied"]) field(id).hidden = true;
   void loadMachines().then(async () => {
-    if (!starting) return loadCopies();
+    if (!starting) {
+      await loadCopies();
+      setInterval(() => { if (!document.hidden && !document.querySelector("#copies button:disabled")) void loadCopies(); }, REFRESH_MS);
+      return;
+    }
     if (existing !== null) return void await Promise.all([loadCopies(), loadModels()]);
     const away = pickMachine(params.get("machine") ?? "");
     showProject();

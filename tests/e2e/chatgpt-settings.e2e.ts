@@ -22,7 +22,7 @@ test("ChatGPT Settings opens sign-in, clears the return address and only connect
       begin: { key: "pending", url: signIn },
       finish: { profile: "personal", status: "saved", summary: "Connected as personal." },
       logout: { profile: "personal", status: "signed-out", message: "Disconnected. Model access for this profile has ended; stop its sessions to close their terminals." },
-      access: { access: null, message: "Model access: none." },
+      access: { access: [] },
     };
     return route.fulfill({ json: replies[body.action as keyof typeof replies] });
   });
@@ -99,17 +99,16 @@ test("a login without plan access offers plan consent again; a blocked popup off
 
 test("Settings shows which session has model access, stops it, and links to plan usage", async ({ page }) => {
   const sessionId = "6f0c2b8e-4f3a-4b1c-9a2d-1e2f3a4b5c6d";
-  let active = true;
+  const other = "7a1d3c9f-5a4b-4c2d-8b3e-2f3a4b5c6d7e";
+  let active = [{ sessionId: other, message: "Model access: active for other (claude, profile Pi · Anthropic)." }, { sessionId, message: "Model access: active for demo (gpt-x, profile personal)." }];
   const calls: unknown[] = [];
   await page.route("**/api/chatgpt", route => {
     const body = route.request().postDataJSON();
     calls.push(body);
     if (body.action === "status") return route.fulfill({ json: { profile: "personal", status: "saved", summary: "Connected as personal." } });
-    if (body.action === "access") return route.fulfill({ json: active
-      ? { access: { sessionId, session: "demo", model: "gpt-x", profile: "personal" }, message: "Model access: active for demo (gpt-x, profile personal)." }
-      : { access: null, message: "Model access: none." } });
+    if (body.action === "access") return route.fulfill({ json: { access: active } });
     if (body.action === "stop") {
-      active = false;
+      active = active.filter(access => access.sessionId !== body.sessionId);
       return route.fulfill({ json: { stopped: true, message: "Model access stopped. The terminal stays open; stop the session to close it." } });
     }
     return route.fulfill({ status: 400, json: { error: "unexpected" } });
@@ -118,10 +117,14 @@ test("Settings shows which session has model access, stops it, and links to plan
   const section = page.locator("#settings-chatgpt");
   await expect(section).toContainText("Model access: active for demo (gpt-x, profile personal).", { timeout: 4000 });
   await expect(section.getByRole("link", { name: "Manage usage" })).toHaveAttribute("href", "https://chatgpt.com/settings/usage");
-  await section.getByRole("button", { name: "Stop model access", exact: true }).click();
+  // Each session has its own Stop, and says which one it is.
+  const stops = section.getByRole("button", { name: "Stop model access", exact: true });
+  await expect(stops).toHaveCount(2);
+  await expect(stops.nth(1)).toHaveAccessibleDescription(/active for demo/);
+  await stops.nth(1).click();
   await expect(section).toContainText("Model access stopped. The terminal stays open");
-  await expect(section).toContainText("Model access: none");
-  await expect(section.getByRole("button", { name: "Stop model access", exact: true })).toBeHidden();
+  await expect(stops).toHaveCount(1);
+  await expect(section).toContainText("active for other (claude");
   expect(withoutAccess(calls as { action: string }[])).toEqual([{ action: "status" }, { action: "stop", sessionId }]);
   // The line after Stop comes from a fresh access read.
   expect((calls as { action: string }[]).slice(calls.findIndex(call => (call as { action: string }).action === "stop")).some(call => call.action === "access")).toBe(true);
@@ -137,11 +140,11 @@ test("opening Settings after a launch shows the new model access, even when the 
     // The page-load read answers last: its stale "none" must not replace the newer "active".
     if (body.action === "access" && ++reads === 1) {
       await new Promise(resolve => setTimeout(resolve, 2500));
-      return route.fulfill({ json: { access: null, message: "Model access: none." } });
+      return route.fulfill({ json: { access: [] } });
     }
     if (body.action === "access") return route.fulfill({ json: active
-      ? { access: { sessionId, session: "work-demo", model: "gpt-x", profile: "work" }, message: "Model access: active for work-demo (gpt-x, profile work)." }
-      : { access: null, message: "Model access: none." } });
+      ? { access: [{ sessionId, message: "Model access: active for work-demo (gpt-x, profile work)." }] }
+      : { access: [] } });
     return route.fulfill({ status: 400, json: { error: "unexpected" } });
   });
   await page.goto(server.baseUrl);

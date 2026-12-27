@@ -272,13 +272,13 @@ export function createCopyRoutes(ctx: Pick<ServerContext, "devDir"> & Partial<Pi
       const copies = hosted();
       const sessions = Object.values(await ctx.backend?.listIdentities?.() ?? {});
       const supported = process.platform === "linux";
-      const access = ctx.backend?.restrictedPlanAccess?.();
+      const working = new Set((ctx.backend?.restrictedPlanAccess?.() ?? []).flatMap(access => access.working ? [access.sessionId] : []));
       json(res, { supported, enabled: supported && enabled(), copies: copies.list().map(({ id, project, from, createdAt }) => {
         const folder = copies.workDir(id);
         const inside = sessions.filter(candidate => candidate.projectPath === folder);
         const shells = inside.filter(candidate => candidate.agentKind === AGENT_KIND.SHELL.id).map(shell => ({ name: shell.wolfpackSessionName, id: shell.wolfpackSessionId }));
         const session = inside.find(candidate => candidate.agentKind !== AGENT_KIND.SHELL.id);
-        return { id, project, from, createdAt, skills: chosenSkills(folder), ...(shells.length && { shells }), ...(session && { session: { name: session.wolfpackSessionName, id: session.wolfpackSessionId, working: access?.sessionId === session.wolfpackSessionId && access.working },
+        return { id, project, from, createdAt, skills: chosenSkills(folder), ...(shells.length && { shells }), ...(session && { session: { name: session.wolfpackSessionName, id: session.wolfpackSessionId, working: working.has(session.wolfpackSessionId) },
           ask: ctx.copyAsks?.list(folder).find(ask => ask.state === "waiting" || ask.state === "working") }) };
       }) });
     }),

@@ -12,22 +12,23 @@ function bindChatGPTSettings(): void {
   let key: string | undefined;
   /** The profile this page shows; Disconnect acts on it even if another tab connects a different one. */
   let shown: string | undefined;
-  /** The session whose model access this page shows; Stop acts on exactly it. */
-  let accessSession: string | undefined;
-
-  /** Which restricted session has ChatGPT model access (the host words the line); unknown on failure. */
+  /** Which sandboxed sessions have model access; unknown on failure. Each has its own Stop, for exactly that session. */
   let reads = 0;
-  // Only the newest read may update the line: an older, slower reply must not hide Stop.
-  const refreshAccess = (read = ++reads) => chatgptRequest({ action: "access" }).then(({ access, message }) => {
+  const access = field("access");
+  const line = (text: string) => Object.assign(document.createElement("p"), { className: "settings-description", textContent: text });
+  // Only the newest read may update the lines: an older, slower reply must not hide a Stop.
+  const refreshAccess = (read = ++reads) => chatgptRequest({ action: "access" }).then(({ access: sessions = [] }) => {
     if (read !== reads) return;
-    accessSession = access?.sessionId;
-    field("access").textContent = message ?? "";
-    field("stop").hidden = !access;
+    access.replaceChildren(...sessions.flatMap(({ sessionId, message }) => {
+      const stop = Object.assign(document.createElement("button"), { className: "provider-refresh-btn", value: "stop", textContent: "Stop model access" });
+      stop.dataset.session = sessionId;
+      const text = line(message);
+      text.id = `chatgpt-access-${sessionId}`;
+      stop.setAttribute("aria-describedby", text.id);
+      return [text, stop];
+    }), ...(sessions.length ? [] : [line("Model access: none.")]));
   }, () => {
-    if (read !== reads) return;
-    accessSession = undefined;
-    field("access").textContent = "Model access: unknown.";
-    field("stop").hidden = true;
+    if (read === reads) access.replaceChildren(line("Model access: unknown."));
   });
 
   function step(name: "start" | "return" | "plan") {
@@ -48,7 +49,7 @@ function bindChatGPTSettings(): void {
     field("connected").textContent = text;
   }
 
-  async function run(action: string): Promise<void> {
+  async function run(action: string, session?: string): Promise<void> {
     if (action === "finish") callback.value = callback.value.trim();
     if ((action === "begin" && !profile.reportValidity()) || (action === "finish" && !callback.reportValidity())) return;
     const popup = action === "begin" ? window.open() : null;
@@ -56,7 +57,7 @@ function bindChatGPTSettings(): void {
     panel.disabled = true;
     status.textContent = action === "status" ? "" : "Working…";
     const data = action === "begin" ? { profile: profile.value } : action === "finish" ? { key, callback: callback.value }
-      : action === "cancel" ? { key } : action === "logout" ? { profile: shown } : action === "stop" ? { sessionId: accessSession } : {};
+      : action === "cancel" ? { key } : action === "logout" ? { profile: shown } : action === "stop" ? { sessionId: session } : {};
     callback.value = "";
     try {
       const reply = await chatgptRequest({ action, ...data });
@@ -81,7 +82,7 @@ function bindChatGPTSettings(): void {
     }
   }
   panel.onclick = event => {
-    if (!panel.disabled && event.target instanceof HTMLButtonElement) void run(event.target.value);
+    if (!panel.disabled && event.target instanceof HTMLButtonElement) void run(event.target.value, event.target.dataset.session);
   };
   // Settings announces each opening: a session may have gained or lost access since.
   document.addEventListener("settings-open", () => void refreshAccess());

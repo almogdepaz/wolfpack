@@ -911,12 +911,12 @@ describe("BrokerBackend.createSession", () => {
       close(gracefully?: boolean) { closed = true; graceful = gracefully; },
     };
     const bound = new BrokerBackend(client, undefined, { restrictedPlanTrial: trial });
-    expect(bound.restrictedPlanAccess()).toEqual({ sessionId: SESSION_UUID_1, model: "gpt-test", profile: "personal", working: true });
+    expect(bound.restrictedPlanAccess()).toEqual([{ sessionId: SESSION_UUID_1, model: "gpt-test", profile: "personal", working: true }]);
     expect(bound.stopRestrictedPlan(SESSION_UUID_2)).toBe(false);
     expect(closed).toBe(false);
     expect(bound.stopRestrictedPlan(SESSION_UUID_1)).toBe(true);
     expect([closed, graceful]).toEqual([true, false]);
-    expect(bound.restrictedPlanAccess()).toBeUndefined();
+    expect(bound.restrictedPlanAccess()).toEqual([]);
     expect(bound.stopRestrictedPlan(SESSION_UUID_1)).toBe(false);
   });
 

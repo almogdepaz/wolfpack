@@ -239,6 +239,31 @@ test("the terminal app shows a Review link that turns green when Pi waits", asyn
   if (process.env.WOLFPACK_COPIES_SHOT) await page.screenshot({ path: `${process.env.WOLFPACK_COPIES_SHOT}-app-${test.info().project.name}.png` });
 });
 
+test("with several copies at work, the link counts those that wait and the list keeps up", async ({ page }) => {
+  const copy = (index: number, working: boolean) => ({ id: `1111111${index}-2222-4333-8444-555555555555`, project: `app${index}`, createdAt: index, session: { name: `s${index}`, id: `i${index}`, working } });
+  let copies = [copy(1, true), copy(2, true), copy(3, true)];
+  await page.route("**/api/copies", route => route.fulfill({ json: { supported: true, enabled: true, copies } }));
+  await page.goto(server.baseUrl);
+  const link = page.locator("[data-copy-review]:visible").first();
+  await expect(link).toHaveText("Copies (3)", { timeout: 8000 });
+  await expect(link).not.toHaveClass(/waiting/);
+  copies = [copy(1, false), copy(2, true), copy(3, false)];
+  await expect(link).toHaveText("Copies (2 waiting)", { timeout: 8000 });
+  await expect(link).toHaveClass(/waiting/);
+  await expect(link).toHaveAttribute("href", "/copies.html");
+  await page.goto(`${server.baseUrl}/copies.html`);
+  const cards = page.locator("#copies section");
+  await expect(cards).toHaveCount(3);
+  const discard = cards.nth(1).getByRole("button", { name: "Discard" });
+  await discard.focus();
+  await page.waitForTimeout(4500);
+  // Nothing changed, so the page left the focus alone.
+  await expect(discard).toBeFocused();
+  copies = [copy(1, false), copy(2, false)];
+  await expect(cards).toHaveCount(2, { timeout: 8000 });
+  await expect(cards.nth(1)).toContainText("Pi is waiting for you");
+});
+
 test("a copy's own terminal carries the way to its review; other terminals do not", async ({ page }, info) => {
   let working = true;
   await page.route("**/api/copies", route => route.fulfill({ json: { copies: [{ id, project: "app", createdAt: 1, session: { name: "test-project", id: "s", working } }] } }));

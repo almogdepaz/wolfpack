@@ -186,7 +186,7 @@ linux("Settings shows which session has model access and stops it without closin
   let active: { sessionId: string; session?: string; model: string; profile: string } | undefined = { sessionId, session: "demo", model: "offline", profile: "personal" };
   const stopped: string[] = [];
   const backend = {
-    restrictedPlanAccess: () => active,
+    restrictedPlanAccess: () => active ? [active] : [],
     stopRestrictedPlan(id: string) {
       if (active?.sessionId !== id) return false;
       stopped.push(id);
@@ -195,8 +195,7 @@ linux("Settings shows which session has model access and stops it without closin
     },
   } as unknown as Parameters<typeof createChatGPTSettings>[0]["backend"];
   const f = await fixture(backend);
-  expect(await f.post({ action: "access" })).toEqual({ access: { sessionId, session: "demo", model: "offline", profile: "personal" },
-    message: "Model access: active for demo (offline, profile personal)." });
+  expect(await f.post({ action: "access" })).toEqual({ access: [{ sessionId, message: "Model access: active for demo (offline, profile personal)." }] });
   await f.post({ action: "access" }, 403, "https://sibling.test.ts.net");
   await f.post({ action: "stop" }, 400);
   await f.post({ action: "stop", sessionId: "not-a-uuid" }, 400);
@@ -206,37 +205,41 @@ linux("Settings shows which session has model access and stops it without closin
   expect(reply.stopped).toBe(true);
   expect(reply.message).toMatch(/terminal stays open/);
   expect(stopped).toEqual([sessionId]);
-  expect(await f.post({ action: "access" })).toEqual({ access: null, message: "Model access: none." });
+  expect(await f.post({ action: "access" })).toEqual({ access: [] });
 });
 
 linux("without a broker, Settings reports no model access", async () => {
   const f = await fixture();
-  expect(await f.post({ action: "access" })).toEqual({ access: null, message: "Model access: none." });
+  expect(await f.post({ action: "access" })).toEqual({ access: [] });
 });
 
 linux("Disconnect retires the idle model access of that profile only, so a new session can start", async () => {
   const sessionId = crypto.randomUUID();
-  let active: { sessionId: string; session?: string; model: string; profile: string } | undefined;
+  const second = crypto.randomUUID();
+  let active: { sessionId: string; model: string; profile: string }[] = [];
   const stopped: string[] = [];
   const backend = {
     restrictedPlanAccess: () => active,
-    stopRestrictedPlan(id: string) { if (active?.sessionId !== id) return false; stopped.push(id); active = undefined; return true; },
+    stopRestrictedPlan(id: string) { stopped.push(id); active = active.filter(access => access.sessionId !== id); return true; },
   } as unknown as Parameters<typeof createChatGPTSettings>[0]["backend"];
   const f = await fixture(backend);
   expect(await f.post(await f.start("personal"))).toMatchObject({ status: "saved" });
   expect(await f.post(await f.start("work"))).toMatchObject({ status: "saved" });
-  active = { sessionId, model: "offline", profile: "work" };
+  active = [{ sessionId, model: "offline", profile: "work" }, { sessionId: second, model: "offline", profile: "work" }];
+  const claude = { sessionId: crypto.randomUUID(), model: "claude", profile: "Pi · Anthropic" };
+  active.push(claude);
   await f.post({ action: "logout", profile: "personal" });
   expect(stopped).toEqual([]);
   await f.post({ action: "logout", profile: "work" });
-  expect(stopped).toEqual([sessionId]);
-  expect(await f.post({ action: "access" })).toEqual({ access: null, message: "Model access: none." });
+  // Every session of that account, and no other.
+  expect(stopped).toEqual([sessionId, second]);
+  expect((await f.post({ action: "access" })).access).toMatchObject([{ sessionId: claude.sessionId }]);
 });
 
 linux("Disconnect during a turn tells Pi that access ended, then retires the trial", async () => {
   let backend: BrokerBackend | undefined;
   const f = await fixture({
-    restrictedPlanAccess: () => backend?.restrictedPlanAccess(),
+    restrictedPlanAccess: () => backend?.restrictedPlanAccess() ?? [],
     stopRestrictedPlan: (id: string, graceful?: boolean) => backend?.stopRestrictedPlan(id, graceful) ?? false,
   } as unknown as Parameters<typeof createChatGPTSettings>[0]["backend"]);
   expect(await f.post(await f.start("personal"))).toMatchObject({ status: "saved" });
@@ -260,5 +263,5 @@ linux("Disconnect during a turn tells Pi that access ended, then retires the tri
   await f.post({ action: "logout", profile: "personal" });
   expect(await turn).toContain("restricted_access_ended");
   expect(trial.closed).toBe(true);
-  expect(await f.post({ action: "access" })).toEqual({ access: null, message: "Model access: none." });
+  expect(await f.post({ action: "access" })).toEqual({ access: [] });
 });

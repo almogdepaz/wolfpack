@@ -12,7 +12,8 @@ export interface Reply {
   models?: string[];
   id?: string;
   model?: string;
-  access?: { sessionId: string; session?: string; model: string; profile: string } | null;
+  /** Sessions with model access, each with its line in the host's words. */
+  access?: { sessionId: string; message: string }[];
   stopped?: boolean;
 }
 

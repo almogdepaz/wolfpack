@@ -202,6 +202,8 @@ export async function openPiModelTrial({ projectDir, provider, model, signal, pa
     setTimeout(() => helper.kill("SIGKILL"), EXIT_TIMEOUT_MS).unref();
   };
   const timer = setTimeout(() => helper.kill("SIGKILL"), START_TIMEOUT_MS);
+  const abort = () => helper.kill("SIGKILL");
+  signal.addEventListener("abort", abort, { once: true });
   let entry: PiModelEntry;
   try {
     const { id: _, ...found } = await ready.promise;
@@ -211,7 +213,7 @@ export async function openPiModelTrial({ projectDir, provider, model, signal, pa
     dispose();
     log.warn("could not start the Pi model helper", { provider, error: errMsg(error) });
     throw new IsolatedCopyError("Pi could not open this model on the host. Check that Pi is signed in there, then try again.");
-  } finally { clearTimeout(timer); }
+  } finally { clearTimeout(timer); signal.removeEventListener("abort", abort); }
 
   let last = 0;
   const dialect: ModelDialect<PiTurn> = {

@@ -26,12 +26,14 @@ function openSessions(): Set<string | undefined> {
 function draw(): void {
   const [only] = running;
   const asking = running.find(copy => copy.ask);
-  const waiting = !!asking || running.some(copy => !copy.session?.working);
+  const waits = running.filter(copy => copy.ask || (copy.session && !copy.session.working)).length;
+  // A shell has nothing to wait for, but its copy may have something to review.
+  const waiting = waits > 0 || running.length === 1 && !only!.session;
   for (const link of links) {
     link.hidden = !only;
     link.href = asking ? review(asking) : only && running.length === 1 ? review(only) : "/copies.html";
-    link.textContent = asking ? "Pi asks" : running.length > 1 ? `Copies (${running.length})` : waiting ? "Review" : "Pi is working";
-    link.classList.toggle("waiting", waiting && (!!asking || running.length === 1));
+    link.textContent = asking ? "Pi asks" : running.length > 1 ? waits ? `Copies (${waits} waiting)` : `Copies (${running.length})` : waiting ? "Review" : "Pi is working";
+    link.classList.toggle("waiting", waiting);
   }
   if (!bar) return;
   const names = openSessions();

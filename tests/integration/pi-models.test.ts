@@ -181,17 +181,48 @@ node("a provider that is not offered, a missing model and a broken Pi refuse bef
   expect(f.calls()).toEqual([]);
 });
 
+node("launches are limited in number, one per copy, and a lost broker cancels those still starting", async () => {
+  const f = await fixture();
+  // The helper never gets ready, so each launch keeps its place.
+  writeFileSync(join(f.packageDir, "dist/index.js"), "export class ModelRuntime { static create() { return new Promise(() => setInterval(() => {}, 1000)); } }");
+  const copies = Array.from({ length: 9 }, () => {
+    const folder = join(f.root, "dev/.wolfpack-copies", crypto.randomUUID());
+    mkdirSync(join(folder, "work"), { recursive: true });
+    writeFileSync(join(folder, "copy.json"), "{}");
+    return join(folder, "work");
+  });
+  const client = { request: async () => ({ status: "ok", payload: { sessions: [] } }) };
+  const backend = new BrokerBackend(client as never, undefined, { piPackageDir: () => f.packageDir });
+  const launch = (cwd: string) => backend.createSession("x", cwd, "pi", () => ({ agentCmd: "pi" }), { restricted: true, piModel: { provider: "anthropic", model } });
+  const starting = copies.slice(0, 8).map(cwd => launch(cwd).then(() => "started", (error: Error) => error.message));
+  await expect(launch(copies[0]!)).rejects.toThrow("already being started");
+  await expect(launch(copies[8]!)).rejects.toThrow("8 sandboxed Pi sessions already have model access");
+  await Bun.sleep(300);
+  const from = Date.now();
+  backend.revokeRestrictedPlan();
+  expect(new Set(await Promise.all(starting))).toEqual(new Set(["Pi could not open this model on the host. Check that Pi is signed in there, then try again."]));
+  expect(Date.now() - from).toBeLessThan(3000);
+  // Their places are free again.
+  const again = launch(copies[8]!).catch((error: Error) => error.message);
+  await Bun.sleep(50);
+  backend.revokeRestrictedPlan();
+  expect(await again).toContain("Pi could not open this model");
+});
+
 // Real sandbox, broker and installed Pi; only the provider behind the owner's library is scripted.
 test.skipIf(!installedPi)("restricted Pi: installed Pi edits an isolated copy through the owner's Pi login", async () => {
   if (!broker) throw Error("Build the local Wolfpack broker before running this test.");
   const f = await fixture();
+  const copy = () => {
+    const folder = join(f.root, "dev/.wolfpack-copies", crypto.randomUUID());
+    mkdirSync(join(folder, "work"), { recursive: true });
+    writeFileSync(join(folder, "copy.json"), "{}");
+    Bun.spawnSync(["/usr/bin/git", "init", "-q", join(folder, "work")]);
+    return join(folder, "work");
+  };
   rmSync(f.projectDir, { recursive: true });
   cpSync(installedPi!, f.packageDir, { recursive: true, dereference: true, filter: path => !path.endsWith("/dist/index.js") });
-  const folder = join(f.root, "dev/.wolfpack-copies", crypto.randomUUID());
-  const work = join(folder, "work");
-  mkdirSync(work, { recursive: true });
-  writeFileSync(join(folder, "copy.json"), "{}");
-  Bun.spawnSync(["/usr/bin/git", "init", "-q", work]);
+  const work = copy();
   const socketPath = join(f.root, "broker.sock");
   const proc = Bun.spawn([broker], { cwd: f.root, env: { WOLFPACK_BROKER_SOCKET: socketPath, WOLFPACK_BROKER_LOG: "warn", HOME: f.root, PATH: "/usr/bin" }, stdout: "ignore", stderr: "inherit" });
   cleanups.push(async () => { proc.kill(); await proc.exited; });
@@ -216,12 +247,37 @@ test.skipIf(!installedPi)("restricted Pi: installed Pi edits an isolated copy th
   await client.subscribe(wolfpackSessionId, { sinceSeq: 0n });
   await until(() => screen().includes("full startup help") && screen().includes(model), () => screen().slice(-1500));
   expect(screen()).toContain("/777k");
-  expect(backend.restrictedPlanAccess()).toMatchObject({ model, profile: "Pi · Anthropic" });
+  expect(backend.restrictedPlanAccess()).toMatchObject([{ model, profile: "Pi · Anthropic", session: "copy" }]);
   client.writeInput(wolfpackSessionId, new TextEncoder().encode("use write\r"));
   await until(() => screen().includes("FinishedReply"), () => screen().slice(-1500));
   expect(readFileSync(join(work, "edited.txt"), "utf8")).toBe("written through pi-messages");
-  // One model at a time.
-  await expect(backend.createSession("second", work, "pi", settings, { piModel, restricted: true })).rejects.toThrow("has model access");
+  // Never two in one copy, but others side by side, each with its own answers.
+  await expect(backend.createSession("second", work, "pi", settings, { piModel, restricted: true })).rejects.toThrow("already running in this copy, in session copy");
+  expect(backend.restrictedPlanAccess()).toHaveLength(1);
+  const others = await Promise.all(["one", "two"].map(async name => {
+    const dir = copy();
+    const { wolfpackSessionId: id } = await backend.createSession(name, dir, "pi", settings, { piModel, restricted: true });
+    let shown = "";
+    client.subscribeOutput(id, frame => { shown += Buffer.from(frame.data).toString(); });
+    await client.subscribe(id, { sinceSeq: 0n });
+    await until(() => Bun.stripANSI(shown).includes("full startup help") && Bun.stripANSI(shown).includes(model));
+    return { id, dir, name, screen: () => Bun.stripANSI(shown) };
+  }));
+  // One hangs in its answer while the other works.
+  client.writeInput(others[0]!.id, new TextEncoder().encode("hang\r"));
+  const working = () => Object.fromEntries(backend.restrictedPlanAccess().map(access => [access.session, access.working]));
+  await until(() => working().one === true);
+  client.writeInput(others[1]!.id, new TextEncoder().encode("use write\r"));
+  await until(() => others[1]!.screen().includes("FinishedReply"), () => others[1]!.screen().slice(-1500));
+  expect([existsSync(join(others[1]!.dir, "edited.txt")), existsSync(join(others[0]!.dir, "edited.txt")), others[0]!.screen().includes("FinishedReply")]).toEqual([true, false, false]);
+  await until(() => working().two === false);
+  expect(working()).toEqual({ copy: false, one: true, two: false });
+  // Ending one leaves the others alone.
+  await backend.killSession("one");
+  expect(working()).toEqual({ copy: false, two: false });
+  expect(backend.stopRestrictedPlan(wolfpackSessionId)).toBe(true);
+  expect(working()).toEqual({ two: false });
   await backend.killSession("copy");
+  await backend.killSession("two");
   await until(() => existsSync(join(f.root, "saved")));
 }, 40_000);
