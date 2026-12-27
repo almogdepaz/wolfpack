@@ -6,7 +6,7 @@ import { attentionItems, attentionKind, createNextRequest, observedChanges, reso
 import type { AttentionItem, AttentionKind, InboxGroup, InboxSession, InboxTarget } from "./inbox-model";
 import type { SessionInspectorTarget, SessionSnapshot } from "./session-inspector";
 
-/** Everything the Inbox may do. It has no way to send input or acknowledge a session. */
+/** The Inbox can mark an explicitly reviewed transition seen, but cannot send input. */
 export interface InboxHost {
   groups(): readonly InboxGroup[];
   /** The focused terminal session, or null outside the terminal view. */
@@ -15,6 +15,7 @@ export interface InboxHost {
   inspect(target: SessionInspectorTarget, invoker: HTMLElement): void;
   /** Ordinary terminal navigation, including its acknowledgement. */
   open(session: string, machine: string): void;
+  acknowledge(sessionId: string, machine: string): void;
   refresh(): void;
 }
 
@@ -28,6 +29,7 @@ interface Pinned extends InboxTarget {
   name: string;
   machineName: string;
   needed: boolean;
+  reviewed?: number;
 }
 type View = Pinned | "recent";
 
@@ -62,7 +64,7 @@ const KIND_REASON: Readonly<Record<AttentionKind, string>> = {
   decision: "A plan step waits for your decision. Open the plan to see its effect.",
   input: "The agent reports that it needs input. Answer in the terminal.",
   failure: "The agent reports a failure. Check the last output before you retry or close it.",
-  review: "The agent reports that it is done. Opening the terminal marks it as seen.",
+  review: "The agent reports that it is done. Select the result or open its terminal to mark it as seen.",
 };
 
 function required<T extends HTMLElement>(id: string): T {
@@ -164,6 +166,13 @@ export function createInbox(host: InboxHost): Inbox {
     openTerminal(item, item.session.name);
   }
 
+  // Only explicit review navigation comes here. Auto-selection and refresh stay passive.
+  function viewed(pinned: Pinned, item: AttentionItem | undefined): void {
+    if (!item || item.kind === "decision" || !item.session.runtimeState?.unseen) return;
+    pinned.reviewed = item.session.runtimeState.transitionSequence;
+    host.acknowledge(item.sessionId, item.machine);
+  }
+
   function show(view: Surface, target: InboxTarget, replace: boolean): void {
     const pinned = pin(target);
     if (!pinned) { update(); announce("That session is no longer available."); return; }
@@ -180,6 +189,7 @@ export function createInbox(host: InboxHost): Inbox {
     const item = items.find(candidate => sameTarget(candidate, target));
     if (item) requests.visit(items, item);
     update();
+    viewed(pinned, item);
     announce(`Showing ${pinned.name} on ${pinned.machineName}.`);
   }
 
@@ -191,8 +201,8 @@ export function createInbox(host: InboxHost): Inbox {
     render(sheet);
     dialog.showModal();
     focusTitle(sheet);
-    if (innerWidth <= PHONE_MAX_WIDTH) {
-      // Phones do not poll behind a terminal, so the header button shows no count.
+    if (anchor && innerWidth <= PHONE_MAX_WIDTH) {
+      // The dashboard already polls. Phones do not poll behind a terminal.
       host.refresh();
       refreshTimer = setInterval(() => { if (document.visibilityState === "visible") host.refresh(); }, REFRESH_MS);
     }
@@ -204,6 +214,7 @@ export function createInbox(host: InboxHost): Inbox {
     const item = items.find(candidate => sameTarget(candidate, target));
     if (item) requests.seen(item, items);
     openSheet(pinned, focusAfter);
+    viewed(pinned, item);
   }
 
   function focusTitle(view: Surface): void {
@@ -332,7 +343,7 @@ export function createInbox(host: InboxHost): Inbox {
     }
     pinned.name = session.name;
     pinned.machineName = group.machine.name;
-    const kind = attentionKind(session);
+    const kind = attentionKind(session, true);
     if (kind) pinned.needed = true;
     // The terminal under this sheet already shows its screen, so only add what it does not.
     const underneath = view === sheet && sameTarget(anchor, pinned);
@@ -346,6 +357,7 @@ export function createInbox(host: InboxHost): Inbox {
     const why = kind ? KIND_REASON[kind]
       : session.continuation?.unavailable ? "Plan unavailable. Check the terminal for pending requests."
       : !hasFreshStatus(session) ? "Current status unavailable. Check the terminal for pending requests."
+      : pinned.reviewed && pinned.reviewed === session.runtimeState?.transitionSequence ? "You reviewed this update."
       : pinned.needed ? `${session.name} no longer needs you.` : "This session does not need you now.";
     const goal = session.continuation?.headline;
     const badge = continuationBadgeHtml(session.continuation, pinned.machine, pinned.sessionId);
@@ -466,8 +478,13 @@ export function createInbox(host: InboxHost): Inbox {
       document.querySelector<HTMLElement>("#dashboard-session-filter .selected")?.dataset.sessionCardView]);
     // The list row that opened this pane. Related sessions above it need no row of their own.
     const opened = pane.stack[0];
-    if (opened && opened !== "recent" && !visibleRow(opened)
-      && (scope !== lastScope || (scope !== NO_FILTER && resolveTarget(host.groups(), opened).status === "live"))) pane.stack.length = 0;
+    if (opened && opened !== "recent" && !visibleRow(opened)) {
+      const { session } = resolveTarget(host.groups(), opened);
+      // Reading the last filtered item removes its row, not the brief being read.
+      const read = opened.reviewed && opened.reviewed === session?.runtimeState?.transitionSequence
+        && opened.reviewed === session.runtimeState.acknowledgedSequence;
+      if (scope !== lastScope || (scope !== NO_FILTER && session && !read)) pane.stack.length = 0;
+    }
     lastScope = scope;
     const visible = paneFits() && pane.stack.length > 0;
     pane.root.hidden = !visible;

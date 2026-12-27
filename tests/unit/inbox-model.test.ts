@@ -16,6 +16,15 @@ describe("attention", () => {
     expect(sessionAttention(session("a", "idle", { unseen: true }))).toBeNull();
     expect(sessionAttention(session("a", "stopped", { unseen: true }))).toBeNull();
   });
+  test("a viewed transition leaves the queue without resolving a decision or a new request", () => {
+    const read = { transitionSequence: 4, acknowledgedSequence: 4, unseen: false };
+    const items = attentionItems([group("", [
+      session("answer", "needs-input", read), session("error", "failed", read),
+      session("review", "done", read), session("decision", "needs-input", read, plan),
+      session("again", "needs-input", { ...read, transitionSequence: 5, unseen: true }),
+    ])]);
+    expect(items.map(item => item.session.name)).toEqual(["decision", "again"]);
+  });
   test("orders decisions, input, failures, then results, across online machines only", () => {
     const items = attentionItems([
       group("", [session("done", "done", { unseen: true }), session("fail", "failed"), session("ask", "needs-input"), session("work", "working")]),

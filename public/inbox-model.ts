@@ -46,8 +46,8 @@ export function resolveTarget(groups: readonly InboxGroup[], target: InboxTarget
   return session ? { status: "live", session, group } : { status: "gone", group };
 }
 
-export function attentionKind(session: InboxSession): AttentionKind | null {
-  const attention = sessionAttention(session);
+export function attentionKind(session: InboxSession, includeViewed = false): AttentionKind | null {
+  const attention = sessionAttention(session, includeViewed);
   if (attention !== "need") return attention;
   if ((session.continuation?.openDecisions ?? 0) > 0) return "decision";
   return sessionTier(session) === "fail" ? "failure" : "input";

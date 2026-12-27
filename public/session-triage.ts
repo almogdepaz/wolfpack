@@ -29,9 +29,12 @@ export function compareSessionTriage(left: TriageSession, right: TriageSession):
 }
 
 /** Where the Inbox promotes a session. Only a fresh, unseen DONE is ready to review. */
-export function sessionAttention(session: DelegationSessionLike): "need" | "review" | null {
+export function sessionAttention(session: DelegationSessionLike, includeViewed = false): "need" | "review" | null {
+  if ((session.continuation?.openDecisions ?? 0) > 0) return "need";
+  const runtime = session.runtimeState;
+  if (!includeViewed && runtime?.acknowledgedSequence && runtime.acknowledgedSequence === runtime.transitionSequence) return null;
   const tier = sessionTier(session);
-  if (tier === "need" || tier === "fail" || (session.continuation?.openDecisions ?? 0) > 0) return "need";
+  if (tier === "need" || tier === "fail") return "need";
   return session.runtimeState?.unseen && sessionRuntimeState(session) === AGENT_STATUS_STATE.DONE ? "review" : null;
 }
 
@@ -100,4 +103,30 @@ export function orderTriageSessionRows<T extends DelegationSessionLike>(
     triageOrder.push(...slots.map(row => row ?? unpositioned[next++]!));
   }
   return orderDelegationSessionRowsByRank(automatic, new Map(triageOrder.map((row, index) => [row, index])));
+}
+
+/** Each promoted session takes its subtree into the Inbox; the topmost one leads. A cycle claims nothing. */
+export function attentionFamilyRoots<T extends DelegationSessionLike>(
+  rows: readonly DelegationSessionRow<T>[],
+  section: (session: T) => "need" | "review" | null,
+): Map<DelegationSessionRow<T>, DelegationSessionRow<T>> {
+  const byId = new Map(rows.flatMap(row => {
+    const id = sessionIdentityId(row.session);
+    return id ? [[id, row] as const] : [];
+  }));
+  const parent = (row: DelegationSessionRow<T>) => row.role === "child" ? byId.get(row.parent?.wolfpackSessionId ?? "") : undefined;
+  const roots = new Map<DelegationSessionRow<T>, DelegationSessionRow<T>>();
+  for (const row of rows) {
+    const own = section(row.session) ? row : undefined;
+    const visited = new Set([row]);
+    let root = own;
+    let ancestor = parent(row);
+    for (; ancestor && !visited.has(ancestor); ancestor = parent(ancestor)) {
+      visited.add(ancestor);
+      if (section(ancestor.session)) root = ancestor;
+    }
+    if (ancestor) root = own;
+    if (root) roots.set(row, root);
+  }
+  return roots;
 }

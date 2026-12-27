@@ -42,10 +42,11 @@ This persistence is bounded: the session does not survive when you explicitly st
 
 ## catch up in the Inbox
 
-Start with **Needs you** for open Plan decisions, requests for input and failures. A session appears once, even when it needs both a reply and a decision. **Ready to review** separates new completions from idle sessions. The machine groups below still give you access to the rest of your sessions.
+Start with **Needs you** for open Plan decisions, requests for input and failures. A session appears once, even when it needs both a reply and a decision. **Ready to review** separates new completions from idle sessions. When a parent moves into the Inbox, its subsessions follow it. Each has its own review status. The machine groups below still give you access to the rest of your sessions.
 
 - Check the machine as well as the session name. Two machines can have a session with the same name.
-- Select a request or completion to review it beside the list on a wide screen or in a sheet on a phone. **Inspect screen** shows a read-only snapshot. Neither action attaches to the terminal, sends input or marks a completion as seen.
+- Select a request, failure or completion to review it beside the list or in a phone sheet. Selecting it or opening its terminal marks that update as seen and removes it from the queue. The session stays available, and a new update can bring it back. Viewing a request does not answer it or resolve an open Plan decision.
+- Automatic previews and **Inspect screen** are read-only. They never mark updates as seen, attach to the terminal or send input.
 - Open the **Plan** to review what a decision permits and any available evidence. An agent report alone is not independent verification. Opening the Plan does not approve a step.
 - Choose **Open** to go straight to the terminal and reply. **Next** shows another request in the review pane. In the terminal, it switches to the named session only when you select it.
 

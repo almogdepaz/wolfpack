@@ -22,6 +22,7 @@ export interface DelegationRuntimeState {
   readonly stale?: boolean;
   readonly unseen?: boolean;
   readonly transitionSequence?: number;
+  readonly acknowledgedSequence?: number;
 }
 
 export interface DelegationActivityObservation {

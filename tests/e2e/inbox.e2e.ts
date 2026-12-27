@@ -1,6 +1,6 @@
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
-import { startTestServer, type TestServer } from "./helpers";
+import { startTestServer, toggleSessionGridFromUi, type TestServer } from "./helpers";
 
 let server: TestServer;
 test.beforeAll(async () => { server = await startTestServer(); });
@@ -54,7 +54,14 @@ async function open(page: Page, sessions: Fixture["sessions"], peer: Fixture["pe
     if (new URL(route.request().url()).origin !== PEER_ORIGIN) return route.fulfill({ json: { sessions: f.sessions } });
     return f.peerOnline ? route.fulfill({ headers: cors, json: { sessions: f.peer } }) : route.fulfill({ status: 500, headers: cors, json: {} });
   });
-  await page.route("**/api/agent-runtime-state/ack", route => route.fulfill({ headers: cors, json: { runtimeState: { ...f.sessions[0]!.runtimeState, unseen: false } } }));
+  await page.route("**/api/agent-runtime-state/ack", route => {
+    const { sessionId, transitionSequence } = route.request().postDataJSON();
+    const sessions = new URL(route.request().url()).origin === PEER_ORIGIN ? f.peer : f.sessions;
+    const target = sessions?.find(s => s.identity.wolfpackSessionId === sessionId);
+    if (!target || target.runtimeState.transitionSequence !== transitionSequence) return route.fulfill({ status: 404, headers: cors });
+    Object.assign(target.runtimeState, { unseen: false, acknowledgedSequence: transitionSequence });
+    return route.fulfill({ headers: cors, json: { runtimeState: target.runtimeState } });
+  });
   await page.route("**/api/session-control/snapshot?*", route => {
     const id = new URL(route.request().url()).searchParams.get("sessionId")!;
     f.snapshots.push(id);
@@ -115,7 +122,133 @@ test("filters keep their full inventory without promoting twice", async ({ page 
   await expect(names(page, "")).toHaveText(["failed"]);
 });
 
-test("a brief explains the request and never acknowledges, attaches or sends", async ({ page }, info) => {
+test("explicit review retires just that transition, never an automatic preview or a Plan decision", async ({ page }, info) => {
+  const f = await open(page, [session("asks", "needs-input", { unseen: true }),
+    session("failed", "failed", { unseen: true }), session("done", "done", { unseen: true })]);
+  if (desktop(info)) await expect(brief(page, info).locator("pre")).toContainText("screen of id-asks");
+  expect(f.writes).toEqual([]);
+  for (const name of ["asks", "failed", "done"]) {
+    await row(page, name).click();
+    const view = brief(page, info);
+    await expect(view.getByRole("heading", { name, exact: true })).toBeVisible();
+    await expect(row(page, name)).toHaveCount(0);
+    await expect(view).not.toContainText("no longer needs you");
+    await view.getByRole("button", { name: "Close", exact: true }).click();
+    await expect(page.locator(`#session-list .machine-group:not(.attention) .card-open[data-session="${name}"]`)).toBeVisible();
+  }
+  await refresh(page);
+  await expect(page.locator("#session-list .attention")).toHaveCount(0);
+  expect(f.writes).toEqual(Array(3).fill("/api/agent-runtime-state/ack"));
+  expect(f.attaches).toEqual([]);
+  expect(f.input).toEqual([]);
+  Object.assign(f.sessions[0]!.runtimeState, { transitionSequence: 4, unseen: true });
+  f.sessions.push(session("decides", "idle", { decisions: 1, unseen: true }));
+  await refresh(page);
+  await expect(row(page, "asks")).toBeVisible();
+  await row(page, "decides").click();
+  await expect(brief(page, info)).toContainText("Plan decision");
+  await expect(row(page, "decides")).toHaveCount(1);
+  expect(f.writes).toHaveLength(3);
+});
+
+test("reading the parent restores its quiet children but leaves its unread child in the queue", async ({ page }, info) => {
+  const f = await open(page, [session("parent", "needs-input", { unseen: true }),
+    session("waiting", "failed", { parent: "parent", unseen: true }), session("quiet", "working", { parent: "parent" })]);
+  await page.locator("#session-list .needs-you .delegation-sidebar-toggle").click();
+  await expect(row(page, "quiet")).toBeVisible();
+  await row(page, "parent").click();
+  await expect(row(page, "parent")).toHaveCount(0);
+  await expect(brief(page, info).getByRole("heading", { name: "parent", exact: true })).toBeVisible();
+  await brief(page, info).getByRole("button", { name: "Close", exact: true }).click();
+  await expect(inventory(page, "parent")).toBeVisible();
+  await expect(inventory(page, "quiet")).toBeVisible();
+  await expect(names(page, ".needs-you")).toHaveText(["waiting"]);
+  await expect(page.locator("#session-summary")).toContainText("3 sessions across 1 machine · 1 need you");
+  for (const surface of ["dashboard", "sidebar"]) {
+    await expect(page.locator(`#${surface}-session-filter [data-session-card-view="need"] .n`)).toHaveAttribute("data-count", "1");
+  }
+  expect(f.writes).toEqual(["/api/agent-runtime-state/ack"]);
+  expect(f.attaches).toEqual([]);
+});
+
+test("opening a parent grid marks only the focused parent as viewed", async ({ page }, info) => {
+  test.skip(!desktop(info), "desktop delegation grid");
+  const f = await open(page, [session("parent", "done", { unseen: true }), session("child", "failed", { parent: "parent", unseen: true })]);
+  await page.locator('#session-list .card-terminal[data-session="parent"]').click();
+  await expect.poll(() => [...f.attaches].sort()).toEqual(["child", "parent"]);
+  await expect.poll(() => f.sessions.map(s => s.runtimeState.unseen)).toEqual([false, true]);
+  await page.keyboard.press("Meta+Shift+ArrowRight");
+  await expect.poll(() => f.sessions.map(s => s.runtimeState.unseen)).toEqual([false, false]);
+  expect(f.writes.filter(path => path.endsWith("/ack"))).toHaveLength(2);
+});
+
+test("adding a grid cell reviews it, removing a cell does not review a new update underneath", async ({ page }, info) => {
+  test.skip(!desktop(info), "desktop grid");
+  const f = await open(page, [session("base", "working"), session("two", "done", { unseen: true }), session("three", "working")]);
+  await page.locator('#session-list .card-open[data-session="base"]').click();
+  await expect.poll(() => f.attaches).toEqual(["base"]);
+  await toggleSessionGridFromUi(page, "two", "");
+  await expect.poll(() => f.sessions[1]!.runtimeState.unseen).toBe(false);
+  await toggleSessionGridFromUi(page, "three", "");
+  Object.assign(f.sessions[1]!.runtimeState, { transitionSequence: 4, unseen: true });
+  await refresh(page);
+  await expect(row(page, "two")).toHaveCount(1);
+  await page.getByRole("button", { name: "Remove three from grid" }).click();
+  await expect(page.locator('#desktop-grid-container .grid-focused[data-session="two"]')).toBeVisible();
+  await page.locator('#desktop-grid-container .grid-cell[data-session="base"]').click();
+  await expect(page.locator('#desktop-grid-container .grid-focused[data-session="base"]')).toBeVisible();
+  expect(f.sessions[1]!.runtimeState.unseen).toBe(true);
+});
+
+test("review acts only on the selected machine, even with identical session IDs", async ({ page }, info) => {
+  const f = await open(page, [session("same", "done", { unseen: true })], [session("same", "done", { unseen: true })]);
+  await expect(row(page, "same")).toHaveCount(2);
+  const peer = row(page, "same").and(page.locator(`[data-machine="${PEER}"]`));
+  await peer.click();
+  // The phone sheet refresh can be racing an older session list. Don't wait for the 5s poll.
+  await expect(peer).toHaveCount(0, { timeout: 2500 });
+  await expect(brief(page, info)).toContainText("Laptop");
+  await expect(row(page, "same")).toHaveCount(1);
+  expect(f.sessions[0]!.runtimeState.unseen).toBe(true);
+  expect(f.peer![0]!.runtimeState.unseen).toBe(false);
+});
+
+test("a delayed review cannot acknowledge a later request with the same name", async ({ page }, info) => {
+  const f = await open(page, [session("same", "needs-input", { unseen: true })]);
+  const pending = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const earlier = { ...f.sessions[0]!.runtimeState, unseen: false, acknowledgedSequence: 3 };
+  await page.route("**/api/agent-runtime-state/ack", async route => {
+    pending.resolve();
+    await release.promise;
+    await route.fulfill({ json: { runtimeState: earlier } });
+  });
+  await row(page, "same").click();
+  await pending.promise;
+  const response = page.waitForResponse(r => r.url().endsWith("/agent-runtime-state/ack"));
+  try {
+    Object.assign(f.sessions[0]!.runtimeState, { state: "failed", transitionSequence: 4 });
+    await refresh(page);
+    await expect(brief(page, info).locator(".brief-kind").first()).toHaveText("Failed");
+  } finally { release.resolve(); }
+  await (await response).finished();
+  await expect(row(page, "same")).toHaveCount(1);
+  await expect(brief(page, info).locator(".brief-kind").first()).toHaveText("Failed");
+  expect(f.writes).toEqual(["/api/agent-runtime-state/ack"]);
+});
+
+test("a failed review acknowledgement leaves the update queued and does not attach", async ({ page }, info) => {
+  const f = await open(page, [session("same", "done", { unseen: true })]);
+  await page.route("**/api/agent-runtime-state/ack", route => route.fulfill({ status: 404, json: {} }));
+  const response = page.waitForResponse(r => r.url().endsWith("/agent-runtime-state/ack"));
+  await row(page, "same").click();
+  expect((await response).status()).toBe(404);
+  await expect(brief(page, info)).toContainText("Ready to review");
+  await expect(row(page, "same")).toHaveCount(1);
+  expect(f.attaches).toEqual([]);
+});
+
+test("a brief explains the request and only explicit review acknowledges a result, without attaching or sending", async ({ page }, info) => {
   const f = await open(page, [
     session("finished", "done", { unseen: true }),
     session("parent", "needs-input", { lastLine: "Which account?" }), session("child", "working", { parent: "parent" }),
@@ -132,10 +265,11 @@ test("a brief explains the request and never acknowledges, attaches or sends", a
   await expect(view.getByRole("button", { name: "Peek at child", exact: true })).toBeFocused();
   await view.getByRole("button", { name: /^Next: finished/ }).click();
   await expect(view.getByRole("heading", { name: "finished", exact: true })).toBeVisible();
-  await expect(view).toContainText("Opening the terminal marks it as seen");
+  await expect(row(page, "finished")).toHaveCount(0);
+  await expect(view).toContainText("Done");
   expect(f.attaches).toEqual([]);
   expect(f.input).toEqual([]);
-  expect(f.writes).toEqual([]);
+  expect(f.writes).toEqual(["/api/agent-runtime-state/ack"]);
   await view.getByRole("button", { name: "Open terminal", exact: true }).click();
   await expect.poll(() => f.attaches).toEqual(["finished"]);
   await expect(page.locator("#terminal-view")).toHaveClass(/visible/);
@@ -179,6 +313,19 @@ test("a refresh cannot turn a focused Review into an Open action", async ({ page
   await refresh(page);
   await expect(review).toHaveCount(1);
   await expect(openButton).toBeFocused();
+});
+
+test("reviewing the last filtered request keeps its answer visible", async ({ page }, info) => {
+  test.skip(!desktop(info), "side pane");
+  await open(page, [session("asks", "needs-input", { unseen: true })]);
+  await page.locator('#dashboard-session-filter [data-session-card-view="need"]').click();
+  await row(page, "asks").press("Enter");
+  await expect(row(page, "asks")).toHaveCount(0);
+  const view = brief(page, info);
+  await expect(view.locator("pre")).toContainText("screen of id-asks");
+  await expect(view.getByRole("heading", { name: "asks", exact: true })).toBeFocused();
+  await page.locator("#dashboard-search").fill("other");
+  await expect(view).toBeHidden();
 });
 
 test("a filtered selection closes when a refresh takes its row out of the filter", async ({ page }, info) => {
@@ -391,9 +538,11 @@ test("an unread result cannot attach while its review is still loading", async (
     await expect(ready).toBeVisible();
     await expect(ready).toBeDisabled();
   } finally { load.resolve(); }
+  expect(seen).toEqual([]);
   await ready.click();
   await expect(brief(page, info)).toContainText("Ready to review");
-  expect(seen).toEqual([]);
+  await expect.poll(() => seen).toHaveLength(1);
+  expect(seen[0]).toContain("/agent-runtime-state/ack");
 });
 
 test("a focused terminal Plan cannot outlive its session", async ({ page }, info) => {
@@ -468,4 +617,90 @@ test("Inbox stays accessible, compact and inside a narrow viewport", async ({ pa
   }
   const results = await new AxeBuilder({ page }).include(desktop(info) ? "#sessions-view" : "#inbox-dialog").analyze();
   expect(results.violations.map(v => `${v.id}: ${v.nodes.map(n => n.target).join(" ")}`)).toEqual([]);
+});
+
+const inventory = (page: Page, name: string) => page.locator(`#session-list .machine-group:not(.attention) .card-open[data-session="${name}"]`);
+const everywhere = (page: Page, name: string) => page.locator(`#session-list .card[data-machine] .card-name-text`).filter({ hasText: new RegExp(`^${name}$`) });
+
+test("a promoted parent takes its subtree into the Inbox and returns it as one unit", async ({ page }, info) => {
+  if (!desktop(info)) await page.setViewportSize({ width: 320, height: 640 });
+  const f = await open(page, [session("parent", "needs-input"), session("child", "working", { parent: "parent" }),
+    session("grandchild", "idle", { parent: "child" }), session("other", "idle")]);
+  const family = ["parent", "child", "grandchild"];
+  await expect(names(page, ".needs-you")).toHaveText(["parent"]);
+  for (const name of family) await expect(inventory(page, name)).toHaveCount(0);
+  await page.locator("#session-list .needs-you .delegation-sidebar-toggle").click();
+  await expect(names(page, ".needs-you")).toHaveText(["parent", "child"]);
+  await page.locator('#session-list .needs-you .card:has([data-session="child"]) .delegation-sidebar-toggle').click();
+  await expect(names(page, ".needs-you")).toHaveText(family);
+  await expect(page.locator("#session-list .needs-you .sub-session-card")).toHaveCount(2);
+  await expect(names(page, ".machine-group:not(.attention)")).toHaveText(["other"]);
+  for (const name of [...family, "other"]) await expect(everywhere(page, name)).toHaveCount(1);
+  await expect(page.locator("#session-summary")).toContainText("4 sessions across 1 machine · 1 need you");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  f.sessions[0]!.runtimeState.state = "idle";
+  await refresh(page);
+  await expect(page.locator("#session-list .attention")).toHaveCount(0);
+  await expect(names(page, ".machine-group:not(.attention)")).toHaveText([...family, "other"]);
+  for (const name of [...family, "other"]) await expect(everywhere(page, name)).toHaveCount(1);
+  expect(f.attaches).toEqual([]);
+});
+
+test("a child with its own request keeps its row and Next; contextual children add no count or stop", async ({ page }, info) => {
+  const f = await open(page, [session("parent", "done", { unseen: true }), session("child", "needs-input", { parent: "parent" }),
+    session("sibling", "working", { parent: "parent" })]);
+  // The family follows its most urgent member. The collapsed parent still shows its request.
+  await expect(page.locator("#session-list .ready-review")).toHaveCount(0);
+  await expect(names(page, ".needs-you")).toHaveText(["parent", "child"]);
+  await expect(row(page, "child")).toBeVisible();
+  await expect(page.locator("#session-summary")).toContainText("· 1 need you");
+  if (desktop(info)) await expect(brief(page, info).getByRole("heading", { name: "child", exact: true })).toBeVisible();
+  await page.locator("#session-list .needs-you .delegation-sidebar-toggle").click();
+  await expect(names(page, ".needs-you")).toHaveText(["parent", "child", "sibling"]);
+  expect(f.writes).toEqual([]);
+  // A contextual child keeps its one-click terminal Open.
+  await page.locator('#session-list .needs-you .card-terminal[data-session="sibling"]').click();
+  await expect.poll(() => f.attaches).toEqual(["sibling"]);
+  if (desktop(info)) {
+    await expect(page.locator("#inbox-home")).toHaveText(/^Inbox\s*1$/);
+    await expect(page.locator("#inbox-next")).toContainText("child");
+  } else {
+    await page.locator("#inbox-mobile").click();
+    await expect(page.locator("#inbox-dialog").getByRole("button", { name: /^Open next: child/ })).toBeVisible();
+  }
+});
+
+test("an actionable child can expand its own subtree while its parent stays collapsed", async ({ page }) => {
+  await open(page, [session("parent", "needs-input"), session("child", "failed", { parent: "parent" }),
+    session("grandchild", "working", { parent: "child" }), session("other", "working", { parent: "parent" })]);
+  const toggle = page.locator('#session-list .needs-you .card:has([data-session="child"]) .delegation-sidebar-toggle');
+  await expect(names(page, ".needs-you")).toHaveText(["parent", "child"]);
+  await toggle.click();
+  await expect(names(page, ".needs-you")).toHaveText(["parent", "child", "grandchild"]);
+  await toggle.click();
+  await expect(names(page, ".needs-you")).toHaveText(["parent", "child"]);
+});
+
+test("filters and search show contextual children only where they match", async ({ page }, info) => {
+  await open(page, [session("parent", "needs-input"), session("child", "working", { parent: "parent" })]);
+  await page.locator('#dashboard-session-filter [data-session-card-view="need"]').click();
+  await page.locator("#session-list .needs-you .delegation-sidebar-toggle").click();
+  await expect(names(page, "")).toHaveText(["parent"]);
+  await page.locator('#dashboard-session-filter [data-session-card-view="need"]').click();
+  await expect(names(page, ".needs-you")).toHaveText(["parent", "child"]);
+  await page.locator("#session-list .needs-you .delegation-sidebar-toggle").click();
+  await expect(names(page, ".needs-you")).toHaveText(["parent"]);
+  if (!desktop(info)) await page.locator(".mobile-session-search > summary").click();
+  await page.locator(desktop(info) ? "#dashboard-search" : "#mobile-search").fill("child");
+  await expect(page.locator("#session-list .card:not([hidden]) .card-name-text")).toHaveText(["child"]);
+  // Shown alone, a family member still names its machine.
+  await expect(page.locator("#session-list .needs-you .sub-session-card .machine-chip")).toBeVisible();
+  await expect(page.locator("#session-list .needs-you")).toBeVisible();
+});
+
+test("a peer session that reuses a parent UUID claims no local children", async ({ page }) => {
+  await open(page, [session("kid", "idle", { parent: "boss" })], [session("boss", "needs-input")]);
+  await expect(names(page, ".needs-you")).toHaveText(["boss"]);
+  await expect(inventory(page, "kid")).toBeVisible();
+  await expect(everywhere(page, "kid")).toHaveCount(1);
 });

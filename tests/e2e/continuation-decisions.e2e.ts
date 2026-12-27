@@ -800,6 +800,48 @@ for (const change of ["switch brief", "record replacement", "repaint"] as const)
   });
 }
 
+test("decision brief close control stays on the first title line at every title length", async ({ page }) => {
+  let goal = "Fix the picker";
+  await page.route("**/api/sessions", route => route.fulfill({ json: { sessions: [{ name: "owner", continuation: { state: "needs_decision", openDecisions: 1, records: [{ id: "r" }] } }] } }));
+  await page.route("**/api/continuations/v1/get?id=r", route => route.fulfill({ json: { record: {
+    id: "r", state: "active", goal, revision: 1, steps: [{ id: "build", title: "Build", status: "pending" }],
+    decisions: [{ id: "gate", reason: "human_gate", scope: { kind: "step", id: "build" } }],
+  } } }));
+  if (page.viewportSize()!.width < 500) await page.setViewportSize({ width: 320, height: 640 });
+  await page.goto(server.baseUrl);
+  const plan = page.locator("#session-list .continuation-badge").first();
+  const dialog = page.locator(".continuation-dialog");
+  const close = dialog.getByRole("button", { name: "Close plan details" });
+  for (goal of ["Fix the picker", "Migrate every billing account to the new payment provider without downtime ".repeat(2).trim(), "x".repeat(120)]) {
+    await plan.click();
+    await expect(dialog).toHaveAccessibleName(goal);
+    await expect(dialog.getByRole("button", { name: "Reject" })).toBeVisible();
+    await dialog.evaluate(el => { el.scrollTop = el.scrollHeight; });
+    const layout = await close.evaluate(el => {
+      const rect = (target: Element | Range) => target.getBoundingClientRect();
+      const center = (box: DOMRect) => ({ x: box.x + box.width / 2, y: box.y + box.height / 2 });
+      const text = document.createRange();
+      text.selectNodeContents(el.closest("dialog")!.querySelector("h2")!);
+      const box = rect(el);
+      return {
+        width: box.width, height: box.height, button: center(box), icon: center(rect(el.querySelector("svg") ?? el)),
+        firstLine: center(text.getClientRects()[0]!).y, titleRight: rect(text).right, left: box.left, right: box.right,
+        dialogRight: rect(el.closest("dialog")!).right, top: box.top, dialogTop: rect(el.closest("dialog")!).top,
+      };
+    });
+    expect(Math.min(layout.width, layout.height)).toBeGreaterThanOrEqual(44);
+    expect(Math.abs(layout.button.y - layout.firstLine)).toBeLessThanOrEqual(1);
+    expect(Math.abs(layout.icon.x - layout.button.x)).toBeLessThanOrEqual(0.5);
+    expect(Math.abs(layout.icon.y - layout.button.y)).toBeLessThanOrEqual(0.5);
+    expect(layout.titleRight).toBeLessThanOrEqual(layout.left);
+    expect(layout.right).toBeLessThanOrEqual(layout.dialogRight);
+    expect(layout.top).toBeGreaterThanOrEqual(layout.dialogTop); // Sticky while the records scroll.
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await expect(plan).toBeFocused();
+  }
+});
+
 test("plan UI load failure is visible and never submits a request", async ({ page }) => {
   let requests = 0;
   await page.route("**/api/sessions", route => route.fulfill({ json: { sessions: [{ name: "owner", triage: "idle",

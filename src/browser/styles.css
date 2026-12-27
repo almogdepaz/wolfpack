@@ -2496,15 +2496,21 @@ body:not(:has(#terminal-view.visible)) #workspace-restore,#workspace-restore[hid
 @media (max-width: 520px) {
   .app-dialog.continuation-dialog { margin: auto 0 0; max-height: calc(100dvh - max(12px, env(safe-area-inset-top))); border-radius: var(--radius-lg) var(--radius-lg) 0 0; padding-bottom: env(safe-area-inset-bottom); }
   .continuation-dialog .continuation-records { padding-inline: 12px; }
+  .continuation-dialog .continuation-header { padding-inline-start: 12px; }
 }
 .continuation-target { font: 13px/1.5 var(--font-ui); text-wrap: pretty; }
 .continuation-brief { display: grid; gap: 6px; margin-top: 8px; font: 14px/1.5 var(--font-ui); }
 .continuation-evidence { margin-top: 4px; padding-top: 10px; border-top: 1px solid var(--attn-line); font-size: 13px; }
 .continuation-evidence strong { display: block; color: var(--text-primary); font-weight: 600; }
 .continuation-evidence p { padding-top: 4px; }
-.continuation-header { position: sticky; z-index: 1; top: 0; display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 0 12px; padding: 12px 20px; background: var(--bg-surface); border-bottom: 1px solid var(--border); }
-.continuation-close { width: 44px; height: 44px; border: 0; border-radius: var(--radius-md); color: var(--text-secondary); background: transparent; font: 24px/1 var(--font-ui); cursor: pointer; }
-.continuation-close:hover { background: var(--bg-hover); }
+.continuation-header { position: sticky; z-index: 1; top: 0; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 0 8px; padding: 8px 8px 12px 20px; background: var(--bg-surface); border-bottom: 1px solid var(--border); }
+/* 10px + half of a 24px line centers the first title line on the 44px close control. */
+.continuation-header h2 { padding: 10px 0 2px; line-height: 24px; }
+.continuation-close { display: grid; place-items: center; width: 44px; height: 44px; padding: 0; border: 0; border-radius: var(--radius-md); color: var(--text-secondary); background: transparent; cursor: pointer; }
+.continuation-close .ui-icon { width: 20px; height: 20px; }
+.continuation-close:focus-visible { outline-offset: -2px; }
+@media (hover: hover) { .continuation-close:hover { color: var(--text-primary); background: var(--bg-hover); } }
+.continuation-close:active { color: var(--text-primary); background: var(--bg-pressed); }
 .continuation-status { grid-column: 1 / -1; font-size: 12px; }
 .continuation-records { border: 0; margin: 0; min-width: 0; display: grid; gap: 28px; padding: 16px 20px 20px; }
 .continuation-records:empty { display: none; }

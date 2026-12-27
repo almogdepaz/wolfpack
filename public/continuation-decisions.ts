@@ -276,7 +276,8 @@ export function showPlan(
     const heading = element("h2", "", multiple ? `${ids.length} plans` : "Plan details");
     heading.id = "continuation-heading";
     const header = element("header", "continuation-header");
-    const close = button("continuation-close", "×");
+    const close = button("continuation-close", "");
+    close.innerHTML = '<svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>';
     close.setAttribute("aria-label", "Close plan details");
     close.onclick = () => dialog.close();
     const status = element("p", "continuation-status"); status.setAttribute("role", "status");

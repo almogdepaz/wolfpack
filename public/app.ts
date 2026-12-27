@@ -11,7 +11,7 @@ import {
 } from "./app-state";
 
 import {
-  initGridDeps,
+  initGridDeps, acknowledgeGridSession,
   isGridActive,
   hasPreservedGrid, clearPreservedGrid, retireGridSessionsForMachine,
   retirePreservedGridSessionsForMachine,
@@ -140,7 +140,7 @@ import {
   saveSessionOrder,
   type SessionOrderIdentity,
 } from "./session-order";
-import { compareSessionAttention, orderTriageSessionRows, sessionAttention, sessionTriagePriorities } from "./session-triage";
+import { attentionFamilyRoots, compareSessionAttention, orderTriageSessionRows, sessionAttention, sessionTriagePriorities } from "./session-triage";
 import {
   bindSessionOrderEvents,
   type SessionOrderCardReference,
@@ -1635,49 +1635,29 @@ function showView(name: string, skipAnimation?: boolean, refreshSessions = true)
 
 // ── Sessions ──
 
-async function acknowledgeTerminalRuntimeState(sessionName: string, machineIdentity: string): Promise<void> {
-  const machineUrl = machineIdentity || "";
-  const group = state.lastSessionGroups.find((candidate) => (candidate.machine.url || "") === machineUrl);
-  const session = group?.sessions.find((candidate) => candidate.name === sessionName);
-  const sessionId = session && sessionIdentityId(session);
+/** Only acknowledge the observed machine, UUID and transition, never a reused display name. */
+async function acknowledgeRuntimeState(sessionId: string, machine = ""): Promise<void> {
+  const session = sessionGroup(machine)?.sessions.find(candidate => sessionIdentityId(candidate) === sessionId);
   const transitionSequence = session?.runtimeState?.transitionSequence;
-  if (!session?.runtimeState?.unseen || !sessionId || !Number.isInteger(transitionSequence) || transitionSequence < 1) return;
-
+  if (!session?.runtimeState?.unseen || !Number.isInteger(transitionSequence) || transitionSequence < 1) return;
   try {
-    const acknowledged = await api<AgentRuntimeStateAcknowledgementResponse>("/agent-runtime-state/ack", {
+    const { runtimeState } = await api<AgentRuntimeStateAcknowledgementResponse>("/agent-runtime-state/ack", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ sessionId, transitionSequence }),
-    }, machineUrl);
-    if (!acknowledged.runtimeState) throw new Error("runtime acknowledgement response omitted runtimeState");
-
-    state.lastSessionGroups = state.lastSessionGroups.map((candidate) => {
-      if ((candidate.machine.url || "") !== machineUrl) return candidate;
-      return {
-        ...candidate,
-        sessions: candidate.sessions.map((current) => current.name === sessionName
-          && sessionIdentityId(current) === sessionId
-          && current.runtimeState?.transitionSequence === transitionSequence
-          ? { ...current, runtimeState: acknowledged.runtimeState }
-          : current),
-      };
-    });
-    state.allSessions = state.allSessions.map((current) => current.machineUrl === machineUrl
-      && current.name === sessionName
-      && sessionIdentityId(current) === sessionId
-      && current.runtimeState?.transitionSequence === transitionSequence
-      ? { ...current, runtimeState: acknowledged.runtimeState }
-      : current);
-    state.lastSessionsHtml = "";
-    renderSessionListFromState();
-    renderSidebar();
-    if (state.drawerOpen) renderDrawerList();
+    }, machine, false);
+    if (runtimeState?.transitionSequence !== transitionSequence || runtimeState.unseen !== false) {
+      throw new Error("Unconfirmed runtime acknowledgement");
+    }
+    // A list request sent before this write may still return the unread transition.
+    if (machineSessionRefreshes.get(machine)?.promise) void refreshMachineSessions(machine, true);
+    state.lastSessionGroups = state.lastSessionGroups.map(group => (group.machine.url || "") === machine
+      ? { ...group, sessions: group.sessions.map(current =>
+        sessionIdentityId(current) === sessionId && current.runtimeState?.transitionSequence === transitionSequence
+          ? { ...current, runtimeState } : current) } : group);
+    renderSessionProjection();
   } catch (error: unknown) {
-    console.warn("[terminal] runtime transition acknowledgement failed", {
-      session: sessionName,
-      machine: machineUrl || "local",
-      error: errorMessage(error),
-    });
+    console.warn("Runtime transition acknowledgement failed", { sessionId, machine, error: errorMessage(error) });
   }
 }
 
@@ -1717,7 +1697,7 @@ function matchesSessionCardView(session: DelegationSessionLike): boolean {
   return sessionTier(session) === state.sessionCardView;
 }
 
-function sessionCardViewControlsHtml(): string {
+function syncSessionCardViewControls(): void {
   const counts = { need: 0, work: 0, idle: 0, fail: 0 };
   for (const group of state.lastSessionGroups) {
     if (!group.online) continue;
@@ -1727,24 +1707,18 @@ function sessionCardViewControlsHtml(): string {
       if (sessionNeedsYou(session)) counts.need++;
     }
   }
-  const button = (view: Exclude<SessionCardView, "all">, label: string, color = ""): string => {
-    const selected = state.sessionCardView === view;
-    return `<button type="button" class="session-card-view-button${selected ? " selected" : ""}" data-action="set-session-card-view" data-session-card-view="${view}" aria-pressed="${selected}" aria-label="${label} sessions" aria-description="${counts[view]} sessions">${label}<span class="n ${color}" data-count="${counts[view]}"></span></button>`;
-  };
-  return `<div class="seg session-card-view-filter" role="group" aria-label="Session view" aria-description="Select a status to filter. Press the selected status again to show all sessions.">${button(SESSION_CARD_VIEW.NEED, "Needs you", "a")}${button(SESSION_CARD_VIEW.WORK, "Working", "g")}${button(SESSION_CARD_VIEW.IDLE, "Idle")}${button(SESSION_CARD_VIEW.FAIL, "Failed", "r")}</div>`;
-}
-
-function syncSessionCardViewControls(): void {
-  document.querySelectorAll<HTMLButtonElement>("[data-session-card-view]").forEach((button) => {
-    const selected = button.dataset.sessionCardView === state.sessionCardView;
+  for (const button of document.querySelectorAll<HTMLButtonElement>(".session-card-view-button")) {
+    const view = button.dataset.sessionCardView as keyof typeof counts;
+    const selected = view === state.sessionCardView;
     button.classList.toggle("selected", selected);
     button.setAttribute("aria-pressed", String(selected));
-  });
+    button.setAttribute("aria-description", counts[view] + " sessions");
+    button.querySelector<HTMLElement>(".n")!.dataset.count = String(counts[view]);
+  }
 }
 
 function setSessionCardView(view: SessionCardView): void {
   setState({ sessionCardView: state.sessionCardView === view ? SESSION_CARD_VIEW.ALL : view, lastSessionsHtml: "" });
-  syncSessionCardViewControls();
   renderSessionListFromState();
   renderSidebar();
 }
@@ -1782,7 +1756,7 @@ function sidebarDelegationToggleHtml(row: DelegationSessionRow<DelegationSession
   return `<button type="button" class="delegation-sidebar-toggle descendant-${status}${expanded ? " expanded" : ""}" data-action="delegation-toggle" data-delegation-key="${escAttr(key)}" aria-expanded="${expanded ? "true" : "false"}" aria-label="${escAttr(accessibleLabel)}" title="${escAttr(accessibleLabel)}"><span class="delegation-sidebar-toggle-icon" aria-hidden="true"></span><span>${esc(visibleLabel)}</span></button>`;
 }
 
-function visibleDelegationRows(rows: readonly DelegationSessionRow<DelegationSessionLike>[], machineUrl: string): DelegationSessionRow<DelegationSessionLike>[] {
+function visibleDelegationRows(rows: readonly DelegationSessionRow<DelegationSessionLike>[], machineUrl: string, attention = false): DelegationSessionRow<DelegationSessionLike>[] {
   const renderedSessionIds = new Set(rows.map(row => sessionIdentityId(row.session)).filter((id): id is string => id !== null));
   const hiddenSessionIds = new Set<string>();
   const visibleRows: DelegationSessionRow<DelegationSessionLike>[] = [];
@@ -1794,7 +1768,8 @@ function visibleDelegationRows(rows: readonly DelegationSessionRow<DelegationSes
       && parentId !== undefined
       && renderedSessionIds.has(parentId)
       && !expandedSidebarDelegationParents.has(sidebarDelegationParentKey(machineUrl, parentId));
-    if (hiddenByAncestor || hiddenByCollapsedParent) {
+    // An actionable child stays visible and controls its own subtree even under a collapsed parent.
+    if ((hiddenByAncestor || hiddenByCollapsedParent) && !(attention && promotedSection(row.session))) {
       if (sessionId) hiddenSessionIds.add(sessionId);
       continue;
     }
@@ -1853,15 +1828,7 @@ function renderSessionSurface(surface: SessionSurface, list: HTMLElement, html: 
 }
 
 function renderSessionListFromState(): void {
-  const controls = sessionCardViewControlsHtml();
-  for (const id of ["dashboard-session-filter", "sidebar-session-filter"]) {
-    const filter = document.getElementById(id);
-    if (filter && filter.innerHTML !== controls) {
-      const focusedView = filter.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.sessionCardView : undefined;
-      filter.innerHTML = controls;
-      if (focusedView) filter.querySelector<HTMLButtonElement>(`[data-session-card-view="${focusedView}"]`)?.focus({ preventScroll: true });
-    }
-  }
+  syncSessionCardViewControls();
   const online = state.lastSessionGroups.filter(group => group.online);
   const sessions = online.flatMap(group => group.sessions);
   const machineCount = document.getElementById("online-machine-count");
@@ -2063,14 +2030,14 @@ function renderDashboardSessionCardHtml(
   row: DelegationSessionRow<DelegationSessionLike>,
   machineUrl: string,
   rowIndex: number,
-  collapsible: boolean,
   machineName?: string,
+  nested = false,
 ): string {
   const s = row.session;
   const pinned = machineName !== undefined;
   const tier = sessionTier(s);
   const ui = sessionChooserUi(s, machineUrl);
-  const grouping = pinned ? { className: "", dataAttribute: "" } : delegationCardAttributes(row);
+  const grouping = pinned ? { className: nested ? " sub-session-card" : "", dataAttribute: "" } : delegationCardAttributes(row);
   const ordering = sessionOrderCardHtml(row, machineUrl, pinned);
   const chip = pinned ? `<span class="machine-chip">${esc(machineName)}</span>` : "";
   // An attention row opens its brief, so it needs a separate one-click Open. A failed Inbox
@@ -2082,7 +2049,7 @@ function renderDashboardSessionCardHtml(
     ${reviewable ? open("card-open", "review-session", `Review ${s.name} on ${machineName}`, inbox ? "" : " disabled") : open("card-open", "open-session", `Open ${s.name}`)}
     ${harnessIconHtml(s.identity?.agentKind)}
     <div class="card-info">
-      <div class="card-name"><span class="card-name-text">${esc(s.name)}</span>${chip}${collapsible ? sidebarDelegationToggleHtml(row, machineUrl) : ""}</div>
+      <div class="card-name"><span class="card-name-text">${esc(s.name)}</span>${chip}${sidebarDelegationToggleHtml(row, machineUrl)}</div>
       ${pinned ? "" : delegationParentMissingHtml(row)}
       <div class="card-preview"></div>
       <div class="card-meta"><span class="status st-${tier}" title="${escAttr(ui.title)}">${sessionStatusContent(s, machineUrl)}</span>${continuationBadgeHtml(s.continuation, machineUrl, sessionIdentityId(s) ?? s.name)}${activityHtml(s)}</div>
@@ -2094,13 +2061,24 @@ function renderDashboardSessionCardHtml(
 }
 
 function renderAttentionHtml(groups: typeof state.lastSessionGroups): string {
-  const promoted = groups.filter(group => group.online).flatMap(group =>
-    sessionOrderRows(group.sessions, group.machine.url || "")
-      .map(row => ({ row, machine: group.machine, section: promotedSection(row.session) })),
-  ).sort((left, right) => compareSessionAttention(left.row.session, right.row.session));
+  const query = (document.getElementById("dashboard-search") as HTMLInputElement | null)?.value.trim();
+  // A family follows its most urgent promoted member. Collapse hides only its contextual members.
+  const families = groups.filter(group => group.online).flatMap(group => {
+    const machine = group.machine;
+    const rows = sessionOrderRows(group.sessions, machine.url || "");
+    const roots = attentionFamilyRoots(rows, promotedSection);
+    return rows.filter(root => roots.get(root) === root).map(root => {
+      const members = rows.filter(row => roots.get(row) === root);
+      const lead = members.map(row => row.session).filter(session => promotedSection(session)).sort(compareSessionAttention)[0]!;
+      const shown = query ? members : visibleDelegationRows(members, machine.url || "", true);
+      const visible = shown.filter(row => matchesSessionCardView(row.session));
+      return { machine, root, visible, lead, section: promotedSection(lead) };
+    });
+  }).sort((left, right) => compareSessionAttention(left.lead, right.lead));
   const sectionHtml = (section: "need" | "review", label: string, className: string, dot: string): string => {
-    const cards = promoted.filter(item => item.section === section).map(({ row, machine }, index) =>
-      renderDashboardSessionCardHtml(row, machine.url || "", index, false, machine.name)).join("");
+    const cards = families.filter(family => family.section === section).flatMap(({ machine, root, visible }) => visible.map(row =>
+      ({ row, machine, nested: row !== root }))).map(({ row, machine, nested }, index) =>
+      renderDashboardSessionCardHtml(row, machine.url || "", index, machine.name, nested)).join("");
     return cards && `<section class="machine-group attention ${className}" aria-label="${label}"><h2 class="machine-header needs-you-header"><span class="dot ${dot}" aria-hidden="true"></span>${label}</h2><div class="machine-group-body">${cards}</div></section>`;
   };
   const html = sectionHtml("need", "Needs you", "needs-you", "yellow") + sectionHtml("review", "Ready to review", "ready-review", "blue");
@@ -2120,7 +2098,7 @@ function sessionLabelGroupsHtml(inventory: readonly DelegationSessionLike[], row
     const visible = query ? group.rows : visibleDelegationRows(group.rows, machine);
     const cards = visible.map((row, index) => surface === "drawer"
       ? drawerItemHtml(row, machine)
-      : surface === "sidebar" ? sidebarCardHtml(row, machine) : renderDashboardSessionCardHtml(row, machine, index, true)).join("");
+      : surface === "sidebar" ? sidebarCardHtml(row, machine) : renderDashboardSessionCardHtml(row, machine, index)).join("");
     const count = group.rows.length;
     const header = named ? `<button type="button" class="session-group-toggle" aria-description="${count} ${count === 1 ? "session" : "sessions"}" data-group-key="${escAttr(key)}"${filtering ? ' disabled title="Expanded while filtering"' : ""} aria-expanded="${!collapsed}" aria-controls="${escAttr(bodyId)}" aria-label="${collapsed ? "Expand" : "Collapse"} ${escAttr(label)}"><span class="machine-collapse-chevron" aria-hidden="true"></span><span class="session-group-name">${esc(label)}</span><small data-count="${count}"></small></button>` : group.kind === "group" ? "" : `<div class="group-status">${esc(label)}</div>`;
     return `<section class="session-label-group" data-group="${escAttr(group.label ?? "")}" data-group-kind="${group.kind}" data-machine="${escAttr(machine)}">${header}<div id="${escAttr(bodyId)}" class="session-label-body"${surface === "drawer" ? ` role="list" aria-label="${escAttr(label)}"` : ""}${collapsed ? " hidden inert" : ""}>${cards}</div></section>`;
@@ -2158,13 +2136,14 @@ function renderMachineGroupHtml(g, multiMachine, surface: MachineGroupSurface, i
   if (g.pending) {
     bodyHtml = `<div class="${surface === "sidebar" ? "sidebar-conn-status" : "group-status"}">Connecting...</div>`;
   } else if (g.online) {
-    const rows = g.sessions.length ? sessionOrderRows(g.sessions, machineKey)
-      .filter(row => matchesSessionCardView(row.session)) : [];
+    const ordered = g.sessions.length ? sessionOrderRows(g.sessions, machineKey) : [];
+    const rows = ordered.filter(row => matchesSessionCardView(row.session));
     if (!rows.length && state.sessionCardView !== SESSION_CARD_VIEW.ALL) {
       bodyHtml = idleSessionEmptyHtml();
     } else if (rows.length) {
-      // Count all matches above, but show each dashboard card in only one section.
-      const regular = surface === "main" ? rows.filter(row => !promotedSection(row.session)) : rows;
+      // Count all matches above, but show each dashboard card in only one section, with its family.
+      const claimed = surface === "main" ? attentionFamilyRoots(ordered, promotedSection) : new Map();
+      const regular = rows.filter(row => !claimed.has(row));
       bodyHtml = sessionLabelGroupsHtml(g.sessions, regular, machineKey, surface);
     } else if (surface !== "sidebar") {
       bodyHtml = zeroSessionOnboardingHtml(machineKey);
@@ -2291,6 +2270,7 @@ function openDelegationGrid(rootSession: string, machineUrl = ""): void {
   showView("terminal", true);
   revealWorkspaceTerminals();
   renderDelegationGridCells();
+  acknowledgeGridSession(state.delegationGridSessions[0]);
   renderSidebar();
 }
 
@@ -2444,13 +2424,17 @@ function reconcileMachineSessionGroups(): void {
   publishSessionProjection();
 }
 
-function publishSessionProjection(): void {
+function renderSessionProjection(): void {
   state.allSessions = state.lastSessionGroups.flatMap(group => group.online
     ? group.sessions.map(session => ({ ...session, machineUrl: group.machine.url, machineName: group.machine.name }))
     : []);
   renderSessionListFromState();
   renderSidebar();
   if (state.drawerOpen) renderDrawerList();
+}
+
+function publishSessionProjection(): void {
+  renderSessionProjection();
   syncDelegationWorkspace();
   refreshOpenPlan?.(state.allSessions);
   checkStateTransitions(state.lastSessionGroups);
@@ -3970,7 +3954,9 @@ function createTerminalBootstrapController(
       handleTerminalOpened(entry, wasReconnect);
       if (acknowledgementAttempted) return;
       acknowledgementAttempted = true;
-      void acknowledgeTerminalRuntimeState(session, machine);
+      if (isVisibleSingleTerminal(entry) && state.termTarget?.sessionId) {
+        void acknowledgeRuntimeState(state.termTarget.sessionId, machine);
+      }
     },
     onPtyReady: () => handleTerminalPtyReady(entry),
     onScrollLockChange: locked => container.toggleAttribute("data-scrollback", locked),
@@ -4053,6 +4039,7 @@ function showPooledTerminal(key: TerminalPoolKey): boolean {
   if (!entry || !controller) return false;
   const trace = __wfTraceGet(key.session, key.machine);
   __wfTraceEvent(trace, "pool.show", { connected: controller.isConnected });
+  if (controller.isConnected && state.termTarget?.sessionId) void acknowledgeRuntimeState(state.termTarget.sessionId, key.machine);
   const container = entry.element;
   state.terminalController = controller;
   container.style.display = "block";
@@ -6349,6 +6336,7 @@ initGridDeps({
   createPtyTerminalController, createConflictOverlay,
   sessionIdFor: (session, machine) => pinnedSessionInspectionTarget(session, machine)?.sessionId ?? null,
   termTarget: () => state.termTarget,
+  acknowledge: acknowledgeRuntimeState,
   inspectSession,
   showNotice: (title, message) => { void showAppDialog({ title, message, confirmLabel: "Close", cancelLabel: null }); },
   canUseWasmTerminal,
@@ -6401,6 +6389,7 @@ importBundle<typeof import("./inbox")>("inbox").then(module => {
     snapshot: (id, machine, signal) => requestSnapshot(id, machine, signal, false),
     inspect: (target, invoker) => sessionInspector.open(target, invoker),
     open: openSession,
+    acknowledge: acknowledgeRuntimeState,
     refresh: loadSessions,
   });
 }).catch(error => {
@@ -6521,9 +6510,9 @@ window.addEventListener("pagehide", event => {
 void extensionHost?.refresh();
 
 initSettings();
-for (const id of ["dashboard-session-filter", "sidebar-session-filter"]) {
-  document.getElementById(id)!.innerHTML = sessionCardViewControlsHtml();
-}
+// Keep both filter bars mounted so changes in the queue never replace a focused button.
+document.getElementById("sidebar-session-filter")!.append(document.querySelector(".session-card-view-filter")!.cloneNode(true));
+syncSessionCardViewControls();
 purgeLegacyTerminalRecoverySnapshots();
 renderCmdPalette();
 initSidebar(); // Init sidebar early so pin/expand/hover handlers are ready
