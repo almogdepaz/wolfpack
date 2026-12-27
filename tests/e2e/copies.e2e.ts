@@ -49,6 +49,10 @@ test("a copy starts from the files that were shown and changes the project only 
     }
   });
   await page.goto(`${server.baseUrl}/copies.html`);
+  await expect(page.locator("#copies")).toContainText("No copies.");
+  await expect(page.locator("#new")).toBeHidden();
+  await page.getByRole("link", { name: "New copy" }).click();
+  await expect(page.getByRole("heading", { name: "New isolated copy" })).toBeVisible();
   await page.getByLabel("Machine").selectOption("sgt");
   await expect(page.getByLabel("Project")).toHaveValue("botwash");
   const form = page.locator("#new");
@@ -60,17 +64,25 @@ test("a copy starts from the files that were shown and changes the project only 
   await form.getByRole("checkbox", { name: /docs/ }).check();
   await expect(form.getByText("Skills for Pi: tdd, docs")).toBeVisible();
   if (process.env.WOLFPACK_COPIES_SHOT) await page.screenshot({ path: `${process.env.WOLFPACK_COPIES_SHOT}-skills-${test.info().project.name}.png`, fullPage: true });
-  const start = page.getByRole("button", { name: "Start Pi in a copy" });
+  const start = page.getByRole("button", { name: "Start Pi" });
   await start.click();
   await expect(form.getByRole("status")).toContainText("Review the list again");
   await expect(start).toBeEnabled();
   await start.click();
-  await expect(form.getByRole("status")).toContainText("The copy is ready below, but the session did not start");
+  await expect(form.getByRole("status")).toContainText("The copy was made, but the session did not start: Restricted Pi is unavailable.");
+  // Trying again uses that copy; it does not make a second one.
+  const creations = () => calls.filter(([name]) => name === "sgt copies/create").length;
+  const before = creations();
+  await start.click();
+  await expect.poll(() => calls.filter(([name]) => name === "here create").length).toBe(2);
+  await expect(start).toBeEnabled();
+  expect(creations()).toBe(before);
   expect(calls.filter(([name]) => name === "sgt copies/create").at(-1)?.[1]).toEqual({ project: "botwash", fingerprint: "second", machine: "optimusprime" });
-  expect(calls.filter(([name]) => name === "here copies/skills")).toEqual([["here copies/skills", { id, names: "tdd,docs" }]]);
+  expect(calls.find(([name]) => name === "here copies/skills")).toEqual(["here copies/skills", { id, names: "tdd,docs" }]);
   expect(calls).toContainEqual(["here chatgpt", { action: "launch", copy: id, model: "gpt-test", confirm: true, profile: "personal" }]);
   expect(calls).toContainEqual(["here create", { projectDir: "/x/work", cmd: "pi", restricted: true, chatgptApproval: "approval", sessionName: "botwash-copy-1111" }]);
 
+  await page.getByRole("link", { name: "← All copies" }).click();
   await page.locator("#copies section").getByRole("link", { name: "Review changes" }).click();
   await expect(page).toHaveURL(new RegExp(`review=${id}`));
   await expect(page.getByRole("heading", { name: "botwash" })).toBeVisible();
@@ -285,14 +297,12 @@ test("late answers cannot change the choice on screen, and a launch uses what wa
       default: return reply({ ok: true });
     }
   });
-  await page.goto(`${server.baseUrl}/copies.html`);
-  const start = page.getByRole("button", { name: "Start Pi in a copy" });
-  const again = page.getByRole("button", { name: "Start Pi", exact: true });
+  await page.goto(`${server.baseUrl}/copies.html?new`);
+  const start = page.getByRole("button", { name: "Start Pi" });
   await expect(page.locator("#sent")).toContainText("x<U+202E>txt.exe");
-  await expect(again).toBeDisabled();
   await expect(start).toBeDisabled();
   held.models!();
-  await expect(again).toBeEnabled();
+  await expect(start).toBeEnabled();
   await page.getByLabel("Machine").selectOption("slow");
   await expect.poll(() => Boolean(held.projects)).toBe(true);
   await expect(start).toBeDisabled();
@@ -309,7 +319,6 @@ test("late answers cannot change the choice on screen, and a launch uses what wa
   await page.getByLabel("Project").selectOption("other");
   await expect.poll(() => calls.at(-1)).toEqual({ project: "other" });
   await expect(start).toBeDisabled();
-  await expect(again).toBeDisabled();
   held.create!();
   await expect(page.locator("#new-status")).toContainText("stop here");
   expect(calls.find(call => call.action === "launch")).toEqual({ action: "launch", copy: id, model: "first", confirm: true, profile: "personal" });
@@ -328,22 +337,28 @@ test("late answers cannot change the choice on screen, and a launch uses what wa
   await expect(page.getByLabel("Project")).toHaveValue("late");
   await expect(start).toBeEnabled();
 
-  // Starting Pi in an existing copy also blocks every other start until it ends.
-  await page.getByLabel("Machine").selectOption("");
-  await expect(start).toBeEnabled();
-  delete held.launch;
+  // An existing copy: only what is still open, and one launch at a time.
+  delete held.launch; delete held.models;
   slowLaunch = true;
+  await page.goto(`${server.baseUrl}/copies.html`);
+  await page.getByRole("link", { name: "Start Pi" }).click();
+  await expect(page.getByRole("heading", { name: "Continue in the copy of app" })).toBeVisible();
+  for (const label of ["Machine", "Project"]) await expect(page.getByLabel(label)).toBeHidden();
+  await expect(start).toBeDisabled();
+  await expect.poll(() => Boolean(held.models)).toBe(true);
+  held.models!();
   const launches = () => calls.filter(call => call.action === "launch").length;
-  const before = launches();
-  await again.click();
+  const before = launches(), copiesMade = calls.filter(call => "fingerprint" in call).length;
+  await start.click();
   await expect.poll(() => Boolean(held.launch)).toBe(true);
-  await page.getByLabel("Project").selectOption("other");
-  await expect.poll(() => calls.at(-1)).toEqual({ project: "other" });
-  await expect(again).toBeDisabled();
   await expect(start).toBeDisabled();
   held.launch!();
-  await expect(again).toBeEnabled();
-  expect(launches()).toBe(before + 1);
+  await expect(page.locator("#new-status")).toHaveText("stop here");
+  await expect(start).toBeEnabled();
+  expect([launches(), calls.filter(call => "fingerprint" in call).length]).toEqual([before + 1, copiesMade]);
+  await page.goto(`${server.baseUrl}/copies.html?start=${crypto.randomUUID()}`);
+  await expect(page.locator("#copies")).toContainText("This copy no longer exists.");
+  await expect(page.locator("#new")).toBeHidden();
 });
 
 /** The terminal app and the copies page on one server, with this project picked in the picker. */
@@ -368,7 +383,7 @@ async function pickerRoutes(page: Page, { copies = true, name = "app-2" } = {}):
       case "copies/create": return reply({ id, commit: "c", dependencies: "installed" });
       case "copies/folder": return reply({ projectDir: "/x/work" });
       case "copies/skills": return reply({ skills: [] });
-      case "copies": return reply({ copies: [], supported: true, enabled: copies });
+      case "copies": return reply({ copies: [{ id: "22222222-2222-4333-8444-555555555555", project: "someone-else", createdAt: 1 }], supported: true, enabled: copies });
       case "create": return reply({ error: "stop here" }, 503);
       case "chatgpt": return reply(body?.action === "models" ? { profile: "personal", models: ["gpt-test"] } : { id: "approval" });
       default: return reply({ ok: true });
@@ -394,11 +409,15 @@ test("once turned on, the new session page offers an isolated copy and keeps the
   await card.click();
 
   await expect(page).toHaveURL(/copies\.html/);
-  await expect(page.getByLabel("Project")).toHaveValue("app");
+  // Only this one: the project is the title, and other copies are not in the way.
+  await expect(page.getByRole("heading", { name: "Isolated copy of app" })).toBeVisible();
+  for (const label of ["Machine", "Project"]) await expect(page.getByLabel(label)).toBeHidden();
+  await expect(page.locator("#copies")).toBeHidden();
+  await expect(page.locator("main")).not.toContainText("Review changes");
   await expect(page.getByLabel("Session name")).toHaveValue("fix-login");
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   if (process.env.WOLFPACK_COPIES_SHOT) await page.screenshot({ path: `${process.env.WOLFPACK_COPIES_SHOT}-form-${test.info().project.name}.png` });
-  await page.getByRole("button", { name: "Start Pi in a copy" }).click();
+  await page.getByRole("button", { name: "Start Pi" }).click();
   await expect(page.locator("#new-status")).toContainText("stop here");
   expect(calls.find(call => call.action === "copies/create")).toMatchObject({ project: "app" });
   expect(calls.find(call => call.action === "create")).toMatchObject({ sessionName: "fix-login" });
@@ -417,7 +436,7 @@ test("an isolated copy can be made of a browsed folder and of another machine's 
   const calls = await pickerRoutes(page);
   await page.goto(`${server.baseUrl}/copies.html?${new URLSearchParams({ project: "my app", projectDir: "/srv/work/my app", name: "my-app" })}`);
   await expect(page.getByLabel("Project")).toHaveValue("/srv/work/my app");
-  await page.getByRole("button", { name: "Start Pi in a copy" }).click();
+  await page.getByRole("button", { name: "Start Pi" }).click();
   await expect(page.locator("#new-status")).toContainText("stop here");
   for (const action of ["copies/preview", "copies/create"]) {
     const call = calls.find(candidate => candidate.action === action)!;
@@ -427,17 +446,18 @@ test("an isolated copy can be made of a browsed folder and of another machine's 
   await expect(page.locator("#agent-list").getByRole("link", { name: /Isolated copy/ })).toHaveAttribute("href", /projectDir=%2Fsrv%2Fwork%2Fmy\+app/);
 
   await page.goto(`${server.baseUrl}/copies.html?${new URLSearchParams({ machine: "https://sgt.example.ts.net", project: "far" })}`);
-  await expect(page.getByLabel("Machine")).toHaveValue("sgt");
-  await expect(page.getByLabel("Project")).toHaveValue("far");
-  await expect(page.getByRole("button", { name: "Start Pi in a copy" })).toBeEnabled();
+  await expect(page.getByRole("heading", { name: "Isolated copy of far from sgt" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Start Pi" })).toBeEnabled();
   expect(calls.at(-1)).toMatchObject({ remote: true, project: "far" });
   // A machine or project that is gone is said, never replaced by another one.
   await page.goto(`${server.baseUrl}/copies.html?${new URLSearchParams({ project: "gone" })}`);
   await expect(page.locator("#sent")).toContainText("gone is not in the list. Choose a project.");
-  await expect(page.getByRole("button", { name: "Start Pi in a copy" })).toBeDisabled();
+  await expect(page.getByLabel("Project")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Start Pi" })).toBeDisabled();
   await page.goto(`${server.baseUrl}/copies.html?${new URLSearchParams({ machine: "https://away.example.ts.net", project: "app" })}`);
   await expect(page.locator("#sent")).toContainText("away is not reachable");
-  await expect(page.getByRole("button", { name: "Start Pi in a copy" })).toBeDisabled();
+  await expect(page.getByLabel("Machine")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Start Pi" })).toBeDisabled();
 });
 
 test("the picker offers no isolated copy where there is none, or for a project that does not exist yet", async ({ page }) => {
@@ -495,6 +515,8 @@ test("Settings turns isolated copies on and off for this machine", async ({ page
   // Off: the copies page keeps its list but offers nothing new.
   await page.goto(`${server.baseUrl}/copies.html`);
   await expect(page.getByText("Isolated copies are turned off on this machine.")).toBeVisible();
+  await expect(page.getByRole("link", { name: "New copy" })).toHaveCount(0);
+  await page.goto(`${server.baseUrl}/copies.html?project=app`);
   await expect(page.locator("#new")).toBeHidden();
   await expect(page.getByRole("link", { name: "Turn them on in Settings" })).toHaveAttribute("href", "/#settings-copies");
   supported = false;
@@ -525,12 +547,12 @@ test("a copy can hold a shell instead of Pi, or beside it", async ({ page }) => 
   await page.goto(`${server.baseUrl}/copies.html?${new URLSearchParams({ project: "app", name: "look" })}`);
   await expect(page.getByLabel("Start with")).toHaveValue("shell");
   await expect(page.locator("#cost")).toHaveText("The shell has no network and cannot see your home folder.");
-  await page.getByRole("button", { name: "Open a shell in a copy" }).click();
+  await page.getByRole("button", { name: "Open a shell" }).click();
   await expect(page.locator("#new-status")).toContainText("stop here");
   expect(calls.filter(([action]) => /create|shell|skills/.test(action))).toEqual([["copies/create", { project: "app", fingerprint: "f" }], ["copies/shell", { id, name: "look" }]]);
 
   copies = [{ id, project: "app", createdAt: 1, session: { name: "app-copy", id: "p1", working: true } }];
-  await page.reload();
+  await page.getByRole("link", { name: "All copies" }).click();
   await page.getByRole("button", { name: "New shell" }).click();
   await expect.poll(() => calls.at(-1)).toEqual(["copies/shell", { id }]);
   copies = [{ id, project: "app", createdAt: 1, session: { name: "app-copy", id: "p1", working: true }, shells: [{ name: "app-shell", id: "s1" }] }];
@@ -567,7 +589,7 @@ test("Pi can use a model of the owner's own Pi, after saying what it costs", asy
   await expect(page.locator("#cost")).toHaveText("What Pi reads is sent to ChatGPT and counts toward your plan.");
   await choice.selectOption({ label: "Pi · Claude <b>Opus</b>" });
   await expect(page.locator("#cost")).toHaveText(words);
-  await page.getByRole("button", { name: "Start Pi in a copy" }).click();
+  await page.getByRole("button", { name: "Start Pi" }).click();
   await expect(page.locator("#new-status")).toContainText("stop here");
   expect(calls.find(call => call.action === "copies/pi")).toEqual({ action: "copies/pi", id, provider: "anthropic", model: "claude/opus", name: "try-claude" });
   // No ChatGPT approval is made for it.

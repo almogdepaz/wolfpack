@@ -27,16 +27,14 @@ let preview: Preview | undefined;
 let profile: string | undefined;
 /** A copy is being made; nothing may start another one meanwhile. */
 let busy = false;
-/** "Start Pi" buttons of existing copies. */
-let launchers: HTMLButtonElement[] = [];
-
+/** The copy that Start uses: an existing one, or the one just made when its session did not start. */
+let made: { id: string; project: string } | undefined;
 
 const options = (select: HTMLSelectElement, values: readonly (readonly [string, string])[]) =>
   select.replaceChildren(...values.map(([value, label]) => el("option", { value, textContent: label })));
 const ready = () => {
-  start.disabled = busy || !preview || !model.value;
-  for (const launcher of launchers) launcher.disabled = busy || !model.value || model.value === SHELL;
-  start.textContent = model.value === SHELL ? "Open a shell in a copy" : "Start Pi in a copy";
+  start.disabled = busy || !(preview || made) || !model.value;
+  start.textContent = model.value === SHELL ? "Open a shell" : "Start Pi";
   cost.textContent = model.value === SHELL ? "The shell has no network and cannot see your home folder." : costs.get(providerOf(model.value)) ?? "";
 };
 
@@ -44,6 +42,18 @@ const ready = () => {
 let choice = 0;
 /** What the owner picked on the new session page; only the first lists use it. */
 const params = new URLSearchParams(location.search);
+/**
+ * One job per page: start in a new copy (`?project=` from the new session page, or `?new`), start in an existing
+ * one (`?start=ID`), review one (`?review=ID`), or, without any of these, see all copies.
+ */
+const existing = params.get("start");
+const starting = existing !== null || params.has("project") || params.has("new");
+/** The project was chosen on the page before, so it is the title here, not a question. */
+function showProject(): void {
+  const name = project.value.split("/").at(-1);
+  field("where").hidden = params.has("project") && !!name;
+  document.title = field("title").textContent = params.has("project") && name ? `Isolated copy of ${visible(name)}${machine.value ? ` from ${machine.value}` : ""}` : "New isolated copy";
+}
 let picked = { project: params.get("projectDir") || params.get("project") || "" };
 /** A browsed folder is a full path; any other project is a name. */
 const target = (value: string) => value.startsWith("/") ? { projectDir: value } : { project: value };
@@ -51,11 +61,12 @@ const target = (value: string) => value.startsWith("/") ? { projectDir: value } 
 function chooseAgain(select: HTMLSelectElement, text: string): void {
   select.prepend(el("option", { value: "", textContent: "Choose…", disabled: true, selected: true }));
   field("sent").replaceChildren(el("p", { className: "warn", textContent: text }));
+  showProject();
 }
 async function loadProjects(): Promise<void> {
   const current = ++choice;
   const sent = field("sent");
-  preview = undefined;
+  preview = made = undefined;
   options(project, []);
   sent.replaceChildren(el("p", { className: "soft", textContent: "Loading projects…" }));
   ready();
@@ -67,7 +78,7 @@ async function loadProjects(): Promise<void> {
     options(project, [...(wanted.startsWith("/") ? [wanted] : []), ...projects].map(name => [name, name]));
     if (wanted) project.value = wanted;
     if (wanted && project.value !== wanted) chooseAgain(project, `${visible(wanted)} is not in the list. Choose a project.`);
-    else if (project.value) await loadPreview();
+    else if (project.value) { showProject(); await loadPreview(); }
     else sent.replaceChildren(el("p", { className: "soft", textContent: "No projects on this machine." }));
   } catch (error) { if (current === choice) sent.replaceChildren(el("p", { className: "warn", textContent: message(error) })); }
 }
@@ -77,7 +88,7 @@ async function loadPreview(): Promise<void> {
   if (!project.value) return;
   const current = ++choice;
   const sent = field("sent");
-  preview = undefined;
+  preview = made = undefined;
   ready();
   sent.replaceChildren(el("p", { className: "soft", textContent: "Checking for uncommitted files…" }));
   try {
@@ -97,14 +108,7 @@ async function loadPreview(): Promise<void> {
   ready();
 }
 
-/** One launch at a time, from either kind of Start button. */
-async function exclusively(action: () => Promise<void>): Promise<void> {
-  busy = true;
-  ready();
-  try { await action(); } finally { busy = false; ready(); }
-}
-
-/** Skills for the next new copy; undefined until the owner changes the usual ones. */
+/** Undefined until the owner changes the shown choice. */
 let skills: string[] | undefined;
 const saveSkills = (id: string, names: readonly string[]) => call("/copies/skills", { id, names: names.join(",") });
 
@@ -133,29 +137,34 @@ async function openPi(copy: Pick<Copy, "id" | "project">, account: { choice: str
 field("new").addEventListener("submit", event => {
   event.preventDefault();
   const shown = preview;
-  if (!shown || start.disabled) return;
+  if (start.disabled) return;
   // What the owner saw when pressing Start; the form can change while the copy is made.
-  const [name, source, account, chosen, sessionName] = [project.value, machine.value, { choice: model.value, profile }, skills, nameInput.value.trim()];
-  status.className = "soft";
-  status.textContent = "Copying the project and installing its packages…";
-  void exclusively(async () => {
-    const here = field("host").dataset.name;
-    let made: { id: string; dependencies: string } | undefined;
+  const [name, source, account, chosen, sessionName, wanted] = [project.value, machine.value, { choice: model.value, profile }, skills, nameInput.value.trim(), choice];
+  const say = (text: string, className = "soft") => Object.assign(status, { className, textContent: text });
+  busy = true;
+  ready();
+  void (async () => {
+    let copy = made;
     try {
-      made = await call("/copies/create", { ...target(name), fingerprint: shown.fingerprint, ...(source && here && { machine: here }) }, source, LONG_MS);
-      status.textContent = made!.dependencies === "failed" ? "The packages could not be installed; starting without them…" : "Starting…";
-      if (account.choice === SHELL) return await openShell(made!.id, sessionName);
-      if (chosen) await saveSkills(made!.id, chosen);
-      await openPi({ id: made!.id, project: name.split("/").at(-1)! }, account, sessionName);
+      if (!copy) {
+        say("Copying the project and installing its packages…");
+        const here = field("host").dataset.name;
+        const { id, dependencies } = await call<{ id: string; dependencies: string }>("/copies/create", { ...target(name), fingerprint: shown!.fingerprint, ...(source && here && { machine: here }) }, source, LONG_MS);
+        copy = { id, project: name.split("/").at(-1)! };
+        say(dependencies === "failed" ? "The packages could not be installed; starting without them…" : "Starting…");
+      } else say("Starting…");
+      if (account.choice === SHELL) return await openShell(copy.id, sessionName);
+      if (chosen) await saveSkills(copy.id, chosen);
+      await openPi(copy, account, sessionName);
     } catch (error) {
-      status.className = "warn";
-      status.textContent = made ? `The copy is ready below, but the session did not start: ${message(error)}` : message(error);
-      await Promise.all([loadPreview(), loadCopies()]);
-    }
-  });
+      say(copy && !existing ? `The copy was made, but the session did not start: ${message(error)}` : message(error), "warn");
+      // Another choice meanwhile has its own files to show. Start again uses the copy that was made, not a second one.
+      if (choice === wanted) { if (copy) made = copy; else await loadPreview(); }
+    } finally { busy = false; ready(); }
+  })();
 });
 
-function copyCard(copy: Copy): HTMLElement {
+function copyCard(copy: Copy, offers: boolean): HTMLElement {
   const note = el("p", { role: "status" });
   const button = (label: string, action: () => Promise<void>) => {
     const node = el("button", { type: "button", textContent: label });
@@ -163,41 +172,53 @@ function copyCard(copy: Copy): HTMLElement {
       node.disabled = true;
       note.className = "soft";
       note.textContent = "Working…";
-      action().then(() => { note.textContent = ""; }, error => { note.className = "warn"; note.textContent = message(error); }).finally(() => { node.disabled = false; ready(); });
+      action().then(() => { note.textContent = ""; }, error => { note.className = "warn"; note.textContent = message(error); }).finally(() => { node.disabled = false; });
     });
     return node;
   };
-  const launcher = button("Start Pi", () => exclusively(() => openPi(copy, { choice: model.value, profile })));
-  // Off in Settings: what exists can be reviewed, applied and discarded, but nothing new starts.
-  const offers = !field("new").hidden;
-  if (!copy.session) launchers.push(launcher);
-  const picker = el("div");
-  void listSkills().then(all => picker.replaceChildren(skillPicker(all, copy.skills, names => {
-    saveSkills(copy.id, names).then(() => { note.className = "soft"; note.textContent = copy.session ? "Saved. Stop Pi and start it again to use this choice." : "Saved for the next start of Pi."; },
-      (error: unknown) => { note.className = "warn"; note.textContent = message(error); });
-  })), () => undefined);
   const state = !copy.session ? "Pi is not running" : copy.session.working ? "Pi is working" : "Pi is waiting for you";
   return el("section", { className: "box" },
     el("h2", { textContent: copy.project }),
     el("p", { className: "soft", textContent: `From ${copy.from ?? "this machine"} · ${new Date(copy.createdAt).toLocaleString()} · ${state}` }),
     el("div", { className: "row" },
       el("a", { className: "button main", href: `/copies.html?review=${copy.id}`, textContent: "Review changes" }),
-      copy.session ? el("a", { className: "button", href: sessionPath(copy.session.name, copy.session.id), textContent: "Open Pi" }) : offers ? launcher : "",
+      // Off in Settings: what exists can be reviewed, applied and discarded, but nothing new starts.
+      copy.session ? el("a", { className: "button", href: sessionPath(copy.session.name, copy.session.id), textContent: "Open Pi" })
+        : offers ? el("a", { className: "button", href: `/copies.html?start=${copy.id}`, textContent: "Start Pi" }) : "",
       ...(copy.shells ?? []).map(shell => el("a", { className: "button", href: sessionPath(shell.name, shell.id), textContent: copy.shells!.length > 1 ? `Open ${visible(shell.name)}` : "Open shell" })),
       ...(copy.shells || !offers ? [] : [button("New shell", () => openShell(copy.id))]),
       button("Discard", async () => { if (await discardCopy(copy)) await loadCopies(); })),
-    note, picker);
+    note);
 }
 
+/** All copies of this machine, or the one to start in. Also shows when copies are turned off. */
 async function loadCopies(): Promise<void> {
+  const list = field("copies");
   try {
     const { copies, enabled } = await call<{ copies: Copy[]; enabled: boolean }>("/copies");
-    field("new").hidden = !enabled;
     field("off").hidden = enabled;
-    launchers = [];
-    field("copies").replaceChildren(...copies.map(copyCard));
+    if (!starting) {
+      return list.replaceChildren(
+        ...(enabled ? [el("div", { className: "row" }, el("a", { className: "button", href: "/copies.html?new", textContent: "New copy" }))] : []),
+        ...copies.map(copy => copyCard(copy, enabled)),
+        ...(copies.length ? [] : [el("p", { className: "soft", textContent: "No copies." })]));
+    }
+    field("new").hidden = !enabled;
+    if (existing === null) return showSkills();
+    const copy = copies.find(candidate => candidate.id === existing);
+    if (!copy) throw new Error("This copy no longer exists.");
+    document.title = field("title").textContent = `Continue in the copy of ${visible(copy.project)}`;
+    made = copy;
+    showSkills(copy.skills);
     ready();
-  } catch (error) { field("copies").replaceChildren(el("p", { className: "warn", textContent: message(error) })); }
+  } catch (error) {
+    field("new").hidden = true;
+    list.hidden = false;
+    list.replaceChildren(el("p", { className: "warn", textContent: message(error) }));
+  }
+}
+function showSkills(chosen?: readonly string[]): void {
+  void listSkills().then(all => field("skills").replaceChildren(skillPicker(all, chosen, names => { skills = names; })), () => undefined);
 }
 
 model.addEventListener("change", ready);
@@ -247,14 +268,21 @@ const reviewed = params.get("review");
 if (reviewed) void showReview(field("page"), reviewed);
 else {
   field("list").hidden = false;
+  field("copies").hidden = starting;
   machine.addEventListener("change", () => { void loadProjects(); });
   project.addEventListener("change", () => { void loadPreview(); });
   nameInput.value = params.get("name") ?? "";
-  if (params.has("project")) Object.assign(field<HTMLAnchorElement>("back"), { textContent: "← New session", href: `/#new-session?${params}` });
-  void loadMachines().then(() => {
+  const back = field<HTMLAnchorElement>("back");
+  if (params.has("project")) Object.assign(back, { textContent: "← New session", href: `/#new-session?${params}` });
+  else if (starting) Object.assign(back, { textContent: "← All copies", href: "/copies.html" });
+  field("all").hidden = !params.has("project");
+  if (existing !== null) for (const id of ["where", "sent", "copied"]) field(id).hidden = true;
+  void loadMachines().then(async () => {
+    if (!starting) return loadCopies();
+    if (existing !== null) return void await Promise.all([loadCopies(), loadModels()]);
     const away = pickMachine(params.get("machine") ?? "");
+    showProject();
     if (away) chooseAgain(machine, `${visible(away)} is not reachable from this page. Choose a machine.`);
-    return Promise.all([away ? undefined : loadProjects(), loadCopies(), loadModels()]);
+    await Promise.all([away ? undefined : loadProjects(), loadCopies(), loadModels()]);
   });
-  void listSkills().then(all => field("skills").replaceChildren(skillPicker(all, undefined, names => { skills = names; })), () => undefined);
 }

@@ -224,7 +224,7 @@ This is not a VM, a resource quota, protection from hostile host-side changes, o
 
 ## Isolated copies (experimental, Linux host)
 
-Use this when Pi should work without touching your project at all. Pi gets a private copy; your project changes only when you apply the result. **Off by default:** turn on **Settings → Isolated copies** on the Linux machine that will run them. Then pick a project on the new session page and choose **Isolated copy**. Your project, machine and session name come along. The page is also at **`/copies.html`**, which lists your existing copies. Turning the setting off keeps existing copies: you can still review, apply and discard them, but nothing new starts.
+Use this when Pi should work without touching your project at all. Pi gets a private copy; your project changes only when you apply the result. **Off by default:** turn on **Settings → Isolated copies** on the Linux machine that will run them. Then pick a project on the new session page and choose **Isolated copy**. Your project, machine and session name come along. That page is only about the copy you are starting. **`/copies.html`** (**All copies**) lists the existing ones, to review, continue or discard. Turning the setting off keeps existing copies: you can still review, apply and discard them, but nothing new starts.
 
 **Start with** lists what can run in the copy:
 
