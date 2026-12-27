@@ -272,13 +272,15 @@ contracts.
 
 ## Opt-in autonomy
 
-Select **Autonomous** in the new-session picker, or start a coordinator with an objective:
+Choose **Settings → Agents → Autonomous follow-through** to set the default for new sessions on this machine. A fresh interactive `wolfpack setup` also offers it (default **no**). Rerunning setup preserves existing agent settings. The choice is stored on the server, not in your browser or personal instructions. Each machine has its own default.
+
+To override the selected machine for one session, check or uncheck **Autonomous** under **session name**. In the CLI, use `--autonomous` or `--no-autonomous`. For example:
 
 ```bash
 wolfpack session create project-name --harness codex --autonomous --prompt "Fix the flaky test and verify the fix"
 ```
 
-The selected host sends one short activation instruction in the same first user message as your prompt, prompt file or Plan request. With no objective, this still starts a model turn and asks the agent to wait. The default is off for each new session. Only the stock `pi`, `claude` and `codex` commands support it. Task workers and child sessions do not inherit it. Older servers may reject the request; Wolfpack does not silently retry it without the flag.
+The selected host sends one short activation instruction in the same first user message as your prompt, prompt file or Plan request. With no objective, this still starts a model turn and asks the agent to wait. The default is off until enabled. Changing it does not affect running sessions or require a restart. Only the stock `pi`, `claude` and `codex` commands support it. Task workers and child sessions do not inherit it. Older servers may reject the request; Wolfpack does not silently retry it without the flag.
 
 The agent should reuse `wolfpack-autonomy` if already loaded, load it through its harness if discoverable, or run `wolfpack autonomy` on that host and follow the printed skill. No system prompt replacement, global installation, Tasks plugin or `AGENTS.md` entry is required. As with any prompt, the harness and model determine whether the agent follows the instruction. A missing skill and unavailable CLI are a blocker, not evidence that autonomy is active.
 

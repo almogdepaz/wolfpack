@@ -12,6 +12,7 @@ interface PickerAgents {
   readonly suggestedName: string;
   readonly cmds: readonly string[];
   readonly defaultCmd: string | undefined;
+  readonly autonomousDefault?: boolean;
 }
 
 interface PickerLaunchDependencies {
@@ -69,6 +70,7 @@ export function createPickerLaunchFlow(deps: PickerLaunchDependencies) {
         ? "projectDir=" + encodeURIComponent(projectDir)
         : (isNewProject ? "newProject=" : "project=") + encodeURIComponent(project);
       const settingsPromise = deps.api<{
+        readonly settings?: { readonly autonomousDefault?: boolean };
         readonly effective?: { readonly cmds?: string[]; readonly agentCmd?: string };
       }>("/settings", undefined, machine).then(
         value => ({ status: "fulfilled" as const, value }),
@@ -97,6 +99,7 @@ export function createPickerLaunchFlow(deps: PickerLaunchDependencies) {
         suggestedName: nameData.name || project,
         cmds: effective?.cmds || [AGENT_KIND.SHELL.id],
         defaultCmd: effective?.agentCmd,
+        autonomousDefault: settingsResult.value.settings?.autonomousDefault,
       });
     },
 
@@ -136,7 +139,7 @@ export function createPickerLaunchFlow(deps: PickerLaunchDependencies) {
             ? { newProject: project, ...(newProjectParent && { newProjectParent }) }
             : projectDir ? { projectDir } : { project }),
           cmd,
-          ...(selection.autonomous && { autonomous: true }),
+          autonomous: selection.autonomous,
           sessionName: sessionName || undefined,
         };
         const data = await deps.api<{ readonly session?: string }>("/create", {

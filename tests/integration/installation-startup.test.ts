@@ -214,6 +214,7 @@ afterAll(() => {
 function setupAnswers(port: number, loginServices: boolean): string {
   return [
     "", port, "skip", // default projects directory, reserved port, skip Tailscale login
+    "n", // Autonomous follow-through
     "n", // Pi skill and Tasks
     "n", // Claude skill
     "n", // Claude Tasks

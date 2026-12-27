@@ -674,7 +674,8 @@ describe("control api schema compatibility samples", () => {
       for (const command of [undefined, "pi", "claude", "codex"]) {
         expect(validate(request, { ...optIn, ...(command && { [field]: command }) }, artifact)).toEqual([]);
       }
-      for (const invalid of [{ autonomous: false }, { [field]: "shell" }, { [field]: "pi-wrapper" }, { parentSession: "parent" }]) {
+      expect(validate(request, { project: "demo", [field]: "pi", autonomous: false }, artifact)).toEqual([]);
+      for (const invalid of [{ autonomous: "false" }, { [field]: "shell" }, { [field]: "pi-wrapper" }, { parentSession: "parent" }]) {
         expect(validate(request, { ...optIn, ...invalid }, artifact)).not.toEqual([]);
       }
     }

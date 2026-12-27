@@ -774,6 +774,11 @@ describe("session control cli parsing", () => {
     }
     expect(parseSessionCommand(["create", "demo", "--autonomous"])).toMatchObject({ ok: true, autonomous: true });
     expect(parseSessionCommand(["create", "demo"])).not.toHaveProperty("autonomous");
+    expect(parseSessionCommand(["create", "demo", "--no-autonomous"])).toMatchObject({ ok: true, autonomous: false });
+    for (const args of [["create", "demo", "--autonomous"], ["create", "demo", "--no-autonomous"],
+      ["create", "demo", "--prompt"], ["open", "demo"], ["create", "--project-dir", "/tmp", "--task-worker"]]) {
+      expect(parseSessionCommand([...args, "--no-autonomous"]).ok).toBe(false);
+    }
     for (const args of [
       ["open", "demo"], ["create", "--project-dir", "/worktree", "--task-worker"],
       ["create", "demo", "--harness", "shell"], ["create", "demo", "--harness", "gemini"],

@@ -559,8 +559,17 @@ export async function setup(options: SetupOptions = {}) {
     options.deferServiceRestart,
   );
 
+  const settingsPath = join(WOLFPACK_DIR, "bridge-settings.json");
+  let autonomousDefault = false;
+  if (interactive && !existsSync(settingsPath)) {
+    print(dim("  New Pi, Claude Code and Codex sessions can use Plans to follow through on approved work."));
+    print(dim("  Starts a model turn even without a prompt. No new permissions. Override per session."));
+    autonomousDefault = ask("  Enable autonomous follow-through by default? [y/N] ").toLowerCase() === "y";
+  }
+  if (interactive) print(dim("  Change this machine's default in Settings → Agents → Autonomous follow-through."));
   initializeProviderSettingsFile({
-    settingsPath: join(WOLFPACK_DIR, "bridge-settings.json"),
+    settingsPath,
+    autonomousDefault,
     pathValue: process.env.PATH,
   });
 

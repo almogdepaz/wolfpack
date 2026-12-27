@@ -3428,8 +3428,8 @@
             "$ref": "#/$defs/Command"
           },
           "autonomous": {
-            "const": true,
-            "description": "Request the autonomy skill in the first user prompt of a top-level Pi, Claude or Codex session. Starts a turn; no permission changes."
+            "type": "boolean",
+            "description": "Override the selected host default for one top-level Pi, Claude or Codex session. Enabling starts a turn; no permission changes."
           },
           "sessionName": {
             "$ref": "#/$defs/SessionName"
@@ -3546,8 +3546,8 @@
             "$ref": "#/$defs/CreatableHarness"
           },
           "autonomous": {
-            "const": true,
-            "description": "Request the autonomy skill in the first user prompt of a top-level Pi, Claude or Codex session. Starts a turn; no permission changes."
+            "type": "boolean",
+            "description": "Override the selected host default for one top-level Pi, Claude or Codex session. Enabling starts a turn; no permission changes."
           },
           "initialPrompt": {
             "type": "string",
@@ -3610,8 +3610,8 @@
                 "$ref": "#/$defs/CreatableHarness"
               },
               "autonomous": {
-                "const": true,
-                "description": "Request the autonomy skill in the first user prompt of a top-level Pi, Claude or Codex session. Starts a turn; no permission changes."
+                "type": "boolean",
+                "description": "Override the selected host default for one top-level Pi, Claude or Codex session. Enabling starts a turn; no permission changes."
               },
               "initialPrompt": {
                 "type": "string",
@@ -4059,6 +4059,9 @@
           },
           "quietAlerts": {
             "$ref": "#/$defs/QuietAlertPolicy"
+          },
+          "autonomousDefault": {
+            "type": "boolean"
           }
         },
         "required": [],
@@ -9286,6 +9289,10 @@
         },
         "quietAlerts": {
           "$ref": "#/$defs/QuietAlertPolicy"
+        },
+        "autonomousDefault": {
+          "type": "boolean",
+          "description": "Autonomous follow-through for new supported top-level sessions on this host. Defaults to false."
         }
       },
       "required": [

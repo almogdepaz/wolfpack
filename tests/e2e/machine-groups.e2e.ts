@@ -243,6 +243,38 @@ for (const width of [320, 375, 390]) {
   });
 }
 
+test("Autonomous follow-through persists on this host and restores the confirmed value on failure", async ({ page }) => {
+  let enabled = false;
+  const writes: unknown[] = [];
+  await page.route("**/api/settings", route => {
+    if (route.request().method() === "POST") {
+      const body = route.request().postDataJSON();
+      writes.push(body);
+      if (writes.length === 2) return route.fulfill({ status: 500, json: { error: "not saved" } });
+      enabled = body.autonomousDefault;
+    }
+    return route.fulfill({ json: { settings: { autonomousDefault: enabled }, effective: { cmds: ["pi"] } } });
+  });
+  await page.goto(`${server.baseUrl}#settings-agents`);
+  const toggle = page.getByRole("checkbox", { name: "Autonomous follow-through" });
+  await expect(toggle).toBeEnabled();
+  await expect(toggle).not.toBeChecked();
+  await toggle.check();
+  await expect.poll(() => writes).toEqual([{ autonomousDefault: true }]);
+  await page.reload();
+  await expect(toggle).toBeChecked();
+  // A rejected save can restore the checked value before the click returns.
+  await toggle.click();
+  await expect(page.getByText(/Could not save autonomous follow-through/)).toBeVisible();
+  await expect(toggle).toBeChecked();
+  expect(writes).toEqual([{ autonomousDefault: true }, { autonomousDefault: false }]);
+  await toggle.uncheck();
+  await expect(page.getByText("Saved for new sessions.")).toBeVisible();
+  await page.reload();
+  await expect(toggle).toBeEnabled();
+  await expect(toggle).not.toBeChecked();
+});
+
 test("Autonomous applies only to one supported Start on the selected machine", async ({ page }, info) => {
   await installMachineFixture(page);
   const peer = "https://peer.example.ts.net";
@@ -250,8 +282,9 @@ test("Autonomous applies only to one supported Start on the selected machine", a
   const posts: unknown[] = [];
   const unsupported = ["shell", "pi --flag", "/bin/claude", "gemini"];
   let cmds = [...unsupported, "claude", "pi", "codex"];
+  let autonomousDefault: boolean | undefined;
   await page.route(`${peer}/api/projects`, route => route.fulfill({ headers, json: { projects: ["example"] } }));
-  await page.route(`${peer}/api/settings`, route => route.fulfill({ headers, json: { effective: { cmds, agentCmd: "shell" } } }));
+  await page.route(`${peer}/api/settings`, route => route.fulfill({ headers, json: { settings: { autonomousDefault }, effective: { cmds, agentCmd: "shell" } } }));
   await page.route(`${peer}/api/next-session-name**`, route => route.fulfill({ headers, json: { name: "peer-new" } }));
   await page.route("**/api/create", route => {
     posts.push({ url: route.request().url(), method: route.request().method(), body: route.request().postDataJSON() });
@@ -303,6 +336,19 @@ test("Autonomous applies only to one supported Start on the selected machine", a
   await expect(page.locator("#agent-create-error")).toBeVisible();
   expect(posts).toHaveLength(2);
   expect(posts[1]).toEqual({ ...request, body: { ...fields, cmd: "pi" } });
+
+  autonomousDefault = true;
+  await page.keyboard.press("Escape");
+  await project.click();
+  await expect(autonomous).toBeChecked();
+  await expect(start("shell")).toBeDisabled();
+  await autonomous.uncheck();
+  await start("pi").click();
+  await expect(page.locator("#agent-create-error")).toBeVisible();
+  expect(posts[2]).toEqual({ ...request, body: { ...fields, cmd: "pi", autonomous: false } });
+  await page.keyboard.press("Escape");
+  await project.click();
+  await expect(autonomous).toBeChecked();
 
   cmds = unsupported;
   await page.keyboard.press("Escape");

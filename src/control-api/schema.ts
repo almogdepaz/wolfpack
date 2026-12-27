@@ -235,7 +235,7 @@ const sessionPlanPathSchema: JsonSchema = {
   description: "Plan file path; relative paths resolve against the selected project directory.",
 };
 
-const autonomousOptIn = { const: true, description: "Request the autonomy skill in the first user prompt of a top-level Pi, Claude or Codex session. Starts a turn; no permission changes." };
+const autonomousOptIn = boolean("Override the selected host default for one top-level Pi, Claude or Codex session. Enabling starts a turn; no permission changes.");
 
 function sessionCreateRequestSchema(): JsonSchema {
   const ordinaryProperties = {
@@ -772,6 +772,7 @@ export const controlApiSource: ControlApiSource = {
       agentCmd: string(),
       cmds: arrayOf(ref("CmdEntry")),
       quietAlerts: ref("QuietAlertPolicy"),
+      autonomousDefault: boolean("Autonomous follow-through for new supported top-level sessions on this host. Defaults to false."),
     }, ["agentCmd", "cmds", "quietAlerts"]),
     TaskWorkerExtensionPolicySettings: object({
       extensionPolicy: { enum: ["inherit", "isolated"] },
@@ -1621,6 +1622,7 @@ export const controlApiSource: ControlApiSource = {
           enabled: boolean(),
         }, ["cmd", "enabled"]),
         quietAlerts: ref("QuietAlertPolicy"),
+        autonomousDefault: boolean(),
       }),
       response: object({
         ok: boolean(),

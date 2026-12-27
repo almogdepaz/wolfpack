@@ -1169,6 +1169,7 @@ interface SettingsResponse {
   readonly settings?: {
     readonly cmds?: AgentCommandSetting[];
     readonly quietAlerts?: unknown;
+    readonly autonomousDefault?: boolean;
   };
   readonly effective?: {
     readonly cmds?: string[];
@@ -3141,12 +3142,14 @@ function selectNewProject(): void {
 }
 
 const autonomousInput = document.getElementById("session-autonomous") as HTMLInputElement;
-autonomousInput.addEventListener("change", () => {
+let pickerHasAutonomyDefault = false;
+function updateAutonomousCommands() {
   resetPickerKeyboardSelection();
   document.querySelectorAll<HTMLButtonElement>("#agent-list button").forEach(button => {
     button.disabled = autonomousInput.checked && !supportsAutonomy(button.dataset.command);
   });
-});
+}
+autonomousInput.addEventListener("change", updateAutonomousCommands);
 
 async function showAgentPicker(): Promise<void> {
   showView("agent");
@@ -3165,15 +3168,18 @@ async function showAgentPicker(): Promise<void> {
   nameInput.classList.remove("invalid");
   nameError.classList.remove("visible");
   await pickerLaunch.loadAgents(selectedPickerProject(), {
-    loaded: ({ suggestedName, cmds, defaultCmd }) => {
+    loaded: ({ suggestedName, cmds, defaultCmd, autonomousDefault }) => {
       if (!nameInput.value.trim()) nameInput.value = suggestedName;
       autonomousOption.hidden = !cmds.some(supportsAutonomy);
+      pickerHasAutonomyDefault = typeof autonomousDefault === "boolean";
+      autonomousInput.checked = !autonomousOption.hidden && autonomousDefault === true;
       el.innerHTML = cmds.map(cmd => `
     <button type="button" class="card" data-action="create-agent-session" data-command="${escAttr(cmd)}" aria-label="Start ${escAttr(cmd)}">
       <div class="dot ${cmd === defaultCmd ? "brand" : "green"}" title="${cmd === defaultCmd ? "default" : "agent"}"></div>
       <div class="card-name">${esc(cmd)}</div>
     </button>
   `).join("");
+      updateAutonomousCommands();
     },
     failed: error => { el.innerHTML = `<div class="empty">${esc(errorMessage(error))}</div>`; },
   });
@@ -3290,6 +3296,27 @@ async function saveTaskWorkerExtensionPolicySettings(): Promise<void> {
   }
 }
 
+const autonomyDefault = document.getElementById("autonomous-default") as HTMLInputElement;
+const autonomyStatus = document.getElementById("autonomous-default-status");
+let autonomyRevision = 0;
+let savingAutonomy = false;
+autonomyDefault.addEventListener("change", async () => {
+  const enabled = autonomyDefault.checked;
+  savingAutonomy = autonomyDefault.disabled = true;
+  autonomyRevision++;
+  autonomyStatus.textContent = "Saving…";
+  try {
+    const saved = await updateAgentSettings({ autonomousDefault: enabled });
+    if (saved.settings?.autonomousDefault !== enabled) throw new Error("Unconfirmed autonomy setting");
+    autonomyStatus.textContent = "Saved for new sessions.";
+  } catch {
+    autonomyDefault.checked = !enabled;
+    autonomyStatus.textContent = "Could not save autonomous follow-through.";
+  } finally {
+    savingAutonomy = autonomyDefault.disabled = false;
+  }
+});
+
 async function loadAgentsSettings(): Promise<void> {
   const list = document.getElementById("agents-list");
   if (!list) return;
@@ -3298,7 +3325,17 @@ async function loadAgentsSettings(): Promise<void> {
   providerReadinessCache = [];
   void loadProviderReadiness();
   try {
-    applySettingsResponse(await api<SettingsResponse>("/settings"));
+    const revision = ++autonomyRevision;
+    const loadingDefault = !savingAutonomy;
+    if (loadingDefault) autonomyDefault.disabled = true;
+    const data = await api<SettingsResponse>("/settings");
+    if (loadingDefault && revision === autonomyRevision) {
+      const enabled = data.settings?.autonomousDefault;
+      autonomyDefault.checked = enabled === true;
+      autonomyDefault.disabled = typeof enabled !== "boolean";
+      autonomyStatus.textContent = autonomyDefault.disabled ? "Unavailable on this server." : "";
+    }
+    applySettingsResponse(data);
   } catch (e) {
     list.innerHTML = `<div class="empty">Failed to load: ${esc(errorMessage(e))}</div>`;
   }
@@ -3469,8 +3506,9 @@ function showAgentAddError(msg: string): void {
 })();
 
 async function createSessionWithAgent(cmd: string) {
-  const autonomous = autonomousInput.checked;
-  if (autonomous && !supportsAutonomy(cmd)) return;
+  if (autonomousInput.checked && !supportsAutonomy(cmd)) return;
+  // Pin an explicit off even if the host default changes before Start. Older hosts only accept opt-in.
+  const autonomous = autonomousInput.checked || (pickerHasAutonomyDefault && supportsAutonomy(cmd) ? false : undefined);
   const nameInput = document.getElementById("session-name-input") as HTMLInputElement;
   const sessionName = (nameInput.value || "").trim();
   if (sessionName && !/^[a-zA-Z0-9_-]+$/.test(sessionName)) return;

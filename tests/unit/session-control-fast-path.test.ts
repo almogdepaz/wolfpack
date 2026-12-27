@@ -199,7 +199,7 @@ describe("session control fast-path parsing", () => {
 });
 
 describe("session control fast-path requests", () => {
-  test.each([false, true])("create performs one atomic server request without parent context (autonomous: %s)", autonomous => {
+  test.each([undefined, false, true])("create performs one atomic server request without parent context (autonomous: %s)", autonomous => {
     const script = `
       delete process.env.WOLFPACK_SESSION_NAME;
       delete process.env.WOLFPACK_AGENT_KIND;
@@ -217,12 +217,12 @@ describe("session control fast-path requests", () => {
       const { runSessionCommand } = await import("./src/cli/session-control.ts");
       const code = await runSessionCommand([
         "create", "branchout", "--harness", "pi",
-        ...(${autonomous} ? ["--autonomous"] : []), "--prompt", "execute the plan", "--json",
+        ...(${autonomous} === undefined ? [] : [${autonomous} ? "--autonomous" : "--no-autonomous"]), "--prompt", "execute the plan", "--json",
       ]);
       const expected = [{
         url: "http://127.0.0.1:18790/api/session-create",
         method: "POST",
-        body: { project: "branchout", ...(${autonomous} && { autonomous: true }), harness: "pi", initialPrompt: "execute the plan" },
+        body: { project: "branchout", ...(${autonomous} !== undefined && { autonomous: ${autonomous} }), harness: "pi", initialPrompt: "execute the plan" },
       }];
       if (JSON.stringify(calls) !== JSON.stringify(expected)) process.exit(99);
       process.exit(code);

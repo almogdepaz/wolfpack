@@ -193,7 +193,7 @@ function launchFailureBody(error: TaskWorkerReadinessError | SessionOpenError): 
 }
 
 const SETTINGS_BODY_STRING_KEYS = ["agentCmd", "addCmd", "removeCmd"] as const;
-const SETTINGS_BODY_KEYS = new Set<string>([...SETTINGS_BODY_STRING_KEYS, "setCmdEnabled", "quietAlerts"]);
+const SETTINGS_BODY_KEYS = new Set<string>([...SETTINGS_BODY_STRING_KEYS, "setCmdEnabled", "quietAlerts", "autonomousDefault"]);
 const SET_CMD_ENABLED_BODY_KEYS = new Set(["cmd", "enabled"]);
 const TASK_WORKER_SETTINGS_UNAVAILABLE_RESPONSE = {
   error: "task-worker settings are unavailable",
@@ -209,12 +209,12 @@ interface CreateBody extends Record<string, unknown> {
   sessionName?: string;
   parentSession?: string;
   initialPrompt?: string;
-  autonomous?: true;
+  autonomous?: boolean;
 }
 
 function isCreateBody(body: Record<string, unknown>): body is CreateBody {
   return hasOnlyKeys(body, CREATE_BODY_KEYS)
-    && (body.autonomous === undefined || body.autonomous === true)
+    && hasOptionalType(body, "autonomous", "boolean")
     && CREATE_BODY_STRING_KEYS.every(key => hasOptionalType(body, key, "string"));
 }
 
@@ -223,7 +223,7 @@ interface SessionCreateBody extends Record<string, unknown> {
   projectDir?: string;
   harness?: string;
   initialPrompt?: string;
-  autonomous?: true;
+  autonomous?: boolean;
   plan?: SessionPlanRequest;
   taskWorker?: boolean;
   readinessTimeoutMs?: number;
@@ -238,7 +238,7 @@ function isSessionCreateBody(body: Record<string, unknown>): body is SessionCrea
     && hasOptionalType(body, "projectDir", "string")
     && hasOptionalType(body, "harness", "string")
     && hasOptionalType(body, "initialPrompt", "string")
-    && (body.autonomous === undefined || body.autonomous === true)
+    && hasOptionalType(body, "autonomous", "boolean")
     && (body.plan === undefined || isSessionPlanRequest(body.plan, false))
     && hasOptionalType(body, "taskWorker", "boolean")
     && hasOptionalType(body, "readinessTimeoutMs", "number")
@@ -307,6 +307,7 @@ interface SettingsBody extends Record<string, unknown> {
   removeCmd?: string;
   setCmdEnabled?: { cmd: string; enabled: boolean };
   quietAlerts?: QuietAlertPolicy;
+  autonomousDefault?: boolean;
 }
 
 function taskWorkerSettingsUnavailable(res: Parameters<RouteHandler>[1]): void {
@@ -333,6 +334,7 @@ function serializedTaskWorkerPolicy(policy: unknown): string {
 
 function isSettingsBody(body: Record<string, unknown>): body is SettingsBody {
   if (!hasOnlyKeys(body, SETTINGS_BODY_KEYS)
+    || !hasOptionalType(body, "autonomousDefault", "boolean")
     || !SETTINGS_BODY_STRING_KEYS.every(key => hasOptionalType(body, key, "string"))) return false;
   const validCommandToggle = body.setCmdEnabled === undefined || (
     isJsonObject(body.setCmdEnabled) &&
@@ -412,6 +414,7 @@ interface Settings {
   cmds: CmdEntry[];
   /** Host-wide automatic quiet-alert policy. */
   quietAlerts: QuietAlertPolicy;
+  autonomousDefault: boolean;
 }
 
 /** A command is valid if it's literally `"shell"` or matches CMD_REGEX. */
@@ -431,6 +434,7 @@ export function loadSettings(): Settings {
   const agentCmd = raw && typeof raw.agentCmd === "string" && isValidCmd(raw.agentCmd)
     ? raw.agentCmd
     : AGENT_KIND.SHELL.id;
+  const autonomousDefault = raw?.autonomousDefault === true;
   const quietAlerts = raw && isQuietAlertPolicy(raw.quietAlerts)
     ? raw.quietAlerts
     : DEFAULT_QUIET_ALERT_POLICY;
@@ -447,7 +451,7 @@ export function loadSettings(): Settings {
       seen.add(obj.cmd);
       cmds.push({ cmd: obj.cmd, enabled: obj.enabled !== false });
     }
-    return { agentCmd, cmds, quietAlerts };
+    return { agentCmd, cmds, quietAlerts, autonomousDefault };
   }
 
   // Legacy settings still receive the session-picker defaults.
@@ -461,7 +465,7 @@ export function loadSettings(): Settings {
       cmds.push({ cmd: command, enabled: true });
     }
   }
-  return { agentCmd, cmds, quietAlerts };
+  return { agentCmd, cmds, quietAlerts, autonomousDefault };
 }
 
 function saveSettings(s: Settings): void {
@@ -471,6 +475,7 @@ function saveSettings(s: Settings): void {
     agentCmd: s.agentCmd,
     cmds: s.cmds,
     quietAlerts: s.quietAlerts,
+    autonomousDefault: s.autonomousDefault,
   }, null, 2));
 }
 
@@ -568,8 +573,10 @@ export function createProjectSettingsRoutes(ctx: ServerContext): Record<string, 
       }, 400);
     }
     // Check the resolved command before any new-project directory is created.
-    const command = cmd || effectiveAgentCmd(loadSettings());
-    if (body.autonomous && (parentSession !== undefined || !supportsAutonomy(command))) {
+    const settings = loadSettings();
+    const command = cmd || effectiveAgentCmd(settings);
+    const eligible = parentSession === undefined && supportsAutonomy(command);
+    if (body.autonomous !== undefined && !eligible) {
       return json(res, { error: "autonomy requires a top-level Pi, Claude or Codex session" }, 400);
     }
     const parentName = parentSession?.trim();
@@ -658,7 +665,7 @@ export function createProjectSettingsRoutes(ctx: ServerContext): Record<string, 
         agentKind,
         parentSession: parentIdentity,
         initialPrompt,
-        ...(body.autonomous && { autonomous: true }),
+        ...(eligible && (body.autonomous ?? settings.autonomousDefault) && { autonomous: true }),
       });
     } catch (e: unknown) {
       if (e instanceof DuplicateSessionError) {
@@ -675,7 +682,7 @@ export function createProjectSettingsRoutes(ctx: ServerContext): Record<string, 
     if (
       !body
       || !isSessionCreateBody(body)
-      || (body.autonomous && body.taskWorker)
+      || (body.autonomous !== undefined && body.taskWorker)
       || (body.harness !== undefined && !isCreatableHarness(body.harness))
       || (
         body.initialPrompt !== undefined
@@ -723,8 +730,10 @@ export function createProjectSettingsRoutes(ctx: ServerContext): Record<string, 
     }
     const { project, projectDir } = projectSelection.value;
 
-    const configuredCommand = body.harness ?? effectiveAgentCmd(loadSettings());
-    if (body.autonomous && !supportsAutonomy(configuredCommand)) {
+    const settings = loadSettings();
+    const configuredCommand = body.harness ?? effectiveAgentCmd(settings);
+    const eligible = !body.taskWorker && supportsAutonomy(configuredCommand);
+    if (body.autonomous !== undefined && !eligible) {
       return json(res, {
         error: "autonomy requires a top-level Pi, Claude or Codex session",
         code: SESSION_CREATE_ERROR.UNSUPPORTED_HARNESS,
@@ -786,7 +795,7 @@ export function createProjectSettingsRoutes(ctx: ServerContext): Record<string, 
         projectDir,
         command: configuredCommand,
         initialPrompt,
-        ...(body.autonomous && { autonomous: true }),
+        ...(eligible && (body.autonomous ?? settings.autonomousDefault) && { autonomous: true }),
         ...(taskWorker !== undefined && {
           taskWorker,
           readinessTimeoutMs: body.readinessTimeoutMs,
@@ -1085,6 +1094,7 @@ export function createProjectSettingsRoutes(ctx: ServerContext): Record<string, 
       || (body.quietAlerts?.mode === QUIET_ALERT_MODE.NEEDS_INPUT_ONLY
         && settings.quietAlerts.mode === QUIET_ALERT_MODE.QUIET_AFTER_ACTIVITY);
     if (body.quietAlerts !== undefined) settings.quietAlerts = body.quietAlerts;
+    if (body.autonomousDefault !== undefined) settings.autonomousDefault = body.autonomousDefault;
 
     if (body.agentCmd != null) {
       const cmd = body.agentCmd.trim();

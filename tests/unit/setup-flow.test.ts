@@ -300,6 +300,31 @@ describe("standalone autonomy skill", () => {
 });
 
 describe("first-run setup", () => {
+  test.each(["y", "", "n"])("offers autonomous follow-through separately and defaults off (%s)", answer => {
+    const home = mkdtempSync(join(tmpdir(), "wolfpack-setup-flow-"));
+    temporaryHomes.push(home);
+    const result = runSetupFlow(home, { claude: { interactive: true, answers: { "Enable autonomous follow-through": answer } } });
+    expectSuccessfulSetup(result);
+    expect(result.stdout).toContain("PROMPT=Enable autonomous follow-through");
+    const settings = JSON.parse(readFileSync(join(home, ".wolfpack", "bridge-settings.json"), "utf8"));
+    expect(settings.autonomousDefault === true).toBe(answer === "y");
+    expect(settings.agentCmd).toBe("shell");
+  });
+
+  test("rerunning setup points to Settings without rewriting the instance choice", () => {
+    const home = mkdtempSync(join(tmpdir(), "wolfpack-setup-existing-"));
+    temporaryHomes.push(home);
+    mkdirSync(join(home, ".wolfpack"));
+    const path = join(home, ".wolfpack", "bridge-settings.json");
+    const existing = JSON.stringify({ cmds: [], autonomousDefault: true });
+    writeFileSync(path, existing);
+    const result = runSetupFlow(home, { claude: { interactive: true, answers: { "Enable autonomous follow-through": "n" } } });
+    expectSuccessfulSetup(result);
+    expect(result.stdout).not.toContain("PROMPT=Enable autonomous follow-through");
+    expect(result.stdout).toContain("Settings → Agents → Autonomous follow-through");
+    expect(readFileSync(path, "utf8")).toBe(existing);
+  });
+
   test("prints the canonical positioning in the actual setup banner", () => {
     const home = mkdtempSync(join(tmpdir(), "wolfpack-setup-flow-"));
     temporaryHomes.push(home);
