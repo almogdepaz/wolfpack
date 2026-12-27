@@ -42,7 +42,6 @@ export interface TerminalInstanceOptions {
   readonly forwardResizeEvents?: boolean;
   readonly alwaysForwardWheel?: boolean;
   readonly trace?: TraceState | null;
-  readonly onWheelScroll?: ((event: WheelEvent) => void) | null;
 }
 
 export interface TerminalInstance {
@@ -156,6 +155,7 @@ export interface PtyTerminalControllerOpts {
   readonly getHydrationElement?: () => HTMLElement | null;
   readonly onOpen?: (wasReconnect: boolean) => void;
   readonly onPtyReady?: () => void;
+  readonly onScrollLockChange?: (locked: boolean) => void;
   readonly onOutput?: (data: Uint8Array<ArrayBuffer>) => void;
   readonly onViewerConflict?: () => void;
   readonly onControlGranted?: () => void;
@@ -210,7 +210,6 @@ export function createPtyTerminalController(
   let _mounting = false;
   let _renderSuspended = false;
   let _userScrolledUp = false;
-  let _userRequestedScrollback = false;
   // Scrollback length snapshot captured when user enters scroll-lock. Used by
   // the patched scrollToBottom to compute per-write scrollback growth and bump
   // viewportY accordingly, so the visible window stays anchored to the same
@@ -303,7 +302,7 @@ export function createPtyTerminalController(
     getTerm: () => _term,
     getPtyClient: () => _ptyClient,
     shouldSuppressContainerResize: dependencies.shouldSuppressContainerResize,
-    userRequestedScrollback: () => _userRequestedScrollback,
+    userRequestedScrollback: () => _userScrolledUp,
     syncLayout,
     scheduler: {
       requestFrame: (callback) => requestAnimationFrame(callback),
@@ -385,35 +384,6 @@ export function createPtyTerminalController(
       forwardResizeEvents: false,
       alwaysForwardWheel: false,
       trace,
-      onWheelScroll: (ev) => {
-        if (!_term) return;
-        try {
-          const hasMouse = _term.getMode(1000) || _term.getMode(1002) || _term.getMode(1003);
-          if (hasMouse) return;
-        } catch { /* getMode may not exist on older builds */ }
-        // This callback fires BEFORE ghostty-web updates the viewport, so
-        // viewportY is stale. For scroll-up we trust deltaY direction (user
-        // wants to read scrollback). For scroll-down we defer the viewportY
-        // check to next frame when ghostty has finished processing.
-        if (ev.deltaY < 0) {
-          // Snapshot scrollback length at the moment we enter scroll-lock so
-          // the patched scrollToBottom can compute the per-write delta and
-          // bump viewportY to keep the visible window anchored.
-          if (!_userScrolledUp) {
-            _lastScrollbackLength = _term.getScrollbackLength?.() ?? -1;
-          }
-          _userScrolledUp = true;
-          _userRequestedScrollback = true;
-        } else if (ev.deltaY > 0) {
-          requestAnimationFrame(() => {
-            if (_term && _term.viewportY === 0) {
-              _userScrolledUp = false;
-              _userRequestedScrollback = false;
-              _lastScrollbackLength = -1;
-            }
-          });
-        }
-      },
     });
     // Guard: dispose() may have run during the createTerminalInstance() await
     // (isolated WASM load is async). If so, drop the freshly-created terminal.
@@ -476,10 +446,9 @@ export function createPtyTerminalController(
       // calls and bump viewportY by that delta. Net effect: the same
       // absolute scrollback rows stay at the same visual viewport rows.
       //
-      // Wheel events are intercepted via onWheelScroll callback passed to
-      // createTerminalInstance (fires inside ghostty-web's capture-phase
-      // custom wheel handler — the ONLY place we can see wheel events before
-      // ghostty-web consumes them with {capture:true, passive:false}).
+      // Ghostty reports actual viewport changes synchronously, including
+      // touch, wheel, scrollbar drags and layout restores. Do not lock on
+      // sub-row wheel deltas or forward-to-application gestures.
       const scrollTerm = _term;
       const origScrollToBottom = scrollTerm.scrollToBottom.bind(scrollTerm);
       scrollTerm.scrollToBottom = () => {
@@ -499,33 +468,9 @@ export function createPtyTerminalController(
         }
         _lastScrollbackLength = sb;
       };
-      // Intercept scrollLines (used by mobile touch scroll + momentum).
-      // When viewport moves away from bottom, set _userScrolledUp + snapshot
-      // baseline. When it reaches bottom, clear both.
-      const origScrollLines = scrollTerm.scrollLines.bind(scrollTerm);
-      scrollTerm.scrollLines = (n) => {
-        const wasScrolledUp = _userScrolledUp;
-        origScrollLines(n);
-        if ((scrollTerm.viewportY ?? 0) > 0) {
-          if (!wasScrolledUp) {
-            _lastScrollbackLength = scrollTerm.getScrollbackLength?.() ?? -1;
-          }
-          _userScrolledUp = true;
-          _userRequestedScrollback = true;
-        } else {
-          _userScrolledUp = false;
-          _userRequestedScrollback = false;
-          _lastScrollbackLength = -1;
-        }
-      };
+      scrollTerm.onScroll(offset => setScrollLock(offset > 0));
       _scrollLockKeydownHandler = (event: KeyboardEvent) => {
-        if (!shouldReleaseScrollLockOnKeydown(event)) return;
-        if (_userScrolledUp) {
-          _userScrolledUp = false;
-          _userRequestedScrollback = false;
-          _lastScrollbackLength = -1;
-          origScrollToBottom();
-        }
+        if (_userScrolledUp && shouldReleaseScrollLockOnKeydown(event)) scrollToBottom();
       };
       container.addEventListener("keydown", _scrollLockKeydownHandler, true);
     }
@@ -589,9 +534,7 @@ export function createPtyTerminalController(
           });
           if (target !== null) {
             try { _term.scrollToLine(target); } catch {}
-            _userScrolledUp = target > 0;
-            _userRequestedScrollback = target > 0;
-            _lastScrollbackLength = _term.getScrollbackLength?.() ?? -1;
+            setScrollLock((_term.viewportY ?? 0) > 0);
           }
         }
         forceRepaint();
@@ -685,10 +628,7 @@ export function createPtyTerminalController(
             if (el) { el.classList.add("hydrating"); el.classList.remove("hydrated"); }
           }
         }
-        if (socketOpenAction.resetScrollLock) {
-          _userScrolledUp = false;
-          _userRequestedScrollback = false;
-        } // reset scroll-lock on ordinary reconnect
+        if (socketOpenAction.resetScrollLock) setScrollLock(false);
         if (opts.onOpen) opts.onOpen(wasReconnect);
       },
       onPtyReady: () => { if (isCurrent() && opts.onPtyReady) opts.onPtyReady(); },
@@ -755,11 +695,16 @@ export function createPtyTerminalController(
     if (_term) _term.focus();
   }
 
+  function setScrollLock(locked: boolean) {
+    const changed = locked !== _userScrolledUp;
+    _userScrolledUp = locked;
+    _lastScrollbackLength = locked ? (_term?.getScrollbackLength?.() ?? -1) : -1;
+    if (changed) opts.onScrollLockChange?.(locked);
+  }
+
   function scrollToBottom() {
-    _userScrolledUp = false;
-    _userRequestedScrollback = false;
-    _lastScrollbackLength = -1;
-    if (_term) _term.scrollToBottom();
+    setScrollLock(false);
+    _term?.scrollToBottom();
   }
 
   function resize(): void | Promise<OrderedResizeSettlement> {
@@ -789,8 +734,7 @@ export function createPtyTerminalController(
     resizeLifecycle.dispose();
     _mounting = false;
     _renderSuspended = false;
-    _userScrolledUp = false;
-    _userRequestedScrollback = false;
+    setScrollLock(false);
     if (_container) {
       if (_scrollLockKeydownHandler) _container.removeEventListener("keydown", _scrollLockKeydownHandler, true);
       if (_browserShortcutKeydownHandler) _container.removeEventListener("keydown", _browserShortcutKeydownHandler, true);

@@ -1,6 +1,82 @@
 --- a/dist/ghostty-web.js
 +++ b/dist/ghostty-web.js
-@@ -1339,6 +1339,7 @@
+@@ -292,9 +292,15 @@
+    * Ensures render state is fresh by calling update().
+    * @param offset 0 = oldest line, (length-1) = most recent scrollback line
+    */
+-  getScrollbackLine(A) {
++  getScrollbackLine(A, cells) {
+     const B = this._cols * K.CELL_SIZE;
+-    (!this.viewportBufferPtr || this.viewportBufferSize < B) && (this.viewportBufferPtr && this.exports.ghostty_wasm_free_u8_array(this.viewportBufferPtr, this.viewportBufferSize), this.viewportBufferPtr = this.exports.ghostty_wasm_alloc_u8_array(B), this.viewportBufferSize = B), this.update();
++    (!this.viewportBufferPtr || this.viewportBufferSize < B) && (this.viewportBufferPtr && this.exports.ghostty_wasm_free_u8_array(this.viewportBufferPtr, this.viewportBufferSize), this.viewportBufferPtr = this.exports.ghostty_wasm_alloc_u8_array(B), this.viewportBufferSize = B);
++    // The renderer already synchronized this buffer via getCursor() in
++    // this frame. Standalone reads still refresh and own their results.
++    if (!cells) {
++      this.update();
++      cells = [];
++    }
+     const g = this.exports.ghostty_terminal_get_scrollback_line(
+       this.handle,
+       A,
+@@ -303,24 +309,10 @@
+     );
+     if (g < 0)
+       return null;
+-    const E = [], C = this.memory.buffer, I = new Uint8Array(C, this.viewportBufferPtr, g * K.CELL_SIZE), D = new DataView(C, this.viewportBufferPtr, g * K.CELL_SIZE);
+-    for (let i = 0; i < g; i++) {
+-      const w = i * K.CELL_SIZE;
+-      E.push({
+-        codepoint: D.getUint32(w, !0),
+-        fg_r: I[w + 4],
+-        fg_g: I[w + 5],
+-        fg_b: I[w + 6],
+-        bg_r: I[w + 7],
+-        bg_g: I[w + 8],
+-        bg_b: I[w + 9],
+-        flags: I[w + 10],
+-        width: I[w + 11],
+-        hyperlink_id: D.getUint16(w + 12, !0),
+-        grapheme_len: I[w + 14]
+-      });
+-    }
+-    return E;
++    this.initCellPool(g, cells);
++    cells.length = g;
++    this.parseCellsIntoPool(this.viewportBufferPtr, g, cells);
++    return cells;
+   }
+   /** Check if a row in the active screen is wrapped (soft-wrapped to next line) */
+   isRowWrapped(A) {
+@@ -370,11 +362,10 @@
+   // ==========================================================================
+   // Private helpers
+   // ==========================================================================
+-  initCellPool() {
+-    const A = this._cols * this._rows;
+-    if (this.cellPool.length < A)
+-      for (let B = this.cellPool.length; B < A; B++)
+-        this.cellPool.push({
++  initCellPool(A = this._cols * this._rows, pool = this.cellPool) {
++    if (pool.length < A)
++      for (let B = pool.length; B < A; B++)
++        pool.push({
+           codepoint: 0,
+           fg_r: 204,
+           fg_g: 204,
+@@ -388,10 +379,10 @@
+           grapheme_len: 0
+         });
+   }
+-  parseCellsIntoPool(A, B) {
++  parseCellsIntoPool(A, B, pool = this.cellPool) {
+     const g = this.memory.buffer, E = new Uint8Array(g, A, B * K.CELL_SIZE), C = new DataView(g, A, B * K.CELL_SIZE);
+     for (let I = 0; I < B; I++) {
+-      const D = I * K.CELL_SIZE, i = this.cellPool[I];
++      const D = I * K.CELL_SIZE, i = pool[I];
+       i.codepoint = C.getUint32(D, !0), i.fg_r = E[D + 4], i.fg_g = E[D + 5], i.fg_b = E[D + 6], i.bg_r = E[D + 7], i.bg_g = E[D + 8], i.bg_b = E[D + 9], i.flags = E[D + 10], i.width = E[D + 11], i.hyperlink_id = C.getUint16(D + 12, !0), i.grapheme_len = E[D + 14];
+     }
+   }
+@@ -1339,6 +1330,7 @@
  const RENDER_COLOR_CACHE_LIMIT = 256;
  class $ {
    constructor(A, B = {}) {
@@ -8,7 +84,7 @@
      this.synchronizedOutputStartedAt = null, this.resizePresentationDeadline = null, this.pendingForcedRender = false;
      this.lastCursorVisible = null, this.lastCursorStyle = null, this.lastCursorColor = null, this.lastScrollbackLength = 0, this.lastFont = null, this.lastFillStyle = null, this.colorCache = new Map();
      this.cursorVisible = !0, this.lastCursorPosition = { x: 0, y: 0 }, this.lastViewportY = 0, this.currentBuffer = null, this.currentSelectionCoords = null, this.hoveredHyperlinkId = 0, this.previousHoveredHyperlinkId = 0, this.hoveredLinkRange = null, this.previousHoveredLinkRange = null, this.scrollbarTrack = null, this.scrollbarThumb = null, this.canvas = A;
-@@ -1405,6 +1406,7 @@
+@@ -1405,6 +1397,7 @@
     * Resize canvas to fit terminal dimensions
     */
    resize(A, B) {
@@ -16,7 +92,7 @@
      if (this.resizePresentationPending() || this.currentBuffer && this.synchronizedOutputPending(this.currentBuffer)) {
        this.pendingForcedRender = true;
        return;
-@@ -1444,6 +1446,7 @@
+@@ -1444,6 +1437,7 @@
     * Render the terminal buffer to canvas
     */
    render(A, B = !1, g = 0, E, C = 1) {
@@ -24,7 +100,54 @@
      var U;
      this.currentBuffer = A;
      if (g !== this.lastViewportY) this.resumeResizePresentation();
-@@ -1659,6 +1662,7 @@
+@@ -1457,6 +1451,7 @@
+     const I = A.getCursor(), D = A.getDimensions(), i = E ? E.getScrollbackLength() : 0;
+     // Materialize the current viewport only once in this synchronous render.
+     // Scrollback stays separate; row-only providers retain their existing API.
++    const historyRow = g > 0 && E?.wasmTerm === A ? (this.historyRow ??= []) : undefined;
+     let frameViewport;
+     const getFrameLine = (row) => {
+       if (typeof A.getViewport !== "function") return A.getLine(row);
+@@ -1505,7 +1500,7 @@
+         if (g > 0)
+           if (t < g && E) {
+             const F = i - Math.floor(g) + t;
+-            c = E.getScrollbackLine(F);
++            c = E.getScrollbackLine(F, historyRow);
+           } else {
+             const F = t - Math.floor(g);
+             c = getFrameLine(F);
+@@ -1531,7 +1526,9 @@
+           M.add(t);
+       this.previousHoveredLinkRange = this.hoveredLinkRange;
+     }
+-    if (g > 0 && (h.size > 0 || a || k || s || cursorChanged)) B = !0;
++    // History never paints a cursor. Keep invalidation for row damage,
++    // growth, selection, hover, and transitions to/from live.
++    if (g > 0 && (h.size > 0 || a || k)) B = !0;
+     const G = /* @__PURE__ */ new Set();
+     for (let t = 0; t < D.rows; t++)
+       (B || g === 0 && A.isRowDirty(t) || h.has(t) || M.has(t)) && (G.add(t), t > 0 && G.add(t - 1), t < D.rows - 1 && G.add(t + 1));
+@@ -1542,7 +1539,7 @@
+       if (g > 0)
+         if (t < g && E) {
+           const F = i - Math.floor(g) + t;
+-          c = E.getScrollbackLine(F);
++          c = E.getScrollbackLine(F, historyRow);
+         } else {
+           const F = g > 0 ? t - Math.floor(g) : t;
+           c = getFrameLine(F);
+@@ -1573,6 +1570,9 @@
+     }
+     for (let C = 0; C < A.length; C++) {
+       const I = A[C];
++      // Pass one painted backgrounds and selection. Plain blanks have no
++      // glyphs or decorations unless a hovered link crosses them.
++      if (!I.flags && !I.grapheme_len && !I.hyperlink_id && !this.hoveredLinkRange && (I.codepoint === 0 || I.codepoint === 32)) continue;
+       I.width !== 0 && this.renderCellText(I, C, B);
+     }
+   }
+@@ -1659,12 +1659,20 @@
    // Cursor Blinking
    // ==========================================================================
    startCursorBlink() {
@@ -32,21 +155,20 @@
      this.cursorBlinkInterval = window.setInterval(() => {
        this.cursorVisible = !this.cursorVisible;
      }, 530);
-@@ -1666,6 +1670,13 @@
+   }
    stopCursorBlink() {
      this.cursorBlinkInterval !== void 0 && (clearInterval(this.cursorBlinkInterval), this.cursorBlinkInterval = void 0), this.cursorVisible = !0;
-   }
++  }
 +  setRenderSuspended(suspended) {
 +    if (this.renderSuspended === suspended) return;
 +    this.renderSuspended = suspended;
 +    this.pendingForcedRender = true;
 +    if (suspended) this.stopCursorBlink();
 +    else if (this.cursorBlink) this.startCursorBlink();
-+  }
+   }
    // ==========================================================================
    // Public API
-   // ==========================================================================
-@@ -1796,6 +1807,7 @@
+@@ -1796,6 +1804,7 @@
     * Clear entire canvas
     */
    clear() {
@@ -54,7 +176,7 @@
      this.ctx.fillStyle = this.theme.background, this.ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
    }
    /**
-@@ -2227,6 +2239,7 @@
+@@ -2227,6 +2236,7 @@
          return "15.1";
        }
      }, this.dataEmitter = new J(), this.resizeEmitter = new J(), this.bellEmitter = new J(), this.selectionChangeEmitter = new J(), this.keyEmitter = new J(), this.titleChangeEmitter = new J(), this.scrollEmitter = new J(), this.renderEmitter = new J(), this.cursorMoveEmitter = new J(), this.onData = this.dataEmitter.event, this.onResize = this.resizeEmitter.event, this.onBell = this.bellEmitter.event, this.onSelectionChange = this.selectionChangeEmitter.event, this.onKey = this.keyEmitter.event, this.onTitleChange = this.titleChangeEmitter.event, this.onScroll = this.scrollEmitter.event, this.onRender = this.renderEmitter.event, this.onCursorMove = this.cursorMoveEmitter.event, this.isOpen = !1, this.isDisposed = !1, this.addons = [], this.currentTitle = "", this.viewportY = 0, this.targetViewportY = 0, this.lastCursorY = 0, this.isDraggingScrollbar = !1, this.scrollbarDragStart = null, this.scrollbarDragStartViewportY = 0, this.scrollbarVisible = !1, this.scrollbarOpacity = 0, this.SCROLLBAR_HIDE_DELAY_MS = 1500, this.SCROLLBAR_FADE_DURATION_MS = 200, this.animateScroll = () => {
@@ -62,7 +184,7 @@
        if (!this.wasmTerm || this.scrollAnimationStartTime === void 0)
          return;
        const g = this.options.smoothScrollDuration ?? 100, E = this.targetViewportY - this.viewportY;
-@@ -2459,6 +2472,7 @@
+@@ -2459,6 +2469,7 @@
        }), this.canvas.addEventListener("touchend", (E) => {
          E.preventDefault(), g.focus();
        }), this.renderer = new $(this.canvas, {
@@ -70,7 +192,7 @@
          fontSize: this.options.fontSize,
          fontFamily: this.options.fontFamily,
          cursorStyle: this.options.cursorStyle,
-@@ -2517,7 +2531,7 @@
+@@ -2517,7 +2528,7 @@
      if (resizePending) this.wasmTerm.update(), this.wasmTerm.markClean();
      this.wasmTerm.write(A);
      if (resizePending && this.wasmTerm.isDirty()) this.renderer.resumeResizePresentation();
@@ -79,7 +201,7 @@
    }
    /**
     * Write data with newline
-@@ -2575,9 +2589,9 @@
+@@ -2575,9 +2586,9 @@
     * Focus terminal input
     */
    focus() {
@@ -91,7 +213,7 @@
      }, 0));
    }
    /**
-@@ -2738,6 +2752,8 @@
+@@ -2738,6 +2749,8 @@
     * @param targetY Target viewport Y position (in lines, can be fractional)
     */
    smoothScrollTo(A) {
@@ -100,7 +222,7 @@
      if (!this.wasmTerm)
        return;
      const B = this.getScrollbackLength(), E = Math.max(0, Math.min(B, A));
-@@ -2755,24 +2771,61 @@
+@@ -2755,24 +2768,61 @@
     */
    dispose() {
      if (!this.isDisposed) {
@@ -167,7 +289,18 @@
        }
      };
      A();
-@@ -2874,6 +2927,7 @@
+@@ -2781,8 +2831,8 @@
+    * Get a line from native WASM scrollback buffer
+    * Implements IScrollbackProvider
+    */
+-  getScrollbackLine(A) {
+-    return this.wasmTerm ? this.wasmTerm.getScrollbackLine(A) : null;
++  getScrollbackLine(A, cells) {
++    return this.wasmTerm ? this.wasmTerm.getScrollbackLine(A, cells) : null;
+   }
+   /**
+    * Get scrollback length from native WASM
+@@ -2874,6 +2924,7 @@
     * Show scrollbar with fade-in and schedule auto-hide
     */
    showScrollbar() {
@@ -175,7 +308,7 @@
      this.scrollbarHideTimeout && (window.clearTimeout(this.scrollbarHideTimeout), this.scrollbarHideTimeout = void 0), this.scrollbarVisible ? this.scrollbarOpacity = 1 : (this.scrollbarVisible = !0, this.scrollbarOpacity = 0, this.fadeInScrollbar()), this.isDraggingScrollbar || (this.scrollbarHideTimeout = window.setTimeout(() => {
        this.hideScrollbar();
      }, this.SCROLLBAR_HIDE_DELAY_MS));
-@@ -2882,15 +2936,20 @@
+@@ -2882,15 +2933,20 @@
     * Hide scrollbar with fade-out
     */
    hideScrollbar() {
@@ -197,7 +330,7 @@
      };
      B();
    }
-@@ -2898,9 +2957,14 @@
+@@ -2898,9 +2954,14 @@
     * Fade out scrollbar
     */
    fadeOutScrollbar() {

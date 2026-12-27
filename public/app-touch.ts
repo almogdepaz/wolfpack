@@ -221,7 +221,9 @@ export function setupTouchScrollHandler(container, term, sendInput, canAcceptInp
   container.addEventListener("touchmove", onTouchMove, { passive: false });
   container.addEventListener("touchend", onTouchEnd, { passive: true });
   container.addEventListener("touchcancel", onTouchEnd, { passive: true });
+  const latestButton = document.getElementById("terminal-latest");
   keyboardButton?.addEventListener("click", cancelMomentum, true);
+  latestButton?.addEventListener("click", cancelMomentum, true);
 
   return function cleanup() {
     cancelMomentum();
@@ -232,5 +234,6 @@ export function setupTouchScrollHandler(container, term, sendInput, canAcceptInp
     container.removeEventListener("touchend", onTouchEnd);
     container.removeEventListener("touchcancel", onTouchEnd);
     keyboardButton?.removeEventListener("click", cancelMomentum, true);
+    latestButton?.removeEventListener("click", cancelMomentum, true);
   };
 }
