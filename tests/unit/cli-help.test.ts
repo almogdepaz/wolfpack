@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import pkg from "../../package.json";
+import { requireExitCode } from "../require-exit-code.ts";
 
 const root = process.cwd();
 const cliEntry = join(root, "src/cli/index.ts");
@@ -28,7 +29,7 @@ function runCli(args: readonly string[], env: Readonly<Record<string, string>> =
     stderr: "pipe",
   });
   return {
-    exitCode: child.exitCode,
+    exitCode: requireExitCode(child),
     stdout: child.stdout.toString(),
     stderr: child.stderr.toString(),
   };
@@ -77,7 +78,7 @@ function runServiceRestartCli(serviceRestartResult: boolean): CliResult {
       stderr: "pipe",
     });
     return {
-      exitCode: child.exitCode,
+      exitCode: requireExitCode(child),
       stdout: child.stdout.toString(),
       stderr: child.stderr.toString(),
     };

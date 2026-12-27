@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { checkContextLinks } from "../../scripts/check-context-links";
+import { requireExitCode } from "../require-exit-code.ts";
 
 let root: string;
 let manifest: Record<string, unknown>;
@@ -27,7 +28,7 @@ test("declared targets in this checkout are not gitignored", () => {
   const targets = [declared.repoContextFile, declared.build?.buildInfoFile, ...declared.modules.map((m: { doc: string }) => m.doc), ...Object.values(declared.reports ?? {})].filter(Boolean);
   const ignored = Bun.spawnSync(["git", "check-ignore", "--stdin"], { cwd: repo, stdin: Buffer.from(targets.join("\n")) });
   // 0 = some ignored, 1 = none ignored; anything else (no git, not a repo) must not pass vacuously.
-  expect([0, 1]).toContain(ignored.exitCode);
+  expect([0, 1]).toContain(requireExitCode(ignored));
   expect(ignored.stdout.toString().trim().split("\n").filter(Boolean)).toEqual([]);
 });
 test("minimal valid routes, with optional empty reports", () => expect(checkContextLinks(root)).toEqual([]));
