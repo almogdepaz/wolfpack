@@ -579,7 +579,7 @@ test.skipIf(process.platform !== "linux")("a disconnect during plan admission bu
     })).rejects.toThrow("interactive top-level Pi");
     const first = launch();
     await entered.promise;
-    await expect(launch()).rejects.toThrow("already active");
+    await expect(launch()).rejects.toThrow("has model access");
     backend.handleBrokerDisconnected();
     // The OS read can remain pending after disconnect. Do not wait for an unlock dialog.
     await expect(Promise.race([first, Bun.sleep(300).then(() => "still pending")])).rejects.toThrow("ChatGPT approval unavailable");

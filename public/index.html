@@ -313,6 +313,7 @@
         <a href="#settings-input">Input</a>
         <a href="#settings-machines">Machines</a>
         <a href="#settings-agents">Agents</a>
+        <a href="#settings-copies">Copies</a>
         <a href="#settings-chatgpt">ChatGPT</a>
       </nav>
       <div class="list">
@@ -403,9 +404,17 @@
             <input type="checkbox" id="setting-holdToSend"> Hold-to-send (large msgs)
           </label>
         </div>
+        <div class="settings-section" id="settings-copies">
+          <div class="settings-label">Isolated copies (experimental)</div>
+          <label class="settings-toggle">
+            <input type="checkbox" id="setting-isolated-copies" aria-describedby="isolated-copies-help isolated-copies-status" disabled> Offer isolated copies for new sessions
+          </label>
+          <p class="settings-description" id="isolated-copies-help">Pi or a shell works in a private copy on this machine. Your project changes only when you apply the result. <a href="/copies.html">Existing copies</a> stay when you turn this off.</p>
+          <div id="isolated-copies-status" role="status" class="settings-description"></div>
+        </div>
         <fieldset class="settings-section" id="settings-chatgpt" aria-labelledby="chatgpt-title">
-          <div class="settings-label" id="chatgpt-title">ChatGPT · Restricted Pi</div>
-          <p class="settings-description">Connect to <strong id="chatgpt-host"></strong>. Then choose <strong>Pi · Isolated copy</strong> when you start a new session.</p>
+          <div class="settings-label" id="chatgpt-title">ChatGPT · Isolated copies</div>
+          <p class="settings-description">Connect to <strong id="chatgpt-host"></strong>. Then choose <strong>Isolated copy</strong> when you start a new session.</p>
           <div id="chatgpt-start">
             <label>Profile name <input id="chatgpt-profile" class="agent-add-input" value="personal" required pattern="[a-z][a-z0-9_\-]{0,31}" title="Start with a lowercase letter. Use lowercase letters, numbers, underscores or hyphens." maxlength="32" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
             <button class="add-cmd-btn" value="begin">Continue with ChatGPT</button>

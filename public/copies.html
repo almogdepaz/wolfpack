@@ -14,6 +14,7 @@
       main p { margin: 6px 0; } .soft { color: var(--text-dim, #a3afa7); } .warn { color: var(--attn); }
       .box { border: 1px solid var(--border); border-radius: var(--r-card); background: var(--bg-surface); padding: 16px; margin: 16px 0; }
       .box label { display: block; margin: 12px 0 4px; } .box select, .box #name { width: 100%; box-sizing: border-box; min-height: 44px; font-size: 16px; background: var(--bg-inset); color: inherit; border: 1px solid var(--border-input); border-radius: var(--r-control); padding: 0 10px; }
+      #cost { color: var(--text, #e6ece8); }
       [hidden] { display: none !important; }
       .top { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
       .state { display: inline-flex; align-items: center; gap: 8px; } .state::before { content: ""; width: 9px; height: 9px; border-radius: 50%; background: var(--text-dim, #a3afa7); }
@@ -43,15 +44,16 @@
       <a id="back" href="/">← Wolfpack</a>
       <h1>Isolated copies</h1>
       <p class="soft">Pi works in a separate copy on <strong id="host"></strong>. Your project changes only when you apply the result.</p>
+      <p class="box" id="off" hidden>Isolated copies are turned off on this machine. <a href="/#settings-copies">Turn them on in Settings</a>.</p>
       <form class="box" id="new" aria-labelledby="new-title">
         <h2 id="new-title">New copy</h2>
         <label for="machine">Machine</label><select id="machine"></select>
         <label for="project">Project</label><select id="project"></select>
         <div id="sent"></div>
         <label for="name">Session name</label><input id="name" pattern="[a-zA-Z0-9_\-]+" maxlength="100" title="Letters, numbers, hyphens and underscores" placeholder="chosen for you" autocomplete="off" autocapitalize="off" spellcheck="false" />
-        <label for="model">ChatGPT model</label><select id="model"></select>
+        <label for="model">Start with</label><select id="model"></select>
         <div id="skills"></div>
-        <p class="soft">The project's Git history and the included files are copied to this machine. What Pi reads is sent to ChatGPT and counts toward your plan.</p>
+        <p class="soft">The project's Git history and the included files are copied to this machine. <span id="cost"></span></p>
         <div class="row"><button class="main" id="start" disabled>Start Pi in a copy</button></div>
         <p id="new-status" role="status"></p>
       </form>

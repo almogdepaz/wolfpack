@@ -48,6 +48,8 @@ export interface SessionLaunchOptions {
   readonly agentKind?: AgentKind | string;
   readonly restricted?: true;
   readonly chatgptApproval?: string;
+  /** A model of the owner's own Pi, for an isolated copy. Only set by the server after the owner's click, never from a create request. */
+  readonly piModel?: { readonly provider: string; readonly model: string };
   readonly externalAgent?: CaptureSessionIdentityInput["externalAgent"];
   readonly parentSession?: ParentSessionIdentity;
   readonly model?: string;

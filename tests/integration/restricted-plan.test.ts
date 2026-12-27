@@ -243,7 +243,7 @@ test("requests are limited per rolling window, count upstream errors, never repl
     }
     const limited = await send();
     expect(limited.status).toBe(429);
-    expect((await limited.json()).error.message).toMatch(new RegExp(`${PLAN_MAX_REQUESTS} model requests in ${PLAN_MINUTES} minutes\\. Try again in about ${PLAN_MINUTES} minutes\\. This is Wolfpack's guard, not your ChatGPT plan limit\\.`));
+    expect((await limited.json()).error.message).toMatch(new RegExp(`${PLAN_MAX_REQUESTS} model requests in ${PLAN_MINUTES} minutes\\. Try again in about ${PLAN_MINUTES} minutes\\. This is Wolfpack's guard, not a limit of your account\\.`));
     expect(calls).toHaveLength(2 * PLAN_MAX_REQUESTS);
     // A long-running session keeps model access; only the window moves.
     setSystemTime(Date.now() + PLAN_MINUTES * 60_000 + 1000);

@@ -18,12 +18,12 @@ const HISTORY_FULL = `History exceeds the restricted bridge limit (${MAX_REQUEST
 const WINDOW_MS = PLAN_MINUTES * 60_000;
 /** A catalog check before every turn doubled requests; a removed model also fails at the provider. */
 const CATALOG_RECHECK_MS = 10 * 60_000;
-const LOCAL_TOOLS = new Set(["read", "write", "edit", "bash"]);
+export const LOCAL_TOOLS: ReadonlySet<string> = new Set(["read", "write", "edit", "bash"]);
 const ID = /^[A-Za-z0-9_.:-]{1,256}$/;
 const encoder = new TextEncoder();
 const log = createLogger("auth");
 
-type TrialOptions = Omit<RestrictedPlanBinding, "modelSocket"> & {
+type TrialOptions = Omit<RestrictedPlanBinding, "modelSocket" | "api"> & {
   signal: AbortSignal;
   expectedLogin?: string;
   host: RestrictedPlanHost;
@@ -41,7 +41,7 @@ export type RestrictedPlanHost = Pick<HostOptions, "secrets" | "directory"> & {
   request: NonNullable<HostOptions["request"]>;
 };
 
-function object(value: unknown): value is Record<string, unknown> {
+export function object(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
 
@@ -55,7 +55,7 @@ const SUMMARIES = ["auto", "concise", "detailed"];
 /** Why a request is outside Pi's dialect. Names positions and field names, never values. */
 class UnsupportedRequest extends Error {}
 
-function need(condition: unknown, reason: string): asserts condition {
+export function need(condition: unknown, reason: string): asserts condition {
   if (!condition) throw new UnsupportedRequest(reason);
 }
 
@@ -118,7 +118,8 @@ function inputForPlan(raw: unknown, model: string, levels: readonly string[]) {
   }
   need(user, "there is no user message");
   need(!pending.size, "a tool call has no result");
-  return { input, tools, effort };
+  const last = body.input.at(-1);
+  return { input, tools, effort, fromOwner: object(last) && last.role === "user" };
 }
 
 function reasoningEffort(value: unknown, levels: readonly string[]): string {
@@ -188,11 +189,34 @@ const KEEPALIVE = new TextEncoder().encode(": keepalive\n\n");
 const denied = (status: number) => Response.json({ error: { message: "Restricted inference unavailable." } }, { status });
 /** Messages Pi shows for a local refusal: what happened and what to do. Never provider or host details. */
 const REFUSAL = {
-  ended: "ChatGPT model access for this session is not active or has ended. Start Pi again; this conversation does not carry over.",
+  ended: "Model access for this session is not active or has ended. Start Pi again; this conversation does not carry over.",
   busy: "Another model request from this session is still running. Wait for it, or press Escape to cancel it.",
   format: "This request is not supported by the restricted bridge: only text and Pi's read, write, edit and bash tools are.",
-  route: "Only POST /v1/responses with JSON is supported by the restricted bridge.",
+  route: "Only the model endpoint, by POST with JSON, is supported by the restricted bridge.",
 } as const;
+
+/** One checked model request, in the terms the bridge needs. */
+export interface ModelTurn {
+  readonly tools: ReadonlySet<string>;
+  /** The newest entry is a message of the owner, not a tool result. */
+  readonly fromOwner: boolean;
+}
+/** How the sandbox's Pi and one kind of model service speak. Everything else about a session's model access is shared. */
+export interface ModelDialect<Turn extends ModelTurn> {
+  readonly path: string;
+  /** Rebuilds the request from known fields; throws through `need`. */
+  parse(raw: Record<string, unknown>): Turn;
+  /** Entries of the history in a raw request, to refuse a huge one before parsing. */
+  history(raw: Record<string, unknown>): unknown;
+  run(turn: Turn, signal: AbortSignal, emit: (event: Record<string, unknown>) => void): Promise<void>;
+  /** What an event for Pi means: the name of a called tool, or that the answer is complete. */
+  calledTool(event: Record<string, unknown>): unknown;
+  completed(event: Record<string, unknown>): boolean;
+  /** Tells Pi why a turn failed; `ended` when this session can never use its model again. */
+  failure(error: unknown): { log: string; message: string; ended?: boolean };
+  failed(message: string, ended: boolean): Record<string, unknown>;
+  dispose?(): void;
+}
 
 /** One short-lived launch. Only the trusted host supplies the provider and login binding. */
 export async function openRestrictedPlanTrial({ projectDir, model, profile, signal, host, expectedLogin: approvedLogin, limits = {} }: TrialOptions) {
@@ -202,6 +226,46 @@ export async function openRestrictedPlanTrial({ projectDir, model, profile, sign
   }
   const account = { request, directory, secrets, async open() { throw new RestrictedPiError("Interactive sign-in is unavailable."); } };
   const expectedLogin = await withPlanAccess(profile, { ...account, signal, expectedLogin: approvedLogin }, async (_, login) => login);
+  /** Until then, turns skip the model catalog check; only a successful turn extends it. */
+  let catalogValidUntil = 0;
+  const dialect: ModelDialect<ReturnType<typeof inputForPlan>> = {
+    path: "/v1/responses",
+    history: raw => raw.input,
+    parse: raw => inputForPlan(raw, model, limits.reasoningLevels ?? []),
+    async run(turn, turnSignal, emit) {
+      const options = { ...account, expectedLogin, signal: turnSignal };
+      const catalogChecked = Date.now() < catalogValidUntil;
+      let useSignal: AbortSignal | undefined;
+      try {
+        // The signal also ends the turn when this profile signs out.
+        await withPlanAccess(profile, options, (token, _, use) => {
+          useSignal = use;
+          return runPlanResponse(token, model, turn.input, { ...options, signal: use, catalogChecked }, emit, turn.effort);
+        });
+      } catch (error) {
+        throw useSignal?.reason instanceof AccessEndedError ? useSignal.reason : error;
+      }
+      // Only a real check restarts the window, so busy use still rechecks every 10 minutes.
+      if (!catalogChecked) catalogValidUntil = Date.now() + CATALOG_RECHECK_MS;
+    },
+    calledTool: event => object(event.item) && event.item.type === "function_call" ? event.item.name : undefined,
+    completed: event => event.type === "response.completed",
+    failure(error) {
+      // Signed out, plan disabled or login replaced: this trial can never work again. Retire it,
+      // so Settings stops reporting access and a new launch is not blocked.
+      if (error instanceof AccessEndedError) return { log: "access ended", message: REFUSAL.ended, ended: true };
+      const curated = error instanceof ModelError || error instanceof AccountError || error instanceof AuthorizationError;
+      return { log: curated ? error.message : "unclassified", message: "Restricted inference failed." };
+    },
+    failed: (message, ended) => ({ type: "error", code: ended ? "restricted_access_ended" : "restricted_inference_failed", message }),
+  };
+  return openModelTrial({ projectDir, model, profile, limits, signal, api: "openai-responses" }, dialect);
+}
+
+/** The private socket of one session: who may use it, how often, and for how long. */
+export function openModelTrial<Turn extends ModelTurn>(
+  { projectDir, model, profile, limits, signal, api }: Omit<RestrictedPlanBinding, "modelSocket"> & { signal: AbortSignal }, dialect: ModelDialect<Turn>,
+) {
   signal.throwIfAborted();
   const root = mkdtempSync("/tmp/wp-plan-socket-");
   const modelSocket = `${root}/inference.sock`;
@@ -213,8 +277,6 @@ export async function openRestrictedPlanTrial({ projectDir, model, profile, sign
   let busy = false;
   /** Dispatch times inside the rolling window. Model access otherwise lasts as long as the session. */
   let dispatched: number[] = [];
-  /** Until then, turns skip the model catalog check; only a successful turn extends it. */
-  let catalogValidUntil = 0;
 
   const refusalLog = new Map<string, { at: number; suppressed: number }>();
   /**
@@ -246,14 +308,14 @@ export async function openRestrictedPlanTrial({ projectDir, model, profile, sign
         return Response.json({ error: { message: error instanceof IsolatedCopyError ? error.message : "Invalid request." } }, { status: 400 });
       }
     }
-    if (req.method !== "POST" || url.pathname !== "/v1/responses" || url.search
+    if (req.method !== "POST" || url.pathname !== dialect.path || url.search
       || req.headers.get("content-type")?.split(";")[0] !== "application/json") return refuse(403, "route");
     if (busy) return refuse(409, "busy");
     const now = Date.now();
     dispatched = dispatched.filter(at => at > now - WINDOW_MS);
     if (dispatched.length >= PLAN_MAX_REQUESTS) {
       const minutes = Math.max(1, Math.ceil((dispatched[0] + WINDOW_MS - now) / 60_000));
-      return refuse(429, "rate", `${PLAN_MAX_REQUESTS} model requests in ${PLAN_MINUTES} minutes. Try again in about ${minutes} minutes. This is Wolfpack's guard, not your ChatGPT plan limit.`);
+      return refuse(429, "rate", `${PLAN_MAX_REQUESTS} model requests in ${PLAN_MINUTES} minutes. Try again in about ${minutes} minutes. This is Wolfpack's guard, not a limit of your account.`);
     }
     busy = true;
     let streaming = false;
@@ -262,8 +324,10 @@ export async function openRestrictedPlanTrial({ projectDir, model, profile, sign
       // Pi treats any 413 as a context overflow and compacts before retrying.
       if (bytes.byteLength > MAX_REQUEST_BYTES) return refuse(413, "history", HISTORY_FULL);
       const parsed: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
-      if (object(parsed) && Array.isArray(parsed.input) && parsed.input.length > MAX_INPUT_ITEMS) return refuse(413, "history", HISTORY_FULL);
-      const turn = inputForPlan(parsed, model, limits.reasoningLevels ?? []);
+      need(object(parsed), "request is not an object");
+      const history = dialect.history(parsed);
+      if (Array.isArray(history) && history.length > MAX_INPUT_ITEMS) return refuse(413, "history", HISTORY_FULL);
+      const turn = dialect.parse(parsed);
       if (!await active.live().catch(() => false) || lifetime.signal.aborted) {
         // Revoke now, but let this refusal reach Pi before the socket closes.
         close(true);
@@ -273,8 +337,7 @@ export async function openRestrictedPlanTrial({ projectDir, model, profile, sign
       const turnSignal = AbortSignal.any([lifetime.signal, req.signal, cancel.signal]);
       if (turnSignal.aborted) return refuse(403, "ended");
       dispatched.push(Date.now());
-      const last = (parsed as { input: unknown[] }).input.at(-1);
-      if (!turnStarted || (object(last) && last.role === "user")) turnStarted = Date.now();
+      if (!turnStarted || turn.fromOwner) turnStarted = Date.now();
       working = true;
       let calledTool = false;
       let completed = false;
@@ -284,37 +347,22 @@ export async function openRestrictedPlanTrial({ projectDir, model, profile, sign
           // Every tick, even after recent events: skipping one leaves a gap near Bun's idle limit.
           keepalive = setInterval(() => controller.enqueue(KEEPALIVE), KEEPALIVE_MS);
           const emit = (event: Record<string, unknown>) => {
-            if (object(event.item) && event.item.type === "function_call"
-              && (typeof event.item.name !== "string" || !turn.tools.has(event.item.name))) throw Error("Undeclared tool");
-            if (object(event.item) && event.item.type === "function_call") calledTool = true;
-            if (event.type === "response.completed") completed = true;
+            const tool = dialect.calledTool(event);
+            if (tool !== undefined) {
+              if (typeof tool !== "string" || !turn.tools.has(tool)) throw Error("Undeclared tool");
+              calledTool = true;
+            }
+            if (dialect.completed(event)) completed = true;
             controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`));
           };
-          const options = { ...account, expectedLogin, signal: turnSignal };
-          // The signal also ends the turn when this profile signs out.
-          const catalogChecked = Date.now() < catalogValidUntil;
-          let useSignal: AbortSignal | undefined;
-          void withPlanAccess(profile, options, (token, _, signal) => {
-            useSignal = signal;
-            return runPlanResponse(token, model, turn.input, { ...options, signal, catalogChecked }, emit, turn.effort);
-          })
-            // Only a real check restarts the window, so busy use still rechecks every 10 minutes.
-            .then(() => { if (!catalogChecked) catalogValidUntil = Date.now() + CATALOG_RECHECK_MS; })
-            .catch((error: unknown) => {
+          void dialect.run(turn, turnSignal, emit).catch((error: unknown) => {
               // Never give the workload provider, credential-store or broker diagnostics. The host log
               // keeps only curated messages (status, stage, request IDs), never provider bodies or tokens.
               if (cancel.signal.aborted) return;
-              if (error instanceof AccessEndedError || useSignal?.reason instanceof AccessEndedError) {
-                // Signed out, plan disabled or login replaced: this trial can never work again. Retire it,
-                // so Settings stops reporting access and a new launch is not blocked.
-                log.warn("restricted inference failed", { model, reason: "access ended" });
-                emit({ type: "error", code: "restricted_access_ended", message: REFUSAL.ended });
-                close(true);
-                return;
-              }
-              const curated = error instanceof ModelError || error instanceof AccountError || error instanceof AuthorizationError;
-              log.warn("restricted inference failed", { model, reason: curated ? error.message : "unclassified" });
-              emit({ type: "error", code: "restricted_inference_failed", message: "Restricted inference failed." });
+              const { log: reason, message, ended = false } = dialect.failure(error);
+              log.warn("restricted inference failed", { model, reason });
+              emit(dialect.failed(message, ended));
+              if (ended) close(true);
             }).finally(() => {
               clearInterval(keepalive);
               busy = false;
@@ -345,6 +393,7 @@ export async function openRestrictedPlanTrial({ projectDir, model, profile, sign
         error: () => denied(500),
       });
     } catch {
+      dialect.dispose?.();
       rmSync(root, { recursive: true, force: true });
       throw new RestrictedPiError("Restricted inference socket unavailable.");
     }
@@ -358,13 +407,14 @@ export async function openRestrictedPlanTrial({ projectDir, model, profile, sign
     lifetime.abort();
     signal.removeEventListener("abort", onAbort);
     void server.stop(!graceful);
+    dialect.dispose?.();
     rmSync(root, { recursive: true, force: true });
   }
   return {
     claim(): RestrictedPlanBinding {
       if (claimed || lifetime.signal.aborted) throw new RestrictedPiError("Model trial already claimed or closed.");
       claimed = true;
-      return { projectDir, modelSocket, profile, model, limits };
+      return { projectDir, modelSocket, profile, model, limits, api };
     },
     activate(id: string, live: () => Promise<boolean>, { onWaiting, onAsk }: TrialEvents = {}) {
       if (!claimed || active || !id || lifetime.signal.aborted) throw new RestrictedPiError("Model trial unavailable.");
@@ -380,7 +430,7 @@ export async function openRestrictedPlanTrial({ projectDir, model, profile, sign
   };
 }
 
-export type RestrictedPlanTrial = Awaited<ReturnType<typeof openRestrictedPlanTrial>>;
+export type RestrictedPlanTrial = ReturnType<typeof openModelTrial>;
 
 /** Burn the approval before keyring access. Never retry it or substitute the configured socket. */
 export async function openApprovedPlan(projectDir: string, id: string, host: RestrictedPlanHost, signal: AbortSignal) {

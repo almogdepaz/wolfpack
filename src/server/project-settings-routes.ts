@@ -196,7 +196,7 @@ function launchFailureBody(error: TaskWorkerReadinessError | SessionOpenError): 
 }
 
 const SETTINGS_BODY_STRING_KEYS = ["agentCmd", "addCmd", "removeCmd"] as const;
-const SETTINGS_BODY_KEYS = new Set<string>([...SETTINGS_BODY_STRING_KEYS, "setCmdEnabled", "quietAlerts", "autonomousDefault"]);
+const SETTINGS_BODY_KEYS = new Set<string>([...SETTINGS_BODY_STRING_KEYS, "setCmdEnabled", "quietAlerts", "autonomousDefault", "isolatedCopies"]);
 const SET_CMD_ENABLED_BODY_KEYS = new Set(["cmd", "enabled"]);
 const TASK_WORKER_SETTINGS_UNAVAILABLE_RESPONSE = {
   error: "task-worker settings are unavailable",
@@ -325,6 +325,7 @@ interface SettingsBody extends Record<string, unknown> {
   setCmdEnabled?: { cmd: string; enabled: boolean };
   quietAlerts?: QuietAlertPolicy;
   autonomousDefault?: boolean;
+  isolatedCopies?: boolean;
 }
 
 function taskWorkerSettingsUnavailable(res: Parameters<RouteHandler>[1]): void {
@@ -359,7 +360,7 @@ function isSettingsBody(body: Record<string, unknown>): body is SettingsBody {
     typeof body.setCmdEnabled.cmd === "string" &&
     typeof body.setCmdEnabled.enabled === "boolean"
   );
-  return validCommandToggle && (body.quietAlerts === undefined || isQuietAlertPolicy(body.quietAlerts));
+  return validCommandToggle && hasOptionalType(body, "isolatedCopies", "boolean") && (body.quietAlerts === undefined || isQuietAlertPolicy(body.quietAlerts));
 }
 
 export function listDevProjects(devDir = DEV_DIR): string[] {
@@ -432,6 +433,8 @@ interface Settings {
   /** Host-wide automatic quiet-alert policy. */
   quietAlerts: QuietAlertPolicy;
   autonomousDefault: boolean;
+  /** Opt-in: this machine makes isolated copies and offers them for new sessions. Absent means off. */
+  isolatedCopies?: true;
 }
 
 /** A command is valid if it's literally `"shell"` or matches CMD_REGEX. */
@@ -455,6 +458,7 @@ export function loadSettings(): Settings {
   const quietAlerts = raw && isQuietAlertPolicy(raw.quietAlerts)
     ? raw.quietAlerts
     : DEFAULT_QUIET_ALERT_POLICY;
+  const isolatedCopies = raw?.isolatedCopies === true && { isolatedCopies: true as const };
 
   // A persisted `cmds` array is authoritative, including an explicitly empty
   // array. Synthesizing built-ins would undo the user's explicit configuration.
@@ -468,7 +472,7 @@ export function loadSettings(): Settings {
       seen.add(obj.cmd);
       cmds.push({ cmd: obj.cmd, enabled: obj.enabled !== false });
     }
-    return { agentCmd, cmds, quietAlerts, autonomousDefault };
+    return { agentCmd, cmds, quietAlerts, autonomousDefault, ...isolatedCopies };
   }
 
   // Legacy settings still receive the session-picker defaults.
@@ -482,7 +486,7 @@ export function loadSettings(): Settings {
       cmds.push({ cmd: command, enabled: true });
     }
   }
-  return { agentCmd, cmds, quietAlerts, autonomousDefault };
+  return { agentCmd, cmds, quietAlerts, autonomousDefault, ...isolatedCopies };
 }
 
 function saveSettings(s: Settings): void {
@@ -493,6 +497,7 @@ function saveSettings(s: Settings): void {
     cmds: s.cmds,
     quietAlerts: s.quietAlerts,
     autonomousDefault: s.autonomousDefault,
+    ...(s.isolatedCopies && { isolatedCopies: true }),
   }, null, 2));
 }
 
@@ -1134,6 +1139,7 @@ export function createProjectSettingsRoutes(ctx: ServerContext): Record<string, 
         && settings.quietAlerts.mode === QUIET_ALERT_MODE.QUIET_AFTER_ACTIVITY);
     if (body.quietAlerts !== undefined) settings.quietAlerts = body.quietAlerts;
     if (body.autonomousDefault !== undefined) settings.autonomousDefault = body.autonomousDefault;
+    if (body.isolatedCopies !== undefined) settings.isolatedCopies = body.isolatedCopies || undefined;
 
     if (body.agentCmd != null) {
       const cmd = body.agentCmd.trim();

@@ -2885,6 +2885,17 @@ describe("agent-native top-level session control", () => {
     expect(prompt).not.toContain("notify-parent");
   });
 
+  test("isolated copies are an opt-in setting that other settings leave alone", async () => {
+    const read = async () => (await (await get("/api/settings")).json()).settings;
+    expect("isolatedCopies" in await read()).toBe(false);
+    expect((await post("/api/settings", { isolatedCopies: "yes" })).status).toBe(400);
+    expect((await (await post("/api/settings", { isolatedCopies: true })).json()).settings.isolatedCopies).toBe(true);
+    expect((await post("/api/settings", { agentCmd: "shell" })).status).toBe(200);
+    expect((await read()).isolatedCopies).toBe(true);
+    expect((await post("/api/settings", { isolatedCopies: false })).status).toBe(200);
+    expect("isolatedCopies" in await read()).toBe(false);
+  });
+
   test("a host agent is never told to carry out a plan from inside an isolated copy", async () => {
     const projectDir = createExplicitProjectDir("copy plan");
     const work = join(projectDir, ".wolfpack-copies", crypto.randomUUID(), "work");

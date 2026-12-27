@@ -16,12 +16,13 @@ import { COPY_ID, IsolatedCopyError } from "./copy-package";
 import { DEV_DIR } from "./dev-dir";
 import { json, parseObjectBody } from "./http";
 import { IsolatedCopies } from "./isolated-copy";
+import { loadSettings } from "./project-settings-routes";
 import { resolveExistingProjectSelection } from "./project-selection";
 import type { RouteHandler } from "./route-handler";
 
 // Origin checks keep other sites' pages out; they are not an access-control boundary. Anything that can
 // run as this user can already read the saved login, so launching is gated by an explicit browser click.
-function browserOrigin(req: IncomingMessage): string | undefined {
+export function browserOrigin(req: IncomingMessage): string | undefined {
   const local = isLoopbackAddress(req.socket.remoteAddress);
   let origin = req.headers.origin;
   // Serve can strip Origin. The outer server also validates this recovered origin.
@@ -195,6 +196,7 @@ export function createChatGPTSettings(
       }
       if (action !== "launch") return invalid();
       let projectDir: string;
+      if (command.copy !== undefined && !loadSettings().isolatedCopies) throw new IsolatedCopyError("Isolated copies are turned off on this machine. Turn them on in Settings.");
       if (command.copy !== undefined) projectDir = new IsolatedCopies(copiesRoot(ctx.devDir ?? DEV_DIR)).workDir(command.copy);
       else {
         const selection = resolveExistingProjectSelection({ project: command.project }, ctx.devDir);

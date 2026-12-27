@@ -33,7 +33,7 @@ test("a copy starts from the files that were shown and changes the project only 
         if (body.fingerprint !== "second") { fingerprint = "second"; return reply({ error: "The project changed since the list was shown. Review the list again." }, 409); }
         made = true;
         return reply({ id, commit: "c", dependencies: "installed" });
-      case "copies": return reply({ copies: made ? [{ id, project: "botwash", from: "sgt", createdAt: 1 }] : [] });
+      case "copies": return reply({ supported: true, enabled: true, copies: made ? [{ id, project: "botwash", from: "sgt", createdAt: 1 }] : [] });
       case "copies/skills": return reply(body ? { ok: true } : { skills: [{ name: "tdd", description: "Tests first", usual: true }, { name: "docs", description: "<b>Docs</b>", usual: false }] });
       case "copies/folder": return reply({ projectDir: "/x/work" });
       case "create": return reply({ error: "Restricted Pi is unavailable." }, 503);
@@ -65,7 +65,7 @@ test("a copy starts from the files that were shown and changes the project only 
   await expect(form.getByRole("status")).toContainText("Review the list again");
   await expect(start).toBeEnabled();
   await start.click();
-  await expect(form.getByRole("status")).toContainText("The copy is ready below, but Pi did not start");
+  await expect(form.getByRole("status")).toContainText("The copy is ready below, but the session did not start");
   expect(calls.filter(([name]) => name === "sgt copies/create").at(-1)?.[1]).toEqual({ project: "botwash", fingerprint: "second", machine: "optimusprime" });
   expect(calls.filter(([name]) => name === "here copies/skills")).toEqual([["here copies/skills", { id, names: "tdd,docs" }]]);
   expect(calls).toContainEqual(["here chatgpt", { action: "launch", copy: id, model: "gpt-test", confirm: true, profile: "personal" }]);
@@ -190,19 +190,19 @@ test("a web page request shows the whole address and where it goes", async ({ pa
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
 
-test("a copy that cannot be discarded yet keeps its saved originals", async ({ page }) => {
+test("a copy whose session cannot be stopped keeps its saved originals", async ({ page }) => {
   const calls: string[] = [];
   await page.route(/\/api\/copies/, route => {
     const action = new URL(route.request().url()).pathname.slice("/api/copies".length);
     if (action === "/discard" || action === "/forget") calls.push(action);
-    if (action === "/discard") return route.fulfill({ status: 409, json: { error: "Stop this copy's session before discarding it." } });
+    if (action === "/discard") return route.fulfill({ status: 409, json: { error: "A session of this copy did not stop. Close it, then discard the copy." } });
     if (action === "/review") return route.fulfill({ json: { digest: "d", unsupported: [], diff: "", diffTruncated: false, changes: [] } });
     return route.fulfill({ json: action === "/skills" ? { skills: [] } : { copies: [{ id, project: "app", createdAt: 1 }] } });
   });
   page.on("dialog", dialog => void dialog.accept());
   await page.goto(`${server.baseUrl}/copies.html?review=${id}`);
   await page.getByRole("button", { name: "Discard" }).click();
-  await expect(page.locator(".bar")).toContainText("Stop this copy's session before discarding it.");
+  await expect(page.locator(".bar")).toContainText("A session of this copy did not stop.");
   expect(calls).toEqual(["/discard"]);
 });
 
@@ -278,7 +278,7 @@ test("late answers cannot change the choice on screen, and a launch uses what wa
         return reply({ projects: hostname.startsWith("slow") ? ["late"] : hostname.startsWith("empty") ? [] : ["app", "other"] });
       case "copies/preview": return reply({ commit: "c", fingerprint: body.project, included: ["x\u202Etxt.exe"], leftOut: [] });
       case "copies/create": await hold("create"); return reply({ id, commit: "c", dependencies: "installed" });
-      case "copies": return reply({ copies: [{ id, project: "app", createdAt: 1 }] });
+      case "copies": return reply({ supported: true, enabled: true, copies: [{ id, project: "app", createdAt: 1 }] });
       case "copies/folder": return reply({ projectDir: "/x/work" });
       case "create": return reply({ error: "stop here" }, 503);
       case "chatgpt": if (body.action === "models") { await hold("models"); return reply({ profile: "personal", models: ["first", "second"] }); } if (slowLaunch) await hold("launch"); return reply({ id: "approval" });
@@ -305,7 +305,7 @@ test("late answers cannot change the choice on screen, and a launch uses what wa
   await page.getByLabel("Machine").selectOption("");
   await start.click();
   await expect.poll(() => Boolean(held.create)).toBe(true);
-  await page.getByLabel("ChatGPT model").selectOption("second");
+  await page.getByLabel("Start with").selectOption("chatgpt/second");
   await page.getByLabel("Project").selectOption("other");
   await expect.poll(() => calls.at(-1)).toEqual({ project: "other" });
   await expect(start).toBeDisabled();
@@ -368,7 +368,7 @@ async function pickerRoutes(page: Page, { copies = true, name = "app-2" } = {}):
       case "copies/create": return reply({ id, commit: "c", dependencies: "installed" });
       case "copies/folder": return reply({ projectDir: "/x/work" });
       case "copies/skills": return reply({ skills: [] });
-      case "copies": return reply({ copies: [], available: copies });
+      case "copies": return reply({ copies: [], supported: true, enabled: copies });
       case "create": return reply({ error: "stop here" }, 503);
       case "chatgpt": return reply(body?.action === "models" ? { profile: "personal", models: ["gpt-test"] } : { id: "approval" });
       default: return reply({ ok: true });
@@ -381,12 +381,12 @@ const openPicker = async (page: Page) => {
   await page.locator('.machine-add-btn[data-machine=""]:visible').first().click();
 };
 
-test("the new session page offers an isolated copy and keeps the choices, there and back", async ({ page }) => {
+test("once turned on, the new session page offers an isolated copy and keeps the choices, there and back", async ({ page }) => {
   const calls = await pickerRoutes(page);
   await openPicker(page);
   await page.locator('#project-list [data-project="app"]').click();
-  const card = page.locator("#agent-list").getByRole("link", { name: /Pi · Isolated copy/ });
-  await expect(card).toContainText("Works in a private copy. Your project changes only when you apply.");
+  const card = page.locator("#agent-list").getByRole("link", { name: /Isolated copy/ });
+  await expect(card).toContainText("Pi or a shell in a private copy. Your project changes only when you apply.");
   await expect(card).toHaveCount(1);
   expect(await card.evaluate(node => { const { height } = node.getBoundingClientRect(); return height >= 44 && getComputedStyle(node).textDecorationLine === "none"; })).toBe(true);
   if (process.env.WOLFPACK_COPIES_SHOT) await page.screenshot({ path: `${process.env.WOLFPACK_COPIES_SHOT}-picker-${test.info().project.name}.png` });
@@ -456,13 +456,122 @@ test("the picker offers no isolated copy where there is none, or for a project t
   await page.locator("#new-project-create").click();
   await expect(page.locator('#agent-list [data-command="pi"]')).toBeVisible();
   await expect(page.locator("#agent-list").getByRole("link")).toHaveCount(0);
-  // Pi turned off in Settings.
+  // Pi turned off in Settings: a copy can still hold a shell.
   await page.route("**/api/settings", route => route.fulfill({ json: { effective: { cmds: ["shell"], agentCmd: "shell" } } }));
   await openPicker(page);
   await page.locator('#project-list [data-project="app"]').click();
   await expect(page.locator('#agent-list [data-command="shell"]')).toBeVisible();
-  await page.waitForTimeout(300);
-  await expect(page.locator("#agent-list").getByRole("link")).toHaveCount(0);
+  await expect(page.locator("#agent-list .card-name")).toHaveText(["shell", "Isolated copy"]);
+});
+
+test("Settings turns isolated copies on and off for this machine", async ({ page }) => {
+  let enabled = false, supported = true, refuse = false;
+  const saves: unknown[] = [];
+  await pickerRoutes(page);
+  await page.route("**/api/copies", route => route.fulfill({ json: { supported, enabled, copies: [] } }));
+  await page.route("**/api/settings", route => {
+    if (route.request().method() !== "POST") return route.fulfill({ json: { settings: { agentCmd: "pi", cmds: [], quietAlerts: { mode: "disabled", quietAfterSeconds: 30 } }, effective: { cmds: ["pi"], agentCmd: "pi" } } });
+    if (refuse) return route.fulfill({ status: 500, json: { error: "no" } });
+    saves.push(route.request().postDataJSON());
+    enabled = route.request().postDataJSON().isolatedCopies;
+    return route.fulfill({ json: { ok: true } });
+  });
+  await page.goto(`${server.baseUrl}/#settings-copies`);
+  const toggle = page.getByRole("checkbox", { name: "Offer isolated copies for new sessions" });
+  await expect(toggle).toBeEnabled();
+  await expect(toggle).not.toBeChecked();
+  await toggle.check();
+  await expect.poll(() => saves).toEqual([{ isolatedCopies: true }]);
+  // The next answers of the server agree, and it survives them.
+  await page.waitForResponse("**/api/copies");
+  await expect(toggle).toBeChecked();
+  refuse = true;
+  await toggle.click();
+  await expect(page.locator("#isolated-copies-status")).toHaveText("Could not save. Try again.");
+  await expect(toggle).toBeChecked();
+  refuse = false;
+  await toggle.uncheck();
+  await expect.poll(() => saves.length).toBe(2);
+  // Off: the copies page keeps its list but offers nothing new.
+  await page.goto(`${server.baseUrl}/copies.html`);
+  await expect(page.getByText("Isolated copies are turned off on this machine.")).toBeVisible();
+  await expect(page.locator("#new")).toBeHidden();
+  await expect(page.getByRole("link", { name: "Turn them on in Settings" })).toHaveAttribute("href", "/#settings-copies");
+  supported = false;
+  await page.goto(`${server.baseUrl}/#settings-copies`);
+  await expect(page.locator("#isolated-copies-status")).toHaveText("Needs a Linux machine.");
+  await expect(toggle).toBeDisabled();
+});
+
+test("a copy can hold a shell instead of Pi, or beside it", async ({ page }) => {
+  const calls: [string, unknown][] = [];
+  let copies: object[] = [];
+  await page.route(/\/api\//, route => {
+    const action = new URL(route.request().url()).pathname.slice("/api/".length);
+    const body = route.request().method() === "POST" ? route.request().postDataJSON() : undefined;
+    if (body && action !== "copies/preview") calls.push([action, body]);
+    switch (action) {
+      case "machine": case "discover": return route.fulfill({ status: 404, json: {} });
+      case "projects": return route.fulfill({ json: { projects: ["app"] } });
+      case "copies/preview": return route.fulfill({ json: { commit: "c", fingerprint: "f", included: [], leftOut: [] } });
+      case "copies/create": return route.fulfill({ json: { id, commit: "c", dependencies: "installed" } });
+      case "copies/shell": return route.fulfill({ status: 409, json: { error: "stop here" } });
+      case "copies": return route.fulfill({ json: { supported: true, enabled: true, copies } });
+      // Not signed in to ChatGPT: a shell needs no account.
+      case "chatgpt": return route.fulfill({ status: 409, json: { error: "Sign in first." } });
+      default: return route.fulfill({ json: { ok: true, skills: [] } });
+    }
+  });
+  await page.goto(`${server.baseUrl}/copies.html?${new URLSearchParams({ project: "app", name: "look" })}`);
+  await expect(page.getByLabel("Start with")).toHaveValue("shell");
+  await expect(page.locator("#cost")).toHaveText("The shell has no network and cannot see your home folder.");
+  await page.getByRole("button", { name: "Open a shell in a copy" }).click();
+  await expect(page.locator("#new-status")).toContainText("stop here");
+  expect(calls.filter(([action]) => /create|shell|skills/.test(action))).toEqual([["copies/create", { project: "app", fingerprint: "f" }], ["copies/shell", { id, name: "look" }]]);
+
+  copies = [{ id, project: "app", createdAt: 1, session: { name: "app-copy", id: "p1", working: true } }];
+  await page.reload();
+  await page.getByRole("button", { name: "New shell" }).click();
+  await expect.poll(() => calls.at(-1)).toEqual(["copies/shell", { id }]);
+  copies = [{ id, project: "app", createdAt: 1, session: { name: "app-copy", id: "p1", working: true }, shells: [{ name: "app-shell", id: "s1" }] }];
+  await page.reload();
+  const card = page.locator("#copies section");
+  await expect(card.getByRole("link", { name: "Open Pi" })).toHaveAttribute("href", /sessionId=p1/);
+  await expect(card.getByRole("link", { name: "Open shell" })).toHaveAttribute("href", /sessionId=s1/);
+  // Discard says what it stops, and does that first.
+  calls.length = 0;
+  const asked = new Promise<string>(done => page.once("dialog", dialog => { done(dialog.message()); void dialog.accept(); }));
+  await card.getByRole("button", { name: "Discard" }).click();
+  expect(await asked).toContain("Delete this copy of app? This stops Pi and the shell.");
+  await expect.poll(() => calls).toEqual([["copies/discard", { id, only: "stop" }], ["copies/forget", { id }], ["copies/discard", { id }]]);
+
+  // Its terminal has the way to the review, but none of Pi's requests.
+  copies = [{ id, project: "app", createdAt: 1, shells: [{ name: "test-project", id: "s" }] }];
+  await page.unroute(/\/api\//);
+  await page.route("**/api/copies", route => route.fulfill({ json: { supported: true, enabled: true, copies } }));
+  await page.goto(server.baseUrl);
+  await page.locator('#session-list [data-action="open-session"][data-session="test-project"]').first().click();
+  if (test.info().project.name === "desktop") await expect(page.locator("#copy-bar")).toContainText("Isolated copy of app", { timeout: 8000 });
+  await expect(page.locator("[data-copy-review]:visible, #copy-bar a:visible").first()).toHaveAttribute("href", `/copies.html?review=${id}`, { timeout: 8000 });
+  await expect(page.locator("#copy-ask")).toBeHidden();
+});
+
+test("Pi can use a model of the owner's own Pi, after saying what it costs", async ({ page }) => {
+  const calls = await pickerRoutes(page);
+  const words = "What Pi reads is sent to Anthropic. With your Claude sign-in this is billed per token as extra usage, not covered by your plan.";
+  await page.route("**/api/copies/models", route => route.fulfill({ json: { providers: [{ provider: "anthropic", name: "Anthropic", cost: words, models: [{ id: "claude/opus", name: "Claude <b>Opus</b>" }] }] } }));
+  await page.route("**/api/copies/pi", route => { calls.push({ action: "copies/pi", ...route.request().postDataJSON() }); return route.fulfill({ status: 409, json: { error: "stop here" } }); });
+  await page.goto(`${server.baseUrl}/copies.html?${new URLSearchParams({ project: "app", name: "try-claude" })}`);
+  const choice = page.getByLabel("Start with");
+  await expect(choice.locator("optgroup")).toHaveCount(2);
+  await expect(page.locator("#cost")).toHaveText("What Pi reads is sent to ChatGPT and counts toward your plan.");
+  await choice.selectOption({ label: "Pi · Claude <b>Opus</b>" });
+  await expect(page.locator("#cost")).toHaveText(words);
+  await page.getByRole("button", { name: "Start Pi in a copy" }).click();
+  await expect(page.locator("#new-status")).toContainText("stop here");
+  expect(calls.find(call => call.action === "copies/pi")).toEqual({ action: "copies/pi", id, provider: "anthropic", model: "claude/opus", name: "try-claude" });
+  // No ChatGPT approval is made for it.
+  expect(calls.some(call => call.action === "chatgpt" && "confirm" in call)).toBe(false);
 });
 
 test("coming back to another machine's project waits until that machine is found", async ({ page }) => {

@@ -12,6 +12,15 @@ const machine = field<HTMLSelectElement>("machine");
 const project = field<HTMLSelectElement>("project");
 const model = field<HTMLSelectElement>("model");
 const start = field<HTMLButtonElement>("start");
+/** The "Start with" choice that starts no agent. */
+const SHELL = "shell";
+const cost = field("cost");
+const CHATGPT = "chatgpt";
+/** What each provider does with the project's data and who pays, in the host's words. */
+const costs = new Map([[CHATGPT, "What Pi reads is sent to ChatGPT and counts toward your plan."]]);
+/** Choices are "provider/model"; a model's own name can contain slashes. */
+const providerOf = (choice: string) => choice.slice(0, choice.indexOf("/"));
+const modelOf = (choice: string) => choice.slice(choice.indexOf("/") + 1);
 const nameInput = field<HTMLInputElement>("name");
 const status = field("new-status");
 let preview: Preview | undefined;
@@ -26,7 +35,9 @@ const options = (select: HTMLSelectElement, values: readonly (readonly [string, 
   select.replaceChildren(...values.map(([value, label]) => el("option", { value, textContent: label })));
 const ready = () => {
   start.disabled = busy || !preview || !model.value;
-  for (const launcher of launchers) launcher.disabled = busy || !model.value;
+  for (const launcher of launchers) launcher.disabled = busy || !model.value || model.value === SHELL;
+  start.textContent = model.value === SHELL ? "Open a shell in a copy" : "Start Pi in a copy";
+  cost.textContent = model.value === SHELL ? "The shell has no network and cannot see your home folder." : costs.get(providerOf(model.value)) ?? "";
 };
 
 /** Counts choices of machine or project; an answer for an earlier choice is ignored. */
@@ -97,9 +108,20 @@ async function exclusively(action: () => Promise<void>): Promise<void> {
 let skills: string[] | undefined;
 const saveSkills = (id: string, names: readonly string[]) => call("/copies/skills", { id, names: names.join(",") });
 
+/** Opens a new sandboxed shell in an existing copy. */
+async function openShell(id: string, name?: string): Promise<void> {
+  const shell = await call<{ session: string; sessionId: string }>("/copies/shell", { id, ...(name && { name }) });
+  location.assign(sessionPath(shell.session, shell.sessionId));
+}
+
 /** Starts restricted Pi in an existing copy and opens its terminal. */
-async function openPi(copy: Pick<Copy, "id" | "project">, account: { model: string; profile: string | undefined }, sessionName?: string): Promise<void> {
-  const { id } = await chatgptRequest({ action: "launch", copy: copy.id, confirm: true, ...account });
+async function openPi(copy: Pick<Copy, "id" | "project">, account: { choice: string; profile: string | undefined }, sessionName?: string): Promise<void> {
+  const provider = providerOf(account.choice), name = modelOf(account.choice);
+  if (provider !== CHATGPT) {
+    const pi = await call<{ session: string; sessionId: string }>("/copies/pi", { id: copy.id, provider, model: name, ...(sessionName && { name: sessionName }) });
+    return location.assign(sessionPath(pi.session, pi.sessionId));
+  }
+  const { id } = await chatgptRequest({ action: "launch", copy: copy.id, confirm: true, model: name, profile: account.profile });
   const { projectDir } = await call<{ projectDir: string }>("/copies/folder", { id: copy.id });
   const label = copy.project.replace(/[^A-Za-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "project";
   const created = await call<{ session: string; sessionId: string }>("/create", {
@@ -113,7 +135,7 @@ field("new").addEventListener("submit", event => {
   const shown = preview;
   if (!shown || start.disabled) return;
   // What the owner saw when pressing Start; the form can change while the copy is made.
-  const [name, source, account, chosen, sessionName] = [project.value, machine.value, { model: model.value, profile }, skills, nameInput.value.trim()];
+  const [name, source, account, chosen, sessionName] = [project.value, machine.value, { choice: model.value, profile }, skills, nameInput.value.trim()];
   status.className = "soft";
   status.textContent = "Copying the project and installing its packages…";
   void exclusively(async () => {
@@ -121,12 +143,13 @@ field("new").addEventListener("submit", event => {
     let made: { id: string; dependencies: string } | undefined;
     try {
       made = await call("/copies/create", { ...target(name), fingerprint: shown.fingerprint, ...(source && here && { machine: here }) }, source, LONG_MS);
-      status.textContent = made!.dependencies === "failed" ? "The packages could not be installed; Pi starts without them…" : "Starting Pi…";
+      status.textContent = made!.dependencies === "failed" ? "The packages could not be installed; starting without them…" : "Starting…";
+      if (account.choice === SHELL) return await openShell(made!.id, sessionName);
       if (chosen) await saveSkills(made!.id, chosen);
       await openPi({ id: made!.id, project: name.split("/").at(-1)! }, account, sessionName);
     } catch (error) {
       status.className = "warn";
-      status.textContent = made ? `The copy is ready below, but Pi did not start: ${message(error)}` : message(error);
+      status.textContent = made ? `The copy is ready below, but the session did not start: ${message(error)}` : message(error);
       await Promise.all([loadPreview(), loadCopies()]);
     }
   });
@@ -144,7 +167,9 @@ function copyCard(copy: Copy): HTMLElement {
     });
     return node;
   };
-  const launcher = button("Start Pi", () => exclusively(() => openPi(copy, { model: model.value, profile })));
+  const launcher = button("Start Pi", () => exclusively(() => openPi(copy, { choice: model.value, profile })));
+  // Off in Settings: what exists can be reviewed, applied and discarded, but nothing new starts.
+  const offers = !field("new").hidden;
   if (!copy.session) launchers.push(launcher);
   const picker = el("div");
   void listSkills().then(all => picker.replaceChildren(skillPicker(all, copy.skills, names => {
@@ -157,29 +182,47 @@ function copyCard(copy: Copy): HTMLElement {
     el("p", { className: "soft", textContent: `From ${copy.from ?? "this machine"} · ${new Date(copy.createdAt).toLocaleString()} · ${state}` }),
     el("div", { className: "row" },
       el("a", { className: "button main", href: `/copies.html?review=${copy.id}`, textContent: "Review changes" }),
-      copy.session ? el("a", { className: "button", href: sessionPath(copy.session.name, copy.session.id), textContent: "Open Pi" }) : launcher,
+      copy.session ? el("a", { className: "button", href: sessionPath(copy.session.name, copy.session.id), textContent: "Open Pi" }) : offers ? launcher : "",
+      ...(copy.shells ?? []).map(shell => el("a", { className: "button", href: sessionPath(shell.name, shell.id), textContent: copy.shells!.length > 1 ? `Open ${visible(shell.name)}` : "Open shell" })),
+      ...(copy.shells || !offers ? [] : [button("New shell", () => openShell(copy.id))]),
       button("Discard", async () => { if (await discardCopy(copy)) await loadCopies(); })),
     note, picker);
 }
 
 async function loadCopies(): Promise<void> {
   try {
-    const { copies } = await call<{ copies: Copy[] }>("/copies");
+    const { copies, enabled } = await call<{ copies: Copy[]; enabled: boolean }>("/copies");
+    field("new").hidden = !enabled;
+    field("off").hidden = enabled;
     launchers = [];
     field("copies").replaceChildren(...copies.map(copyCard));
     ready();
   } catch (error) { field("copies").replaceChildren(el("p", { className: "warn", textContent: message(error) })); }
 }
 
+model.addEventListener("change", ready);
+
+interface PiModels { providers: { provider: string; name: string; cost: string; models: { id: string; name: string }[] }[] }
 async function loadModels(): Promise<void> {
-  try {
-    const reply = await chatgptRequest({ action: "models" });
-    profile = reply.profile;
-    options(model, (reply.models ?? []).map(name => [name, name]));
-  } catch (error) {
-    options(model, []);
-    model.after(el("p", { className: "warn" }, `${message(error)} `, el("a", { href: "/#settings-chatgpt", textContent: "Open ChatGPT settings" })));
-  }
+  const problems: Node[] = [];
+  const [chatgpt, pi] = await Promise.all([
+    chatgptRequest({ action: "models" }).then(reply => { profile = reply.profile; return reply.models ?? []; }, (error: unknown) => {
+      problems.push(el("p", { className: "soft" }, `ChatGPT: ${message(error)} `, el("a", { href: "/#settings-chatgpt", textContent: "Open ChatGPT settings" })));
+      return [];
+    }),
+    call<PiModels>("/copies/models").then(reply => reply.providers ?? [], (error: unknown) => {
+      problems.push(el("p", { className: "soft", textContent: `Models of Pi on this machine: ${message(error)}` }));
+      return [];
+    }),
+  ]);
+  for (const { provider, cost: words } of pi) costs.set(provider, words);
+  const group = (label: string, provider: string, entries: readonly { id: string; name: string }[]) => entries.length
+    ? [el("optgroup", { label }, ...entries.map(({ id, name }) => el("option", { value: `${provider}/${id}`, textContent: `Pi · ${name}` })))] : [];
+  model.replaceChildren(
+    ...group("ChatGPT plan", CHATGPT, chatgpt.map(id => ({ id, name: id }))),
+    ...pi.flatMap(({ provider, name, models }) => group(name, provider, models)),
+    el("option", { value: SHELL, textContent: "Shell, no agent" }));
+  model.after(...problems);
   ready();
 }
 

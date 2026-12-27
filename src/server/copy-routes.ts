@@ -2,9 +2,12 @@ import { createReadStream, createWriteStream, mkdirSync, rmSync, statSync } from
 import { open } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { basename, join } from "node:path";
+import { AGENT_KIND } from "../agent-kind.js";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { loadConfig, WOLFPACK_DIR } from "../config.js";
+import { browserOrigin } from "./chatgpt-settings.js";
+import { piModels, type PiModelList } from "./pi-models.js";
 import { issueJwt } from "../jwt-issue.js";
 import { createLogger, errMsg } from "../log.js";
 import { canonicalTailnetOrigin, classifyMachineHandshakeForOrigin } from "../tailnet-machine-contract.js";
@@ -14,17 +17,22 @@ import { copiesRoot, isInsideCopies } from "./copy-location.js";
 import { availableSkills, chooseSkills, chosenSkills } from "./copy-skills.js";
 import { COPY_LIMITS, IsolatedCopyError, MACHINE_NAME, START } from "./copy-package.js";
 import { DEV_DIR } from "./dev-dir.js";
+import { DuplicateSessionError } from "./backend-contract.js";
 import { hasOnlyKeys, json, parseObjectBody } from "./http.js";
 import { IsolatedCopies } from "./isolated-copy.js";
+import { loadSettings } from "./project-settings-routes.js";
 import { ProjectSnapshots, StaleResult } from "./project-snapshot.js";
 import { projectDirectoryHttpStatus, resolveExistingProjectSelection } from "./project-selection.js";
+import { RestrictedPiError } from "./restricted-pi.js";
 import type { RouteHandler } from "./route-handler.js";
+import { isValidSessionName } from "../validation.js";
 
 const log = createLogger("server");
 const PACKAGE_TYPE = "application/octet-stream";
 const MAX_PACKAGE_BYTES = COPY_LIMITS.historyBytes + COPY_LIMITS.totalBytes + 16 * 1024 * 1024;
 const TRANSFER_TIMEOUT_MS = 10 * 60_000;
 const HANDSHAKE_TIMEOUT_MS = 8_000;
+const STOP_TIMEOUT_MS = 10_000;
 
 const AUTOMATIC_FOLDERS = /(^|\/)(\.github|\.gitlab|\.circleci|\.husky|\.githooks|hooks|\.claude|\.codex|\.cursor|\.gemini|\.pi|\.agents|\.vscode|\.idea|\.zed|\.devcontainer|\.cargo|\.yarn|\.mvn|gradle)\//i;
 const AUTOMATIC_NAMES = new RegExp(`^(${[
@@ -61,6 +69,9 @@ export interface CopyRouteOptions {
   /** This machine's own Tailscale name, so the copy can say where it came from. */
   readonly self?: () => string | undefined;
   readonly install?: (workDir: string) => ReturnType<typeof installDependencies>;
+  /** The opt-in in Settings. */
+  readonly enabled?: () => boolean;
+  readonly models?: () => Promise<PiModelList[]>;
 }
 
 const projectSnapshots = () => new ProjectSnapshots(join(WOLFPACK_DIR, "copy-origin"));
@@ -96,7 +107,7 @@ async function tailnetAddress(machine: string): Promise<string> {
  * receives, freezes and hands out results. Only the project's machine starts a transfer, so the copy's
  * machine never needs a way in. Same authentication as every other Wolfpack API, no extra layer.
  */
-export function createCopyRoutes(ctx: Pick<ServerContext, "devDir"> & Partial<Pick<ServerContext, "backend" | "copyAsks">>, options: CopyRouteOptions = {}): Record<string, RouteHandler> {
+export function createCopyRoutes(ctx: Pick<ServerContext, "devDir"> & Partial<Pick<ServerContext, "backend" | "copyAsks" | "sessionCascade">>, options: CopyRouteOptions = {}): Record<string, RouteHandler> {
   // Read the context only while handling a request: routes are also built when the module loads, and
   // touching the default context then would start the broker connection.
   const devDir = () => ctx.devDir ?? DEV_DIR;
@@ -106,10 +117,17 @@ export function createCopyRoutes(ctx: Pick<ServerContext, "devDir"> & Partial<Pi
   const address = options.address ?? tailnetAddress;
   const self = options.self ?? (() => loadConfig()?.tailscaleHostname?.split(".")[0]?.toLowerCase());
   const install = options.install ?? installDependencies;
+  const enabled = options.enabled ?? (() => loadSettings().isolatedCopies === true);
+  const models = options.models ?? (() => piModels());
+  /** While off, no copy and no session in one starts. Reviewing, applying and discarding go on. */
+  const requireEnabled = () => { if (!enabled()) throw new IsolatedCopyError("Isolated copies are turned off on this machine. Turn them on in Settings."); };
+  /** Live sessions of a copy from the broker's own table; the identity cache forgets a session before it has ended. */
+  const sessionsIn = async (folder: string) => (await ctx.backend?.listSessionFacts() ?? []).flatMap(({ alive, identity }) => alive && identity?.projectPath === folder ? [identity] : []);
   let receiving = false;
 
   const receive = async (write: (file: string) => Promise<void>) => {
     if (process.platform !== "linux") throw new IsolatedCopyError("Isolated copies run only on a Linux machine.");
+    requireEnabled();
     if (receiving) throw new IsolatedCopyError("Another copy is being prepared on this machine. Try again shortly.");
     receiving = true;
     const file = join(root(), `.incoming-${crypto.randomUUID()}`);
@@ -121,6 +139,31 @@ export function createCopyRoutes(ctx: Pick<ServerContext, "devDir"> & Partial<Pi
       // The copy exists now, so nothing after this may fail the request: the project's machine would forget it.
       return { id, dependencies: await install(copies.workDir(id)).catch(() => "failed" as const) };
     } finally { receiving = false; removeFile(file); }
+  };
+
+  /** Pi or a shell in an existing copy. */
+  const openSession = async (body: Record<string, unknown>, cmd: string, piModel?: { provider: string; model: string }) => {
+    requireEnabled();
+    const copies = hosted();
+    const { id, project } = copies.get(text(body.id));
+    const chosen = text(body.name);
+    if (chosen && !isValidSessionName(chosen)) throw new IsolatedCopyError("Use letters, numbers, hyphens and underscores for the session name.");
+    const backend = ctx.backend;
+    if (!backend) throw new IsolatedCopyError("Sessions are unavailable on this machine.");
+    const label = project.replace(/[^A-Za-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "project";
+    const base = chosen || `${label}-${piModel ? "copy" : "shell"}-${id.slice(0, 4)}`;
+    const names = new Set(await backend.list());
+    if (chosen && names.has(chosen)) throw new IsolatedCopyError("A session with this name exists. Choose another name.");
+    let name = base;
+    for (let number = 2; names.has(name); number++) name = `${base}-${number}`;
+    try {
+      const created = await backend.createSession(name, copies.workDir(id), cmd, () => ({ agentCmd: cmd }), { agentKind: cmd, restricted: true, ...(piModel && { piModel }) });
+      return { session: name, sessionId: created.wolfpackSessionId };
+    } catch (error) {
+      if (error instanceof RestrictedPiError) throw new IsolatedCopyError(error.message);
+      if (error instanceof DuplicateSessionError) throw new IsolatedCopyError("A session with this name exists. Try again.");
+      throw error;
+    }
   };
 
   const post = async (machine: string, route: string, body: BodyInit, type: string) => {
@@ -228,11 +271,14 @@ export function createCopyRoutes(ctx: Pick<ServerContext, "devDir"> & Partial<Pi
     "GET /api/copies": guarded(async (_req, res) => {
       const copies = hosted();
       const sessions = Object.values(await ctx.backend?.listIdentities?.() ?? {});
+      const supported = process.platform === "linux";
       const access = ctx.backend?.restrictedPlanAccess?.();
-      json(res, { available: process.platform === "linux", copies: copies.list().map(({ id, project, from, createdAt }) => {
+      json(res, { supported, enabled: supported && enabled(), copies: copies.list().map(({ id, project, from, createdAt }) => {
         const folder = copies.workDir(id);
-        const session = sessions.find(candidate => candidate.projectPath === folder);
-        return { id, project, from, createdAt, skills: chosenSkills(folder), ...(session && { session: { name: session.wolfpackSessionName, id: session.wolfpackSessionId, working: access?.sessionId === session.wolfpackSessionId && access.working },
+        const inside = sessions.filter(candidate => candidate.projectPath === folder);
+        const shells = inside.filter(candidate => candidate.agentKind === AGENT_KIND.SHELL.id).map(shell => ({ name: shell.wolfpackSessionName, id: shell.wolfpackSessionId }));
+        const session = inside.find(candidate => candidate.agentKind !== AGENT_KIND.SHELL.id);
+        return { id, project, from, createdAt, skills: chosenSkills(folder), ...(shells.length && { shells }), ...(session && { session: { name: session.wolfpackSessionName, id: session.wolfpackSessionId, working: access?.sessionId === session.wolfpackSessionId && access.working },
           ask: ctx.copyAsks?.list(folder).find(ask => ask.state === "waiting" || ask.state === "working") }) };
       }) });
     }),
@@ -274,13 +320,30 @@ export function createCopyRoutes(ctx: Pick<ServerContext, "devDir"> & Partial<Pi
       json(res, { ok: true });
     }),
     "POST /api/copies/folder": command(["id"], async (body, res) => json(res, { projectDir: hosted().workDir(text(body.id)) })),
-    // `only: "check"` answers whether discarding is possible, before the saved originals are given up.
+    /** A shell in the same sandbox as Pi, but without model access and requests. */
+    "POST /api/copies/shell": command(["id", "name"], async (body, res) => json(res, await openSession(body, AGENT_KIND.SHELL.id))),
+    /** Models of the Pi installed here, for the providers it is signed in to. ChatGPT is separate, see chatgpt-settings.ts. */
+    "GET /api/copies/models": guarded(async (_req, res) => json(res, { providers: enabled() && process.platform === "linux" ? await models() : [] })),
+    /** The owner's click is the approval for this copy, provider and model; other sites' pages cannot make it. */
+    "POST /api/copies/pi": async (req, res) => {
+      if (!browserOrigin(req)) return json(res, { error: "Open Wolfpack directly on this host." }, 403);
+      return command(["id", "name", "provider", "model"], async (body, answer) => json(answer, await openSession(body, AGENT_KIND.PI.id, { provider: text(body.provider), model: text(body.model) })))(req, res);
+    },
+    // `only: "stop"` ends the copy's sessions first, so nothing is given up while one could still work.
     "POST /api/copies/discard": command(["id", "only"], async (body, res) => {
       const copies = hosted();
       const folder = copies.workDir(text(body.id));
-      const sessions = Object.values(await ctx.backend?.listIdentities?.() ?? {});
-      if (sessions.some(session => session.projectPath === folder)) throw new IsolatedCopyError("Stop this copy's session before discarding it.");
-      if (body.only !== undefined) return json(res, { ok: true });
+      if (body.only === "stop") {
+        for (const { wolfpackSessionName, wolfpackSessionId } of await sessionsIn(folder)) {
+          await ctx.sessionCascade!.killSessionWithTeardown(ctx.backend!, wolfpackSessionName, wolfpackSessionId);
+        }
+        for (const end = Date.now() + STOP_TIMEOUT_MS; (await sessionsIn(folder)).length;) {
+          if (Date.now() > end) throw new IsolatedCopyError("A session of this copy did not stop. Close it, then discard the copy.");
+          await Bun.sleep(100);
+        }
+        return json(res, { ok: true });
+      }
+      if ((await sessionsIn(folder)).length) throw new IsolatedCopyError("Stop this copy's session before discarding it.");
       await copies.discard(text(body.id));
       ctx.copyAsks?.forget(folder);
       json(res, { ok: true });

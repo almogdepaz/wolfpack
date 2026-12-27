@@ -74,11 +74,12 @@ import {
   supportsModelSelection,
 } from "../agent-kind.js";
 import { SHELL } from "./shell.js";
-import { RestrictedPiError, restrictedPiCommand, type ProjectBaseline, type RestrictedPlanBinding } from "./restricted-pi.js";
+import { RestrictedPiError, restrictedPiCommand, restrictedShellCommand, type ProjectBaseline, type RestrictedPlanBinding } from "./restricted-pi.js";
 import type { RestrictedGitGuard } from "./restricted-git.js";
 import { isCopyWork, isInsideCopies } from "./copy-location.js";
 import type { RestrictedWaiting } from "./copy-notice.js";
 import type { CopyAsks } from "./copy-asks.js";
+import { openPiModelTrial } from "./pi-models.js";
 import { openApprovedPlan, type RestrictedPlanHost, type RestrictedPlanTrial } from "./restricted-plan.js";
 import { CLAUDE_INTEGRATION } from "../claude-integration.js";
 import { claudeTaskIntegrationState } from "../config.js";
@@ -148,6 +149,8 @@ const DEFAULT_ROWS = 40;
 export interface BrokerBackendOptions {
   /** Synthetic pre-provisioned trials are separate from operator-approved launches. */
   readonly restrictedPlanTrial?: RestrictedPlanTrial;
+  /** The owner's installed Pi; tests supply their own. */
+  readonly piPackageDir?: () => string;
   readonly restrictedPlanHost?: RestrictedPlanHost;
   readonly onRestrictedWaiting?: (waiting: RestrictedWaiting) => void;
   /** Requests of sessions in isolated copies. */
@@ -966,17 +969,21 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
     return true;
   }
 
-  private async claimPlan(cwd: string, id: string) {
+  private claimPlan(cwd: string, id: string) {
     const host = this.options.restrictedPlanHost;
     if (!host || process.platform !== "linux") throw new RestrictedPiError("ChatGPT launches are unavailable on this server.");
+    return this.claimModel(signal => openApprovedPlan(cwd, id, host, signal));
+  }
+
+  private async claimModel<T extends { trial: RestrictedPlanTrial }>(open: (signal: AbortSignal) => Promise<T>): Promise<T> {
     if (this.pendingPlan || (this.planTrial && !this.planTrial.closed)) {
-      throw new RestrictedPiError("A restricted ChatGPT session is already active. Stop it before starting another.");
+      throw new RestrictedPiError("Another sandboxed Pi session has model access. Stop it before starting another.");
     }
     // Reserve before the first await; a disconnect also cancels a launch waiting on the keyring.
     const pending = this.pendingPlan = new AbortController();
     try {
-      const opened = await openApprovedPlan(cwd, id, host, pending.signal);
-      if (opened.trial.closed) throw new RestrictedPiError("ChatGPT launch cancelled.");
+      const opened = await open(pending.signal);
+      if (opened.trial.closed) throw new RestrictedPiError("The launch was cancelled.");
       this.planTrial = opened.trial;
       return opened;
     } finally {
@@ -994,18 +1001,24 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
     if (options?.chatgptApproval !== undefined && !options.restricted) {
       throw new RestrictedPiError("ChatGPT approval requires restricted Pi.");
     }
-    if (options?.restricted && (cmd !== AGENT_KIND.PI.id || (options.agentKind ?? cmd) !== AGENT_KIND.PI.id
+    if (options?.piModel && !(options.restricted && isCopyWork(cwd) && options.chatgptApproval === undefined)) {
+      throw new RestrictedPiError("Models of the installed Pi are only for isolated copies.");
+    }
+    // A sandboxed shell exists only in an isolated copy; it has no model access and so needs no approval.
+    const shell = cmd === AGENT_KIND.SHELL.id && isCopyWork(cwd) && options?.chatgptApproval === undefined && !options?.piModel;
+    if (options?.restricted && (!(shell || cmd === AGENT_KIND.PI.id) || (options.agentKind ?? cmd) !== cmd
       || options.parentSession || options.taskWorker || options.autonomous || options.model !== undefined || options.initialPrompt !== undefined)) {
       throw new RestrictedPiError("Restricted sessions require interactive top-level Pi.");
     }
     if (isInsideCopies(cwd) && !(options?.restricted && isCopyWork(cwd))) {
-      throw new RestrictedPiError("An isolated copy can only be opened by restricted Pi.");
+      throw new RestrictedPiError("An isolated copy can only be opened by restricted Pi or a sandboxed shell.");
     }
     // Requests of an earlier session in this copy have nobody waiting for them.
-    this.options.copyAsks?.forget(cwd);
+    if (!shell) this.options.copyAsks?.forget(cwd);
     // Only the caller that claimed this capability can revoke it on a failed launch.
-    const approved = options?.chatgptApproval !== undefined ? await this.claimPlan(cwd, options.chatgptApproval) : undefined;
-    const trial = approved?.trial ?? (options?.restricted ? this.options.restrictedPlanTrial : undefined);
+    const approved = options?.chatgptApproval !== undefined ? await this.claimPlan(cwd, options.chatgptApproval)
+      : options?.piModel ? await this.claimModel(signal => openPiModelTrial({ projectDir: cwd, ...options.piModel!, signal, ...(this.options.piPackageDir && { packageDir: this.options.piPackageDir }) })) : undefined;
+    const trial = approved?.trial ?? (options?.restricted && !shell ? this.options.restrictedPlanTrial : undefined);
     const binding = approved?.binding ?? trial?.claim();
     let created: BrokerSessionInfo | undefined;
     try {
@@ -1052,7 +1065,7 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
     if (options?.restricted) {
       // The broker must exec the boundary itself, never a host login shell or fallback.
       launch = {
-        command: await restrictedPiCommand(cwd, binding, admit),
+        command: agentKind === AGENT_KIND.SHELL.id ? await restrictedShellCommand(cwd) : await restrictedPiCommand(cwd, binding, admit),
         env: [["WOLFPACK_AGENT_KIND", agentKind], [RESTRICTED_PI_ENV, "1"]],
       };
     } else {

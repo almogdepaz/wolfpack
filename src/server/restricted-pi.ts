@@ -80,8 +80,17 @@ export interface RestrictedPlanBinding {
   readonly profile: string;
   readonly model: string;
   readonly modelSocket: string;
+  /** The protocol Pi speaks on the socket; the Responses dialect when absent. */
+  readonly api?: "openai-responses" | "pi-messages";
   /** The catalog's context window and reasoning levels for `model`; sizes Pi's model entry. */
-  readonly limits?: ModelLimits;
+  readonly limits?: ModelLimits & { readonly entry?: PiModelEntry };
+}
+
+/** Pi's own catalog entry of a model, as far as the sandbox's Pi needs it. */
+export interface PiModelEntry {
+  readonly name: string; readonly contextWindow: number; readonly maxTokens: number; readonly reasoning: boolean;
+  readonly thinkingLevelMap?: Record<string, string | null>;
+  readonly cost: { readonly input: number; readonly output: number; readonly cacheRead: number; readonly cacheWrite: number };
 }
 
 type ApprovedBinding = RestrictedPlanBinding & {
@@ -110,43 +119,50 @@ async function configuredPolicy(projectDir: string, owner: bigint, binding?: Res
   return { piPackageDir, modelSocket, model, file };
 }
 
-async function loadPolicy(projectDir: string, binding?: LaunchBinding) {
+/** A plain shell in an isolated copy: the same sandbox, without Pi, its package or a model. */
+const SHELL = "shell";
+
+async function loadPolicy(projectDir: string, binding?: LaunchBinding | typeof SHELL) {
   if (process.platform !== "linux") throw new RestrictedPiError("Restricted Pi requires Linux.");
   const owner = BigInt(process.geteuid!());
   // An approval supplies its own pinned runtime, never a mix of two policies.
-  const approval = binding && "piPackageDir" in binding ? binding : undefined;
+  const shell = binding === SHELL;
+  if (shell && !isCopyWork(projectDir)) throw new RestrictedPiError("A sandboxed shell needs an isolated copy.");
+  const approval = binding && !shell && "piPackageDir" in binding ? binding : undefined;
   if (approval) requireSafe(approval.projectDir === projectDir);
-  const { piPackageDir, modelSocket, model, file } = approval
+  const { piPackageDir, modelSocket, model, file } = shell ? { piPackageDir: undefined, modelSocket: undefined, model: SHELL, file: undefined } : approval
     ? { ...approval, file: undefined } : await configuredPolicy(projectDir, owner, binding);
   requireSafe(typeof model === "string" && /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}$/.test(model));
 
   const project = await source(projectDir);
-  const pkg = await source(piPackageDir);
-  const socket = await source(modelSocket);
-  requireSafe(project.isDirectory() && project.uid === owner && pkg.isDirectory());
-  requireSafe((await source(join(piPackageDir, "dist/bundle/cli.js"))).isFile());
-  requireSafe(socket.isSocket() && socket.uid === owner && socket.nlink === 1n);
-  await checkParent(modelSocket, owner);
+  requireSafe(project.isDirectory() && project.uid === owner);
+  const pkg = piPackageDir === undefined ? undefined : await source(piPackageDir);
+  const socket = modelSocket === undefined ? undefined : await source(modelSocket);
+  if (piPackageDir !== undefined) requireSafe(pkg!.isDirectory() && (await source(join(piPackageDir, "dist/bundle/cli.js"))).isFile());
+  if (modelSocket !== undefined) {
+    requireSafe(socket!.isSocket() && socket!.uid === owner && socket!.nlink === 1n);
+    await checkParent(modelSocket, owner);
+  }
 
   const home = homedir();
   const state = resolveWolfpackDir();
   const devDir = process.env.WOLFPACK_DEV_DIR || DEV_DIR;
   const controls = await hostPaths([defaultBrokerSocketPath(), process.env.WOLFPACK_BROKER_SOCKET, process.env.SSH_AUTH_SOCK]);
-  requireSafe(!controls.includes(modelSocket) && !contains(state, modelSocket));
-  requireSafe(!systemDirs.some(dir => (file && contains(dir, file)) || contains(dir, modelSocket)));
+  requireSafe(!modelSocket || (!controls.includes(modelSocket) && !contains(state, modelSocket)));
+  requireSafe(!systemDirs.some(dir => (file && contains(dir, file)) || (modelSocket && contains(dir, modelSocket))));
   const privatePaths = await hostPaths([
     state, join(home, ".wolfpack"), join(devDir, ".wolfpack"), join(home, ".pi"), join(home, ".ssh"), process.env.PI_CODING_AGENT_DIR,
     process.env.WOLFPACK_SESSION_IDENTITY_PATH, process.env.WOLFPACK_SETTINGS_PATH, process.env.WOLFPACK_TASK_RELAY_ROOT,
   ]);
-  const roots = [projectDir, piPackageDir];
+  const roots = [projectDir, ...(piPackageDir ? [piPackageDir] : [])];
   for (const dir of roots) {
     requireSafe(dir.split("/").length >= 4 && !/^\/(usr|etc|proc|sys|dev|boot|run|var|root)(\/|$)/.test(dir));
     requireSafe(![home, file ?? process.env.WOLFPACK_RESTRICTED_PI_CONFIG, modelSocket, devDir, ...controls].some(p => p && contains(dir, resolve(p))));
     requireSafe(!privatePaths.some(p => contains(dir, p) || contains(p, dir)));
   }
-  requireSafe(!contains(projectDir, piPackageDir) && !contains(piPackageDir, projectDir));
+  requireSafe(!piPackageDir || (!contains(projectDir, piPackageDir) && !contains(piPackageDir, projectDir)));
   requireSafe(!contains(home, projectDir) || !relative(home, projectDir).startsWith("."));
-  await checkMounts([...roots, ...(file ? [file] : []), modelSocket]);
+  await checkMounts([...roots, ...(file ? [file] : []), ...(modelSocket ? [modelSocket] : [])]);
 
   // Never give bwrap a project-controlled host path as the source of another bind.
   const git = await lstat(join(projectDir, ".git")).catch((err: NodeJS.ErrnoException) => {
@@ -161,7 +177,7 @@ async function loadPolicy(projectDir: string, binding?: LaunchBinding) {
     : ["--ro-bind", "/dev/null", "/project/.git"];
 
   // Pin what the broker must actually mount, not just the names we checked here.
-  const identity = [project, pkg, socket].map(s => `${s.dev}:${s.ino}`);
+  const identity = [project, pkg, socket].map(s => s ? `${s.dev}:${s.ino}` : "-");
   if (approval) requireSafe(approval.projectIdentity === identity[0] && approval.packageIdentity === identity[1]);
   return { piPackageDir, modelSocket, model, mask, identity, gitProblem };
 }
@@ -457,7 +473,8 @@ async function restrictedSkills(owner: bigint, mounts: string[], list: string): 
   return { args, names };
 }
 
-async function command(projectDir: string, binding?: LaunchBinding, admit?: (baseline: ProjectBaseline) => Promise<void>): Promise<string[]> {
+async function command(projectDir: string, binding?: LaunchBinding | typeof SHELL, admit?: (baseline: ProjectBaseline) => Promise<void>): Promise<string[]> {
+  const shell = binding === SHELL;
   const { piPackageDir, modelSocket, model, mask, identity, gitProblem } = await loadPolicy(projectDir, binding);
   // The root .git is masked read-only; launching refuses layouts where that does not protect host Git.
   // The picker hint (restrictedPiConfigured) does not, so Start can show this reason.
@@ -467,18 +484,18 @@ async function command(projectDir: string, binding?: LaunchBinding, admit?: (bas
   const system = [...requiredSystemDirs];
   for (const dir of optionalSystemDirs) if ((await lstat(dir).catch(() => undefined))?.isDirectory()) system.push(dir);
   const nested = nestedMounts(await readFile("/proc/self/mountinfo", "utf8"),
-    [...system.map(dir => [dir, dir] as const), [piPackageDir, "/opt/pi"] as const]);
-  const mounts = [...system, ...nested, "/opt/pi", "/run/model.sock", "/project", ...(mask.length ? ["/project/.git"] : [])];
+    [...system.map(dir => [dir, dir] as const), ...(piPackageDir ? [[piPackageDir, "/opt/pi"] as const] : [])]);
+  const mounts = [...system, ...nested, ...(piPackageDir ? ["/opt/pi", "/run/model.sock"] : []), "/project", ...(mask.length ? ["/project/.git"] : [])];
   const tools = await searchTools(BigInt(process.geteuid!()), mounts);
   // What the owner allows while Pi runs arrives here; the host never writes to the project folder.
-  const asks = isCopyWork(projectDir) && !!binding;
+  const asks = isCopyWork(projectDir) && !!binding && !shell;
   const incoming = join(dirname(projectDir), "incoming");
   if (asks) {
     await rm(incoming, { recursive: true, force: true });
     await mkdir(incoming, { mode: 0o700 });
     mounts.push("/opt/incoming");
   }
-  const skills = await restrictedSkills(BigInt(process.geteuid!()), mounts, skillListFile(projectDir));
+  const skills = shell ? { args: [], names: [] } : await restrictedSkills(BigInt(process.geteuid!()), mounts, skillListFile(projectDir));
   // Read-only covers first; masks after them so a socket inside a read-only tree is masked too.
   const coverArgs = covers.flatMap(cover => cover.kind === "ro"
     ? ["--ro-bind", join(projectDir, cover.path), `/project/${cover.path}`]
@@ -493,9 +510,9 @@ async function command(projectDir: string, binding?: LaunchBinding, admit?: (bas
     "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--tmpfs", "/home/pi",
     "--setenv", "HOME", "/home/pi", "--setenv", "PATH", "/opt/tools:/usr/bin:/bin", "--setenv", "LANG", "C.UTF-8",
     "--setenv", "TERM", "xterm-256color", "--setenv", "COLORTERM", "truecolor",
-    "--ro-bind", piPackageDir, "/opt/pi", "--ro-bind", modelSocket, "/run/model.sock", ...tools, ...skills.args, ...(asks ? ["--ro-bind", incoming, "/opt/incoming"] : []),
+    ...(piPackageDir && modelSocket ? ["--ro-bind", piPackageDir, "/opt/pi", "--ro-bind", modelSocket, "/run/model.sock"] : []), ...tools, ...skills.args, ...(asks ? ["--ro-bind", incoming, "/opt/incoming"] : []),
     "--bind", projectDir, "/project", ...coverArgs, ...mask, "--remount-ro", "/", "--chdir", "/project",
-    "--", "/usr/bin/python3", "-I", "-S", "-B", "-c", runtime, ...identity, JSON.stringify({ covers, mounts, skills: skills.names, limits: binding?.limits ?? {}, asks }),
+    "--", "/usr/bin/python3", "-I", "-S", "-B", "-c", runtime, ...identity, JSON.stringify({ covers, mounts, skills: skills.names, limits: (!shell && binding?.limits) || {}, asks, ...(shell && { shell }) }),
   ];
   await runHelper([...base, "check"], "Restricted Pi sandbox, checkout or model socket unavailable.");
   // Only once every check passed, and before the broker can run Pi: later repositories are the session's own.
@@ -506,12 +523,19 @@ async function command(projectDir: string, binding?: LaunchBinding, admit?: (bas
   // parent-death signal tears down the sandbox. The trailing `exit` keeps sh from exec'ing bwrap.
   // sh exports PWD (the host path), which bwrap's PID 1 would expose in /proc/1/environ.
   const [env, clear, ...sandbox] = base;
-  return [env, clear, "/bin/sh", "-c", 'unset PWD; "$@"; exit $?', "sh", ...sandbox, "run", model, binding ? "openai-responses" : "openai-completions"];
+  return [env, clear, "/bin/sh", "-c", 'unset PWD; "$@"; exit $?', "sh", ...sandbox, "run", model, binding && !shell ? binding.api ?? "openai-responses" : "openai-completions"];
 }
 
 export async function restrictedPiCommand(projectDir: string, binding?: LaunchBinding, admit?: (baseline: ProjectBaseline) => Promise<void>): Promise<string[]> {
+  return guarded(() => command(projectDir, binding, admit));
+}
+
+/** Bash in the sandbox of an isolated copy. */
+export const restrictedShellCommand = (projectDir: string): Promise<string[]> => guarded(() => command(projectDir, SHELL));
+
+async function guarded(build: () => Promise<string[]>): Promise<string[]> {
   try {
-    return await command(projectDir, binding, admit);
+    return await build();
   } catch (error) {
     if (error instanceof RestrictedPiError) throw error;
     throw new RestrictedPiError("Restricted Pi is unavailable. Check the server configuration and sandbox prerequisites.");

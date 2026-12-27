@@ -5357,6 +5357,7 @@ document.getElementById("new-project-create-name")?.addEventListener("keydown", 
 
 const SETTINGS_SECTION_IDS = new Set([
   "settings-chatgpt",
+  "settings-copies",
   "settings-effects",
   "settings-terminal",
   "settings-extensions",

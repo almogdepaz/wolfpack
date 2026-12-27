@@ -22,13 +22,13 @@ const cleanups: (() => unknown)[] = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
 
 /** One machine: its own projects folder, state and HTTP server. */
-async function machine(root: string, name: string, options: Partial<CopyRouteOptions> & { backend?: unknown } = {}) {
+async function machine(root: string, name: string, options: Partial<CopyRouteOptions> & { backend?: unknown; sessionCascade?: unknown } = {}) {
   const devDir = join(root, name);
   mkdirSync(devDir, { recursive: true });
-  const { backend, ...rest } = options;
+  const { backend, sessionCascade, ...rest } = options;
   const origin = new ProjectSnapshots(join(root, `${name}-state`));
   const copies = new IsolatedCopies(copiesRoot(devDir));
-  const routes = createCopyRoutes({ devDir, ...(backend !== undefined && { backend: backend as never }) }, { origin, copies, install: async () => "none", self: () => name, ...rest });
+  const routes = createCopyRoutes({ devDir, ...(backend !== undefined && { backend: backend as never }), ...(sessionCascade !== undefined && { sessionCascade: sessionCascade as never }) }, { origin, copies, install: async () => "none", self: () => name, enabled: () => true, ...rest });
   const server: Server = createServer((req, res) => { void routes[`${req.method} ${req.url}`]?.(req, res); });
   await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
   cleanups.push(() => new Promise(done => { server.closeAllConnections(); server.close(done); }));
@@ -68,7 +68,7 @@ linux("a project goes to another machine, is changed there and comes back only a
   const { id } = made.body;
   const { projectDir } = (await host.call("folder", { id })).body;
   expect(projectDir.startsWith(copiesRoot(host.devDir))).toBe(true);
-  expect((await (await fetch(`${host.url}/api/copies`)).json() as any).available).toBe(true);
+  expect(await (await fetch(`${host.url}/api/copies`)).json()).toMatchObject({ supported: true, enabled: true });
   expect((await (await fetch(`${host.url}/api/copies`)).json() as any).copies).toEqual([{ id, project: "app", from: "mac", createdAt: expect.any(Number) }]);
   // The project's machine keeps no copy, and the package is gone once it was received.
   expect((await mac.call("folder", { id })).body.error).toContain("no longer exists");
@@ -123,7 +123,7 @@ linux("a machine that returns something else than what was reviewed changes noth
 linux("refusals: bad input, unreachable machines, copies of copies, live sessions and damaged packages", async () => {
   const root = temporary();
   const sessions: Record<string, { projectPath: string; restricted?: true }> = {};
-  const host = await machine(root, "linux", { backend: { listIdentities: async () => sessions }, address: async () => "http://127.0.0.1:1" });
+  const host = await machine(root, "linux", { backend: { listIdentities: async () => sessions, listSessionFacts: async () => Object.values(sessions).map(identity => ({ alive: true, identity })) }, address: async () => "http://127.0.0.1:1" });
   project(host.devDir);
   const { fingerprint } = (await host.call("preview", { project: "app" })).body;
   expect((await host.call("preview", { project: "app", extra: "x" })).status).toBe(400);
@@ -135,7 +135,6 @@ linux("refusals: bad input, unreachable machines, copies of copies, live session
   expect((await host.call("preview", { projectDir })).body.error).toContain("already an isolated copy");
   sessions.pi = { projectPath: projectDir };
   expect((await host.call("discard", { id })).body.error).toContain("Stop this copy's session");
-  expect((await host.call("discard", { id, only: "check" })).body.error).toContain("Stop this copy's session");
   delete sessions.pi;
   const damaged = await fetch(`${host.url}/api/copies/receive`, { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: "{}\nnonsense" });
   expect([damaged.status, (await damaged.json() as any).error]).toEqual([409, "The transferred files are damaged or incomplete. Try again."]);
@@ -204,7 +203,10 @@ linux("packages are installed without running any project code, and the project'
 
 test.skipIf(!sandbox || !broker || !existsSync("/usr/bin/node"))("restricted Pi works in a copy with Git of its own, and nothing else may open the copy", async () => {
   const root = temporary();
-  const host = await machine(root, "linux");
+  // The backend needs the copy's folder first.
+  let live: BrokerBackend | undefined;
+  const backendProxy = new Proxy({}, { get: (_, key) => { const value = (live as any)?.[key]; return typeof value === "function" ? value.bind(live) : value; } });
+  const host = await machine(root, "linux", { backend: backendProxy, sessionCascade: { killSessionWithTeardown: (_: unknown, _name: string, session: string) => live!.killSessionById(session) } });
   const { dir } = project(host.devDir);
   const { fingerprint } = (await host.call("preview", { project: "app" })).body;
   const { id } = (await host.call("create", { project: "app", fingerprint })).body;
@@ -261,6 +263,7 @@ setInterval(() => {}, 1000);`);
   cleanups.push(() => client.close());
   const identities = new SessionIdentityStore(join(root, "identities"));
   const backend = new BrokerBackend(client, undefined, { sessionIdentityStore: () => identities });
+  live = backend;
   const settings = () => ({ agentCmd: "pi" });
   await expect(backend.createSession("host", projectDir, "shell", settings)).rejects.toThrow("only be opened by restricted Pi");
   await expect(backend.createSession("inner", join(projectDir, ".git"), "pi", settings, { restricted: true })).rejects.toThrow("only be opened by restricted Pi");
@@ -271,8 +274,93 @@ setInterval(() => {}, 1000);`);
   const review = (await host.call("review", { id })).body;
   expect(review.changes.map((change: any) => [change.path, change.runsAutomatically])).toEqual([["a.txt", false], ["done", false], ["evil.sh", true]]);
   expect([existsSync(join(root, "ran")), existsSync(join(projectDir, "ran")), readFileSync(join(dir, "a.txt"), "utf8")]).toEqual([false, false, "one\n"]);
-  await backend.killSession("copy");
+
+  // A shell beside Pi: the same project files, but no Pi, model, network, home folder or requests to the owner.
+  mkdirSync(join(projectDir, "../incoming"));
+  writeFileSync(join(projectDir, "../incoming/kept"), "");
+  await expect(backend.createSession("live", dir, "shell", settings, { restricted: true })).rejects.toThrow("require interactive top-level Pi");
+  expect((await host.call("shell", { id, name: "bad name" })).body.error).toContain("Use letters");
+  const shell = (await host.call("shell", { id })).body;
+  expect([shell.session, shell.error]).toEqual([`app-shell-${id.slice(0, 4)}`, undefined]);
+  expect((await host.call("shell", { id, name: shell.session })).body.error).toContain("A session with this name exists");
+  expect(existsSync(join(projectDir, "../incoming/kept"))).toBe(true);
+  let screen = "";
+  client.subscribeOutput(shell.sessionId, frame => { screen += Buffer.from(frame.data).toString(); });
+  await client.subscribe(shell.sessionId, { sinceSeq: 0n });
+  await until(() => Bun.stripANSI(screen).includes("isolated copy /project $"));
+  expect(screen).toContain("without network");
+  client.writeInput(shell.sessionId, new TextEncoder().encode(`(for path in /opt/pi /opt/skills /opt/incoming /run/model.sock ${dir} ${root}; do [ -e $path ] && echo sees $path; done; cat a.txt; echo net $(cat /proc/net/route | wc -l); echo job; stty size) > from-shell 2>&1; echo fini''shed\r`));
+  await until(() => screen.includes("finished"));
+  expect(readFileSync(join(projectDir, "from-shell"), "utf8")).toMatch(/^agent\nnet 1\njob\n\d+ \d+\n$/);
+  const listed = (await (await fetch(`${host.url}/api/copies`)).json() as any).copies[0];
+  expect(listed).toMatchObject({ session: { name: "copy" }, shells: [{ name: shell.session, id: shell.sessionId }] });
+  expect((await backend.listIdentities())[shell.session]).toMatchObject({ restricted: true, agentKind: "shell" });
+
+  // Discarding stops both, then deletes; without that step it still refuses.
+  expect((await host.call("discard", { id })).body.error).toContain("Stop this copy's session");
+  expect((await host.call("discard", { id, only: "stop" })).body).toEqual({ ok: true });
+  expect(await backend.list()).toEqual([]);
+  expect(existsSync(projectDir)).toBe(true);
+  expect((await host.call("discard", { id })).body).toEqual({ ok: true });
+  expect(existsSync(projectDir)).toBe(false);
 }, 30_000);
+
+linux("a model of the owner's Pi starts only from this host's own page, for one existing copy", async () => {
+  const root = temporary();
+  const created: unknown[][] = [];
+  const list = [{ provider: "anthropic", name: "Anthropic", cost: "costs money", models: [{ id: "claude-test", name: "Claude Test" }] }];
+  let on = true;
+  const host = await machine(root, "linux", { enabled: () => on, models: async () => list, backend: {
+    listIdentities: async () => ({}), listSessionFacts: async () => [], list: async () => ["taken"],
+    createSession: async (...args: unknown[]) => { created.push(args.filter(arg => typeof arg !== "function")); return { wolfpackSessionId: "pi-id" }; },
+  } });
+  project(host.devDir);
+  const { id } = (await host.call("create", { project: "app", fingerprint: (await host.call("preview", { project: "app" })).body.fingerprint })).body;
+  const { projectDir } = (await host.call("folder", { id })).body;
+  const models = async () => (await fetch(`${host.url}/api/copies/models`)).json();
+  expect(await models()).toEqual({ providers: list });
+  const start = async (body: object, origin?: string) => {
+    const response = await fetch(`${host.url}/api/copies/pi`, { method: "POST", headers: { "Content-Type": "application/json", ...(origin && { Origin: origin }) }, body: JSON.stringify(body) });
+    return [response.status, await response.json()] as [number, any];
+  };
+  const wanted = { id, provider: "anthropic", model: "claude-test" };
+  for (const origin of [undefined, "https://evil.example"]) expect(await start(wanted, origin)).toEqual([403, { error: "Open Wolfpack directly on this host." }]);
+  expect(created).toEqual([]);
+  expect(await start({ ...wanted, name: "taken" }, host.url)).toEqual([409, { error: "A session with this name exists. Choose another name." }]);
+  expect((await start({ ...wanted, id: crypto.randomUUID() }, host.url))[0]).toBe(409);
+  expect(await start(wanted, host.url)).toEqual([200, { session: `app-copy-${id.slice(0, 4)}`, sessionId: "pi-id" }]);
+  expect(created).toEqual([[`app-copy-${id.slice(0, 4)}`, projectDir, "pi", { agentKind: "pi", restricted: true, piModel: { provider: "anthropic", model: "claude-test" } }]]);
+  on = false;
+  expect(await models()).toEqual({ providers: [] });
+  expect((await start(wanted, host.url))[1].error).toContain("turned off");
+});
+
+linux("copies are off until the owner turns them on in Settings; turning them off keeps what exists", async () => {
+  const root = temporary();
+  const saved = process.env.WOLFPACK_SETTINGS_PATH;
+  process.env.WOLFPACK_SETTINGS_PATH = join(root, "settings.json");
+  cleanups.push(() => { if (saved === undefined) delete process.env.WOLFPACK_SETTINGS_PATH; else process.env.WOLFPACK_SETTINGS_PATH = saved; });
+  const host = await machine(root, "linux", { enabled: undefined, backend: { listIdentities: async () => ({}), listSessionFacts: async () => [], list: async () => [] } });
+  const { dir } = project(host.devDir);
+  const state = async () => { const { supported, enabled } = await (await fetch(`${host.url}/api/copies`)).json() as any; return [supported, enabled]; };
+  const create = async () => host.call("create", { project: "app", fingerprint: (await host.call("preview", { project: "app" })).body.fingerprint });
+  const off = "Isolated copies are turned off on this machine. Turn them on in Settings.";
+  expect(await state()).toEqual([true, false]);
+  expect((await create()).body.error).toBe(off);
+  // Also for a project on another machine.
+  const received = await fetch(`${host.url}/api/copies/receive`, { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: "x" });
+  expect((await received.json() as any).error).toBe(off);
+  writeFileSync(join(root, "settings.json"), JSON.stringify({ isolatedCopies: true }));
+  expect(await state()).toEqual([true, true]);
+  const { id } = (await create()).body;
+  writeFileSync(join((await host.call("folder", { id })).body.projectDir, "a.txt"), "agent\n");
+  writeFileSync(join(root, "settings.json"), JSON.stringify({ isolatedCopies: "yes" }));
+  expect(await state()).toEqual([true, false]);
+  expect((await host.call("shell", { id })).body.error).toBe(off);
+  expect((await host.call("apply", { id, digest: (await host.call("review", { id })).body.digest })).body).toMatchObject({ applied: 1 });
+  expect(readFileSync(join(dir, "a.txt"), "utf8")).toBe("agent\n");
+  expect((await host.call("discard", { id })).body).toEqual({ ok: true });
+});
 
 linux("when the copy does not hear about an Apply, later reviews never make it unusable", async () => {
   const root = temporary();

@@ -4656,6 +4656,10 @@
           },
           "autonomousDefault": {
             "type": "boolean"
+          },
+          "isolatedCopies": {
+            "type": "boolean",
+            "description": "Offer isolated copies on this machine. Existing copies stay when it is turned off"
           }
         },
         "required": [],
@@ -9972,6 +9976,10 @@
         "autonomousDefault": {
           "type": "boolean",
           "description": "Autonomous follow-through for new supported top-level sessions on this host. Defaults to false."
+        },
+        "isolatedCopies": {
+          "const": true,
+          "description": "Present when this machine offers isolated copies. Off by default"
         }
       },
       "required": [

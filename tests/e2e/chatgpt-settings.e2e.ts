@@ -30,7 +30,7 @@ test("ChatGPT Settings opens sign-in, clears the return address and only connect
   const section = page.locator("#settings-chatgpt");
   const connect = section.getByRole("button", { name: "Continue with ChatGPT" });
   await expect(connect).toBeVisible({ timeout: 4000 });
-  await expect(section).toContainText("Pi · Isolated copy");
+  await expect(section).toContainText("Isolated copy");
   await expect.poll(() => withoutAccess(calls as { action: string }[])).toEqual([{ action: "status" }]);
   const opened = context.waitForEvent("page");
   await connect.click();

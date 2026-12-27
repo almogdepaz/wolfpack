@@ -4,7 +4,7 @@ import { fetchWithTimeout } from "./fetch-timeout";
 
 /** What Pi wants from outside the copy. Its words, so text only. */
 export interface Ask { id: string; kind: "package" | "skill" | "page"; name: string; version?: string; dev?: true; folder?: string; reason: string; state: string }
-export interface Copy { id: string; ask?: Ask; project: string; from?: string; createdAt: number; skills?: string[]; session?: { name: string; id: string; working: boolean } }
+export interface Copy { id: string; ask?: Ask; project: string; from?: string; createdAt: number; skills?: string[]; session?: { name: string; id: string; working: boolean }; shells?: { name: string; id: string }[] }
 
 export const MINUTES = 60_000;
 /** Copying, and installing packages, can take minutes for a large project. */
@@ -55,8 +55,9 @@ export async function findMachines(): Promise<string | undefined> {
 
 /** Asks first. */
 export async function discardCopy(copy: Copy): Promise<boolean> {
-  if (!confirm(`Delete this copy of ${copy.project}? Changes you have not applied, and your saved original files, are deleted.`)) return false;
-  await call("/copies/discard", { id: copy.id, only: "check" });
+  const running = [...(copy.session ? ["Pi"] : []), ...(copy.shells ? ["the shell"] : [])].join(" and ");
+  if (!confirm(`Delete this copy of ${copy.project}?${running ? ` This stops ${running}.` : ""} Changes you have not applied, and your saved original files, are deleted.`)) return false;
+  await call("/copies/discard", { id: copy.id, only: "stop" });
   // Then where the project is: it refuses while an unfinished Apply still needs its record.
   try { await call("/copies/forget", { id: copy.id }, copy.from ?? ""); } catch (error) {
     const known = /no longer exists/.test(message(error));

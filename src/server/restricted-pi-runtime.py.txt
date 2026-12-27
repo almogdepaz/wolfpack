@@ -215,7 +215,9 @@ def check_mount_table(expected):
 
 
 def check_mounts():
-    for path, expected in zip(['/project', '/opt/pi', MODEL_SOCKET], sys.argv[1:4]):
+    # A shell has neither Pi nor the model socket; the exact mount table below proves their absence.
+    mounted = ['/project'] if json.loads(sys.argv[4]).get('shell') else ['/project', '/opt/pi', MODEL_SOCKET]
+    for path, expected in zip(mounted, sys.argv[1:4]):
         s = os.stat(path)
         if f'{s.st_dev}:{s.st_ino}' != expected:
             sys.exit('Restricted Pi mount changed')
@@ -225,7 +227,7 @@ def check_mounts():
     # Check both at admission and after the broker mounts the live trees.
     check_tree('/project', covers)
     # Bun package cache hardlinks are OK on the read-only package side.
-    for _, _, s in files('/opt/pi', False):
+    for _, _, s in [] if spec.get('shell') else files('/opt/pi', False):
         if not stat.S_ISLNK(s.st_mode) and not stat.S_ISREG(s.st_mode):
             sys.exit('Restricted Pi requires a dedicated checkout and package')
 
@@ -237,6 +239,8 @@ THINKING = {'off': ['none'], 'minimal': ['minimal', 'low'], 'low': ['low'], 'med
 
 def pi_model(model, limits):
     """Pi's model entry from the catalog's limits; without them Pi assumes a 128k, non-reasoning model."""
+    if limits.get('entry'):
+        return {**limits['entry'], 'id': model, 'input': ['text']}
     entry = {'id': model}
     if limits.get('contextWindow'):
         entry['contextWindow'] = limits['contextWindow']
@@ -459,6 +463,31 @@ def relay(child, master):
             pending = pending[os.write(master, pending):]
 
 
+SHELL_RC = r"""PS1='\[\e[32m\]isolated copy\[\e[0m\] \w \$ '
+HISTFILE=
+echo 'A private copy of the project, without network or your home folder.'
+echo 'Your project changes only when you apply the result.'
+"""
+
+
+def terminal(program, argv, start=lambda: None):
+    """Runs a program on an inner PTY until it exits. bwrap's PID 1 tears down the namespace when this
+    adapter exits, including detached processes that might still hold the PTY or an inference connection."""
+    old = termios.tcgetattr(0)
+    size = termios.tcgetwinsize(0)
+    child, master = pty.fork()
+    if child == 0:
+        termios.tcsetwinsize(0, size)
+        os.execv(program, argv)
+    start()
+    try:
+        tty.setraw(0, termios.TCSANOW)
+        return relay(child, master)
+    finally:
+        termios.tcsetattr(0, termios.TCSANOW, old)
+        os.close(master)
+
+
 if __name__ == '__main__':
     if sys.argv[1] == 'scan':
         scan(sys.argv[2])
@@ -467,6 +496,8 @@ if __name__ == '__main__':
         sweep(sys.argv[2], sys.argv[3], set(json.loads(sys.argv[4])))
         sys.exit(0)
     check_mounts()
+    if sys.argv[5] == 'check' and json.loads(sys.argv[4]).get('shell'):
+        sys.exit(0)
     if sys.argv[5] == 'check':
         version = subprocess.check_output([NODE, '--version']).decode().strip().lstrip('v')
         if sys.version_info < (3, 11) or tuple(map(int, version.split('.'))) < (22, 19):
@@ -477,6 +508,12 @@ if __name__ == '__main__':
             except OSError:
                 sys.exit('Restricted Pi: the model socket is unavailable.')
         sys.exit(0)
+
+    if json.loads(sys.argv[4]).get('shell'):
+        os.umask(0o022)
+        with open('/home/pi/.bashrc', 'x') as f:
+            f.write(SHELL_RC)
+        sys.exit(terminal('/usr/bin/bash', ['bash', '-i']))
 
     os.umask(0o077)
     server = socketserver.ThreadingTCPServer(('127.0.0.1', 0), Bridge)
@@ -497,31 +534,18 @@ if __name__ == '__main__':
     with open('/home/pi/.pi/agent/models.json', 'x') as f:
         json.dump({'providers': {'restricted': provider}}, f)
 
-    old = termios.tcgetattr(0)
-    size = termios.tcgetwinsize(0)
-    child, master = pty.fork()
-    if child == 0:
-        termios.tcsetwinsize(0, size)
-        # Only skills the host copied and mounted read-only; discovered skills stay off.
-        skills = [arg for name in json.loads(sys.argv[4]).get('skills', []) for arg in ('--skill', f'/opt/skills/{name}')]
-        # Tell the model what is missing, so it does not spend requests trying tools or installs.
-        missing = [tool for tool in COMMON_TOOLS if not shutil.which(tool, path='/opt/tools:/usr/bin:/bin')]
-        asks = json.loads(sys.argv[4]).get('asks')
-        if asks:
-            with open('/home/pi/ask-owner', 'x') as f:
-                f.write(ASK)
-        notes = ([sandbox_note(missing)] if missing else []) + ([ASK_NOTE] if asks else [])
-        note = ['--append-system-prompt', ' '.join(notes)] if notes else []
-        os.execv(NODE, [NODE, CLI, *note, '--offline', '--no-session', '--no-approve', '--no-extensions', '--no-mcp',
-                        '--no-skills', '--no-themes', '--no-context-files', '--no-prompt-templates', *skills,
-                        '--provider', 'restricted', '--model', model])
-
-    # bwrap's PID 1 tears down the namespace when this adapter exits, including
-    # detached processes that might still hold the PTY or an inference connection.
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    try:
-        tty.setraw(0, termios.TCSANOW)
-        sys.exit(relay(child, master))
-    finally:
-        termios.tcsetattr(0, termios.TCSANOW, old)
-        os.close(master)
+    # Only skills the host copied and mounted read-only; discovered skills stay off.
+    skills = [arg for name in json.loads(sys.argv[4]).get('skills', []) for arg in ('--skill', f'/opt/skills/{name}')]
+    # Tell the model what is missing, so it does not spend requests trying tools or installs.
+    missing = [tool for tool in COMMON_TOOLS if not shutil.which(tool, path='/opt/tools:/usr/bin:/bin')]
+    asks = json.loads(sys.argv[4]).get('asks')
+    if asks:
+        with open('/home/pi/ask-owner', 'x') as f:
+            f.write(ASK)
+    notes = ([sandbox_note(missing)] if missing else []) + ([ASK_NOTE] if asks else [])
+    note = ['--append-system-prompt', ' '.join(notes)] if notes else []
+    # After the fork: the child must not inherit the server thread.
+    sys.exit(terminal(NODE, [NODE, CLI, *note, '--offline', '--no-session', '--no-approve', '--no-extensions', '--no-mcp',
+                             '--no-skills', '--no-themes', '--no-context-files', '--no-prompt-templates', *skills,
+                             '--provider', 'restricted', '--model', model],
+                      lambda: threading.Thread(target=server.serve_forever, daemon=True).start()))

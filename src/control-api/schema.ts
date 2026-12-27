@@ -781,6 +781,7 @@ export const controlApiSource: ControlApiSource = {
       cmds: arrayOf(ref("CmdEntry")),
       quietAlerts: ref("QuietAlertPolicy"),
       autonomousDefault: boolean("Autonomous follow-through for new supported top-level sessions on this host. Defaults to false."),
+      isolatedCopies: { const: true, description: "Present when this machine offers isolated copies. Off by default" },
     }, ["agentCmd", "cmds", "quietAlerts"]),
     TaskWorkerExtensionPolicySettings: object({
       extensionPolicy: { enum: ["inherit", "isolated"] },
@@ -1675,6 +1676,7 @@ export const controlApiSource: ControlApiSource = {
         }, ["cmd", "enabled"]),
         quietAlerts: ref("QuietAlertPolicy"),
         autonomousDefault: boolean(),
+        isolatedCopies: boolean("Offer isolated copies on this machine. Existing copies stay when it is turned off"),
       }),
       response: object({
         ok: boolean(),

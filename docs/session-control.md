@@ -81,7 +81,7 @@ Use this from another computer without opening a terminal on the Linux host. Ope
 1. Choose a profile name (default `personal`), then **Continue with ChatGPT**. Use a different name for each account or workspace. Complete sign-in in the new tab. If a popup was blocked, use **Open ChatGPT**.
 2. OpenAI redirects to `http://127.0.0.1:<port>/auth/callback`. This points at **the device running your browser**, so a connection error is expected remotely. Copy that tab’s entire address, including the query string. Within three minutes, paste it into **Return address** in the original Settings tab and choose **Finish sign-in**. Never send it to a chat, terminal, log or another person. Only use the tab and sign-in you initiated. Close the callback tab and clear your clipboard. If the address is unavailable or the tab reached an unexpected application, cancel and use [local sign-in](#local-chatgpt-account-setup-experimental-macos-and-linux) instead.
    **Finishing replaces the saved login for that profile.** Running sessions using it lose model access on the next request, and existing approvals for it can no longer launch. Finish other work first. The pinned login never silently switches to a replacement.
-3. To start a session, open the project picker, choose a project, then **Pi · Isolated copy**. [Isolated copies](#isolated-copies-experimental-linux-host) describes the rest. **Start Pi in a copy** approves one launch with the listed model and starts it immediately. Start only if you agree to share project data and use your plan. The page uses the profile last connected in Settings (default `personal`).
+3. To start a session, open the project picker, choose a project, then **Isolated copy** (turn it on first in **Settings → Isolated copies**). [Isolated copies](#isolated-copies-experimental-linux-host) describes the rest. **Start Pi in a copy** approves one launch with the listed model and starts it immediately. Start only if you agree to share project data and use your plan. The page uses the profile last connected in Settings (default `personal`).
 4. **Disconnect** signs the profile out on this host and attempts to revoke its renewable grant. It does not kill a terminal. If revocation is unconfirmed, disconnect Wolfpack in [ChatGPT settings](https://chatgpt.com/settings/usage).
 
 The manual return is Wolfpack’s experimental handoff, not an OpenAI device-code flow. The host verifies state, PKCE, nonce, client and identity before saving credentials. A loopback GET by itself cannot complete Settings sign-in. The sign-in key in the page only finishes that one attempt. Status, model listing, launch and disconnect require a same-origin browser request, which keeps other websites out but is **not an access-control boundary**: any authorized client of this host, and any process running as your user, can use the saved login. The browser and installed page extensions are trusted, as are same-user host processes. Only use trusted devices.
@@ -224,13 +224,21 @@ This is not a VM, a resource quota, protection from hostile host-side changes, o
 
 ## Isolated copies (experimental, Linux host)
 
-Use this when Pi should work without touching your project at all. Pi gets a private copy; your project changes only when you apply the result. On the new session page, pick a project and choose **Pi · Isolated copy**. Your project, machine and session name come along. The page is also at **`/copies.html`**, which lists your existing copies. ChatGPT must be [connected in Settings](#connect-chatgpt-in-settings-experimental-linux-host).
+Use this when Pi should work without touching your project at all. Pi gets a private copy; your project changes only when you apply the result. **Off by default:** turn on **Settings → Isolated copies** on the Linux machine that will run them. Then pick a project on the new session page and choose **Isolated copy**. Your project, machine and session name come along. The page is also at **`/copies.html`**, which lists your existing copies. Turning the setting off keeps existing copies: you can still review, apply and discard them, but nothing new starts.
+
+**Start with** lists what can run in the copy:
+
+- **Pi with a ChatGPT plan model**, after [connecting ChatGPT](#connect-chatgpt-in-settings-experimental-linux-host).
+- **Pi with a Claude model**, if `pi` on this machine is signed in to Anthropic (`/login`). Wolfpack asks your installed Pi to make each request on the host; the login never enters the sandbox. **With a Claude account sign-in, Anthropic bills this per token as extra usage, not from your plan.** An API key is billed as usual. Images are not sent.
+- **A shell**, without any agent or model. **New shell** also opens one beside Pi in an existing copy. It has the same limits as Pi and cannot ask for packages or pages.
+
+One sandboxed Pi session has model access at a time. Shells do not count.
 
 1. **Start.** Check what will be copied. The page lists the uncommitted files it will include and those it leaves out (names that look like secrets, links, files over 16 MB). Ignored files are never included. Tick the skills Pi should have. **Committed history is copied as it is**, with any secret that is in it.
 2. **Work.** Pi can commit in the copy, but it has no remote, network or credentials. Locked packages are installed first (Bun, npm, pnpm and Yarn lockfiles), with scripts off.
 3. **Review.** A bar above the terminal and a link in the header lead to the review. After a longer turn you get one notification. Files that can run by themselves come first; that marking is a hint, not a complete list.
 4. **Apply.** Writes exactly the reviewed result as uncommitted edits: every file or none. It refuses if a touched file changed meanwhile. Nothing is committed or pushed, and no hooks run. You can go on and apply again; the next review shows only what is new.
-5. **Discard** deletes the copy and the saved originals.
+5. **Discard** stops Pi and any shell of the copy, then deletes it and the saved originals. It asks first.
 
 **When Pi needs something from outside**, it asks and waits. You see the request with its reason, and **Allow** or **Refuse**. Nothing is sent before you allow it.
 

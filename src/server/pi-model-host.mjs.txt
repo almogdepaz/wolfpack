@@ -1,0 +1,74 @@
+// Runs on the host under /usr/bin/node, never in a sandbox: makes model calls with the owner's own Pi library
+// and its saved login. It answers only this process's parent, one JSON object per line. What it is asked was
+// rebuilt from checked fields by pi-models.ts; which provider and model it may use is fixed at start.
+import { createInterface } from "node:readline";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+
+const [packageDir, mode, ...rest] = process.argv.slice(1);
+const { ModelRuntime } = await import(pathToFileURL(join(packageDir, "dist/index.js")).href);
+const send = value => process.stdout.write(JSON.stringify(value) + "\n");
+const entry = ({ id, name, contextWindow, maxTokens, reasoning, thinkingLevelMap, cost }) => ({
+  id, name, contextWindow, maxTokens, reasoning, thinkingLevelMap,
+  cost: { input: cost.input, output: cost.output, cacheRead: cost.cacheRead, cacheWrite: cost.cacheWrite },
+});
+const runtime = await ModelRuntime.create();
+
+if (mode === "list") {
+  const providers = [];
+  for (const provider of rest) {
+    if (!(await runtime.checkAuth(provider).catch(() => undefined))) continue;
+    const models = (await runtime.getAvailable(provider)).filter(model => (model.type ?? "chat") === "chat");
+    providers.push({ provider, subscription: runtime.isUsingSubscription(provider), models: models.map(entry) });
+  }
+  send({ providers });
+  await runtime.settleCredentialWrites();
+  process.exit(0);
+}
+
+const [provider, id, sessionId] = rest;
+const model = runtime.getModel(provider, id);
+if (!model) throw new Error("model unavailable");
+const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
+const final = message => ({ usage: message.usage, responseId: message.responseId, responseModel: message.responseModel, providerThinkingLevel: message.providerThinkingLevel });
+/** Pi's own stream events, as its pi-messages protocol sends them. */
+function wire(event) {
+  const { partial, message, error, ...plain } = event;
+  const block = partial?.content?.[event.contentIndex];
+  switch (event.type) {
+    case "text_end": return { ...plain, contentSignature: block?.textSignature };
+    case "thinking_end": return { ...plain, contentSignature: block?.thinkingSignature, redacted: block?.redacted };
+    case "toolcall_start": return { ...plain, id: block?.id, toolName: block?.name };
+    case "done": return { ...plain, ...final(message) };
+    case "error": return { ...plain, ...final(error), errorMessage: error.errorMessage };
+    default: return plain;
+  }
+}
+
+const running = new Map();
+async function answer({ turn, messages, reasoning }) {
+  const controller = new AbortController();
+  running.set(turn, controller);
+  try {
+    // Signed thinking is only sent back to the model it came from, so say it was this one.
+    const history = messages.map(message => message.role === "assistant" ? { ...message, api: model.api, provider, model: id, usage } : message);
+    const options = { signal: controller.signal, sessionId, ...(reasoning && { reasoning }) };
+    for await (const event of runtime.streamSimple(model, { messages: history }, options)) send({ turn, event: wire(event) });
+  } catch (error) {
+    send({ turn, event: { type: "error", reason: "error", usage, errorMessage: error instanceof Error ? error.message : String(error) } });
+  } finally {
+    running.delete(turn);
+    send({ turn, end: true });
+  }
+}
+
+send({ ready: entry(model) });
+for await (const line of createInterface({ input: process.stdin })) {
+  const request = JSON.parse(line);
+  if (request.cancel !== undefined) running.get(request.cancel)?.abort();
+  else void answer(request);
+}
+// The parent closed the pipe or is gone. A login that was just renewed must still be saved.
+for (const controller of running.values()) controller.abort();
+await runtime.settleCredentialWrites();
+process.exit(0);

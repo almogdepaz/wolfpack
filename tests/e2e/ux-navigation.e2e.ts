@@ -903,14 +903,14 @@ test("a new session pins its terminal to the returned ID before refresh", async 
 test("project picker offers no Pi that edits live files in the sandbox", async ({ page }) => {
   await page.route("**/api/projects", route => route.fulfill({ json: { projects: ["alpha"] } }));
   await page.route("**/api/settings", route => route.fulfill({ json: { effective: { cmds: ["shell", "pi", "codex"], agentCmd: "pi" } } }));
-  await page.route("**/api/copies", route => route.fulfill({ json: { copies: [], available: true } }));
+  await page.route("**/api/copies", route => route.fulfill({ json: { copies: [], supported: true, enabled: true } }));
   // The host still reports both; the CLI uses them.
   await page.route(/\/api\/next-session-name\?project=/, route => route.fulfill({ json: { name: "alpha", restrictedPi: true, chatgpt: true } }));
   await page.goto(srv.baseUrl);
   await openProjectPickerFromUi(page);
   await page.locator("#project-list .card", { hasText: "alpha" }).click();
   // The two kinds of Pi are next to each other.
-  await expect(page.locator("#agent-list .card-name")).toHaveText(["shell", "pi", "Pi · Isolated copy", "codex"]);
+  await expect(page.locator("#agent-list .card-name")).toHaveText(["shell", "pi", "Isolated copy", "codex"]);
   await expect(page.locator("#agent-view")).not.toContainText(/Restricted|Host/);
 });
 
@@ -1034,7 +1034,7 @@ test("enter in project search never creates a directory", async ({ page }) => {
 test("desktop new-session pickers use arrow navigation only after it starts", async ({ page }, testInfo) => {
   test.skip(testInfo.project.name !== "desktop", "desktop keyboard navigation");
   const createRequests: unknown[] = [];
-  await page.route("**/api/copies", route => route.fulfill({ json: { copies: [], available: true } }));
+  await page.route("**/api/copies", route => route.fulfill({ json: { copies: [], supported: true, enabled: true } }));
   await page.route("**/api/projects", async (route) => {
     await route.fulfill({ contentType: "application/json", body: JSON.stringify({ projects: ["alpha", "beta"] }) });
   });

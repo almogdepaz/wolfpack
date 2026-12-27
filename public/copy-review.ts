@@ -8,12 +8,12 @@ import { browserAuthFetch } from "./browser-auth";
 import type { Ask } from "./copies-shared";
 import { askView } from "./copy-ask";
 
-interface Copy { id: string; project: string; ask?: Ask; session?: { name: string; id: string; working: boolean } }
-type Running = Copy & { session: NonNullable<Copy["session"]> };
+interface Copy { id: string; project: string; ask?: Ask; session?: { name: string; id: string; working: boolean }; shells?: { name: string; id: string }[] }
 const INTERVAL_MS = 4_000;
 const links = document.querySelectorAll<HTMLAnchorElement>("[data-copy-review]");
 const bar = document.querySelector<HTMLElement>("#copy-bar");
-let running: Running[] = [];
+/** Copies with Pi or a shell. */
+let running: Copy[] = [];
 
 const review = (copy: Copy) => `/copies.html?review=${copy.id}`;
 
@@ -26,7 +26,7 @@ function openSessions(): Set<string | undefined> {
 function draw(): void {
   const [only] = running;
   const asking = running.find(copy => copy.ask);
-  const waiting = !!asking || running.some(copy => !copy.session.working);
+  const waiting = !!asking || running.some(copy => !copy.session?.working);
   for (const link of links) {
     link.hidden = !only;
     link.href = asking ? review(asking) : only && running.length === 1 ? review(only) : "/copies.html";
@@ -35,22 +35,23 @@ function draw(): void {
   }
   if (!bar) return;
   const names = openSessions();
-  const open = running.find(copy => names.has(copy.session.name));
+  const inside = (copy: Copy) => !!copy.session && names.has(copy.session.name);
+  const open = running.find(inside) ?? running.find(copy => copy.shells?.some(shell => names.has(shell.name)));
   bar.hidden = !open;
-  if (request) request.hidden = !open;
+  if (request) request.hidden = !open?.session;
   if (!open) return;
-  const text = `Isolated copy of ${open.project} · ${open.ask ? "Pi waits for your answer" : open.session.working ? "Pi is working" : "Pi is waiting for you"}`;
+  const text = `Isolated copy of ${open.project}${!open.session ? "" : ` · ${open.ask ? "Pi waits for your answer" : open.session.working ? "Pi is working" : "Pi is waiting for you"}`}`;
   const [state, link] = [bar.querySelector("span")!, bar.querySelector("a")!];
   if (state.textContent !== text) state.textContent = text;
   link.href = review(open);
-  link.classList.toggle("waiting", !open.session.working && !open.ask);
-  drawAsk(open);
+  link.classList.toggle("waiting", !open.session?.working && !open.ask);
+  if (open.session) drawAsk({ ...open, session: open.session });
 }
 
 const request = document.querySelector<HTMLElement>("#copy-ask");
 let shown = "";
 /** Drawn once per request; its answer stays until the next one or until the session changes. */
-function drawAsk({ id, ask, session }: Running): void {
+function drawAsk({ id, ask, session }: Copy & { session: NonNullable<Copy["session"]> }): void {
   const key = ask ? `${ask.id} ${ask.state === "waiting"}` : "";
   if (!request || key === shown || (!ask && request.dataset.session === session.id && request.querySelector("[role=status]")?.textContent)) return;
   shown = key;
@@ -68,9 +69,9 @@ async function refresh(): Promise<void> {
   try {
     const response = await browserAuthFetch("/api/copies");
     if (!response.ok) return;
-    const { copies, available } = await response.json() as { copies: Copy[]; available?: boolean };
-    if (available) offerCopies();
-    running = copies.filter((copy): copy is Running => !!copy.session);
+    const { copies, ...offer } = await response.json() as { copies: Copy[]; supported?: boolean; enabled?: boolean };
+    offerCopies(offer);
+    running = copies.filter(copy => copy.session || copy.shells);
     draw();
   } catch { /* offline: the next round tries again */ }
 }

@@ -109,6 +109,8 @@ linux("Settings sign-in saves the login; status, models and one confirmed launch
   await f.post({ ...launch, confirm: true, project: "../demo" }, 400);
   await f.post({ ...launch, confirm: true, key: "x" }, 400);
   await f.post({ ...launch, confirm: true, model: "other" }, 409);
+  // Isolated copies are an opt-in; without it no session starts in an existing one either.
+  expect((await f.post({ action: "launch", model: "offline", profile: "personal", copy: crypto.randomUUID(), confirm: true }, 409)).error).toContain("Isolated copies are turned off");
   const first = await f.post({ ...launch, confirm: true });
   expect(first.model).toBe("offline");
   // A retry replaces the picker's own unclaimed approval instead of being refused as pending.
