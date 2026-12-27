@@ -1774,8 +1774,7 @@ function renderSessionSurface(surface: SessionSurface, list: HTMLElement, html: 
     list.innerHTML = html;
     if (surface === "dashboard") state.lastSessionsHtml = html;
     else _lastSidebarHtml = html;
-    // Keep the bindings for this render: pinned copies share a preview and
-    // a drag temporarily reparents its card or whole machine outside the list.
+    // Keep bindings when a drag temporarily moves a card or machine outside the list.
     renderedCards[surface] = Array.from(list.querySelectorAll<HTMLElement>(".card"), card => {
       const open = card.querySelector<HTMLButtonElement>(".card-open")!;
       const preview = card.querySelector<HTMLElement>(".card-preview")!;
@@ -2017,7 +2016,7 @@ function renderDashboardSessionCardHtml(
   const grouping = pinned ? { className: "", dataAttribute: "" } : delegationCardAttributes(row);
   const ordering = sessionOrderCardHtml(row, machineUrl, pinned);
   const chip = pinned ? `<span class="machine-chip">${esc(machineName)}</span>` : "";
-  return `<div class="card tier-${tier} card-stagger ${state.firstLoad ? "animate-in" : ""} ${ui.card}${grouping.className}${!pinned && showsNeedsYouGroup() && sessionNeedsYou(s, tier) ? " pinned-duplicate" : ""}" data-machine="${escAttr(machineUrl)}"${grouping.dataAttribute}${ordering.attributes} style="${state.firstLoad ? 'animation-delay:' + rowIndex * 30 + 'ms' : ''}">
+  return `<div class="card tier-${tier} card-stagger ${state.firstLoad ? "animate-in" : ""} ${ui.card}${grouping.className}" data-machine="${escAttr(machineUrl)}"${grouping.dataAttribute}${ordering.attributes} style="${state.firstLoad ? 'animation-delay:' + rowIndex * 30 + 'ms' : ''}">
     <button type="button" class="card-open" data-action="open-session" data-session="${escAttr(s.name)}" data-machine="${escAttr(machineUrl)}" aria-label="Open ${escAttr(s.name)}"${ordering.openAttributes}></button>
     ${harnessIconHtml(s.identity?.agentKind)}
     <div class="card-info">
@@ -2099,7 +2098,10 @@ function renderMachineGroupHtml(g, multiMachine, surface: MachineGroupSurface, i
     if (!rows.length && state.sessionCardView !== SESSION_CARD_VIEW.ALL) {
       bodyHtml = idleSessionEmptyHtml();
     } else if (rows.length) {
-      bodyHtml = sessionLabelGroupsHtml(g.sessions, rows, machineKey, surface);
+      // Count all matches above, but show each dashboard card in only one section.
+      const regular = surface === "main" && showsNeedsYouGroup()
+        ? rows.filter(row => !sessionNeedsYou(row.session)) : rows;
+      bodyHtml = sessionLabelGroupsHtml(g.sessions, regular, machineKey, surface);
     } else if (surface !== "sidebar") {
       bodyHtml = zeroSessionOnboardingHtml(machineKey);
     }
@@ -5086,7 +5088,7 @@ function renderedSessionNavigationTargets(): SessionNavigationTarget[] {
   if (!root) return [];
   return Array.from(root.querySelectorAll<HTMLElement>('[data-action="open-session"]')).flatMap((control) => {
     const name = control.dataset.session;
-    return name && !control.closest("[hidden], .needs-you") ? [{ name, machineUrl: control.dataset.machine ?? "" }] : [];
+    return name && !control.closest("[hidden]") ? [{ name, machineUrl: control.dataset.machine ?? "" }] : [];
   });
 }
 
@@ -5829,7 +5831,7 @@ function moveSessionCardByOffset(moving: SessionOrderCardReference, offset: -1 |
   const context = sessionOrderContext(moving.machineUrl);
   if (!context) return false;
   const scope = sessionOrderSiblingScope(context, moving);
-  const siblings = state.sessionCardView !== SESSION_CARD_VIEW.ALL || sessionSearchActive()
+  const siblings = moving.listId === "session-list" || state.sessionCardView !== SESSION_CARD_VIEW.ALL || sessionSearchActive()
     ? renderedSessionOrderSiblingScope(moving).filter(identity => scope.some(candidate => candidate.sessionId === identity.sessionId))
     : scope;
   const index = siblings.findIndex(identity => identity.sessionId === moving.sessionId);

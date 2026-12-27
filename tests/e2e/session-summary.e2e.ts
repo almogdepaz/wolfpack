@@ -41,8 +41,10 @@ test("Needs you includes an open continuation decision on a peer machine", async
   const filter = page.locator('#dashboard-session-filter [data-session-card-view="need"]');
   await expect(filter.locator(".n")).toHaveAttribute("data-count", "2");
   await filter.click();
-  const peerGroup = page.locator("#session-list .machine-group").filter({ has: page.getByRole("button", { name: "Collapse Summary peer" }) });
-  await expect(peerGroup.getByRole("button", { name: "View plan: 1 decision" })).toBeVisible();
+  const peerCard = page.locator("#session-list .needs-you .card").filter({ hasText: "remote-owner" });
+  await expect(peerCard.locator(".machine-chip")).toHaveText("Summary peer");
+  await expect(peerCard.getByRole("button", { name: "View plan: 1 decision" })).toBeVisible();
+  await expect(page.locator("#session-list .card")).toHaveCount(2);
 });
 
 for (const [sessions, machines, expected] of [
@@ -72,7 +74,7 @@ for (const width of [320, 390]) for (const sessionCount of [0, 2]) {
     await sessionsFixture(page, sessionCount);
     await page.goto(server.baseUrl);
     await expect(page.locator("#session-summary")).toHaveText(`${sessionCount} sessions across 1 machine · ${sessionCount ? 1 : 0} need you`);
-    await expect(page.locator("#session-list .machine-group:not(.needs-you) .card")).toHaveCount(sessionCount);
+    await expect(page.locator("#session-list .card")).toHaveCount(sessionCount);
     const heading = page.locator(".session-heading h1");
     await expect(heading).toHaveText("Sessions");
     // Role queries exclude display:none: the clipped heading must remain in AX.
@@ -128,7 +130,7 @@ for (const width of [320, 390]) for (const sessionCount of [0, 2]) {
       return;
     }
     await search.fill("another");
-    const cards = page.locator("#session-list .machine-group:not(.needs-you) .card:visible");
+    const cards = page.locator("#session-list .card:visible");
     await expect(cards).toHaveCount(1);
     await expect(cards).toContainText("another-project");
     await expect(page.locator("#session-summary")).toHaveText("2 sessions across 1 machine · 1 need you");

@@ -16,11 +16,10 @@ test("open decisions count once per session and include an otherwise idle sessio
   const filter = page.locator('#dashboard-session-filter [data-session-card-view="need"]');
   await expect(filter.locator(".n")).toHaveAttribute("data-count", "2");
   await filter.click();
-  for (const group of [".needs-you", ".machine-group:not(.needs-you)"]) {
-    const cards = page.locator(`#session-list ${group} .card-name-text:visible`);
-    await expect(cards).toHaveCount(2);
-    expect((await cards.allTextContents()).sort()).toEqual(["both", "decision-only"]);
-  }
+  const cards = page.locator("#session-list .needs-you .card-name-text:visible");
+  await expect(cards).toHaveCount(2);
+  expect((await cards.allTextContents()).sort()).toEqual(["both", "decision-only"]);
+  await expect(page.locator("#session-list .machine-group:not(.needs-you) .card, #session-list .idle-session-empty")).toHaveCount(0);
 });
 
 test("sidebar gives session names and continuation controls separate space", async ({ page }, info) => {
@@ -122,7 +121,7 @@ test("runtime-pinned continuation badges retain 4.5:1 painted contrast", async (
   })) } }));
   await page.goto(server.baseUrl);
   for (const state of states) {
-    const badge = page.locator(`#session-list .pinned-duplicate .continuation-badge[data-state="${state}"]`);
+    const badge = page.locator(`#session-list .needs-you .continuation-badge[data-state="${state}"]`);
     await expect(badge).toBeEnabled();
     // Preserve layout and ancestors; sample solid ink rather than antialiased glyph edges.
     await badge.evaluate(el => {

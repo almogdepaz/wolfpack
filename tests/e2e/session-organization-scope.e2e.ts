@@ -66,40 +66,44 @@ test("older and unreadable organization projections disable editing without disa
   await expect(page.getByRole("button", { name: "Open test-project", exact: true }).filter({ visible: true }).first()).toBeEnabled();
 });
 
-test("metadata refresh updates needs-you duplicates and preserves their exact action focus", async ({ page, request }) => {
+test("a session moves out of a collapsed group for attention and keeps action focus when it returns", async ({ page, request }) => {
+  let waiting = false;
   await page.route("**/api/sessions", async route => {
     const response = await route.fetch(), data = await response.json();
-    data.sessions.find((s: any) => s.name === "test-project").runtimeState = { state: "needs-input", authority: "manifest", freshness: "fresh", source: "local-manifest", stale: false };
+    if (waiting) data.sessions.find((s: any) => s.name === "test-project").runtimeState = { state: "needs-input", authority: "manifest", freshness: "fresh", source: "local-manifest", stale: false };
     await route.fulfill({ response, json: data });
   });
   await page.goto(server.baseUrl);
-  const buttons = page.getByRole("button", { name: "Move test-project to group", exact: true }).filter({ visible: true });
-  await expect(buttons).toHaveCount(2);
+  const button = page.locator("#session-list").getByRole("button", { name: "Move test-project to group", exact: true });
+  await expect(button).toBeVisible();
   const identities = await page.locator('#session-list .machine-group:not(.needs-you) .card').evaluateAll(cards => cards.map(card => (card as HTMLElement).dataset.sessionOrderId).sort());
   const { sessions } = await (await request.get(`${server.baseUrl}/api/session-control/list`)).json();
   const session = sessions.find((s: any) => s.session === "test-project");
   expect((await request.post(`${server.baseUrl}/api/session-control/organization`, { data: { sessionId: session.sessionId, expectedRevision: session.organization.revision, group: "external update", tags: ["one", "two", "three"] } })).ok()).toBe(true);
   await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
   await expect(page.locator('#session-list .session-label-group[data-group="external update"]')).toContainText("test-project");
-  await expect(buttons).toHaveCount(2);
-  // Attention remains visible even when its canonical group is collapsed.
   await page.locator('#session-list').getByRole("button", { name: "Collapse Group “external update”", exact: true }).click();
-  await expect(page.locator('#session-list .needs-you').getByRole("button", { name: "Move test-project to group", exact: true })).toBeVisible();
-  await page.locator('#session-list').getByRole("button", { name: "Expand Group “external update”", exact: true }).click();
-  for (const owner of [".machine-group:not(.needs-you)", ".needs-you"]) {
-    const button = page.locator(`#session-list ${owner}`).getByRole("button", { name: "Move test-project to group", exact: true });
-    const original = await button.elementHandle(); expect(original).not.toBeNull(); await button.click();
-    await draft(page, `saved ${owner}`); await page.getByRole("button", { name: "Move", exact: true }).click();
-    await expect(page.getByRole("dialog")).not.toBeVisible();
-    await expect.poll(() => original!.evaluate(element => element.isConnected)).toBe(false); await expect(button).toBeFocused();
-    const opener = await button.elementHandle(); await button.click();
-    const latest = await (await request.get(`${server.baseUrl}/api/session-control/organization?sessionId=${session.sessionId}`)).json();
-    expect((await request.post(`${server.baseUrl}/api/session-control/organization`, { data: { sessionId: session.sessionId, expectedRevision: latest.organization.revision, group: `external ${owner}` } })).ok()).toBe(true);
-    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
-    await expect.poll(() => opener!.evaluate(element => element.isConnected)).toBe(false);
-    await page.getByRole("button", { name: "Cancel", exact: true }).click();
-    await expect(page.getByRole("dialog")).not.toBeVisible(); await expect(button).toBeFocused();
-  }
+  await expect(button).toBeHidden();
+  waiting = true;
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await expect(page.locator('#session-list .needs-you .card-name-text')).toHaveText("test-project");
+  await expect(page.locator('#session-list .card-open[data-session="test-project"]')).toHaveCount(1);
+  await button.click();
+  await draft(page, "saved while waiting");
+  await page.getByRole("button", { name: "Move", exact: true }).click();
+  await expect(page.getByRole("dialog")).not.toBeVisible();
+  await expect(button).toBeFocused();
+
+  await button.click();
+  const latest = await (await request.get(`${server.baseUrl}/api/session-control/organization?sessionId=${session.sessionId}`)).json();
+  expect(latest.organization.group).toBe("saved while waiting");
+  expect((await request.post(`${server.baseUrl}/api/session-control/organization`, { data: { sessionId: session.sessionId, expectedRevision: latest.organization.revision, group: "external while open" } })).ok()).toBe(true);
+  waiting = false;
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await expect(page.locator('#session-list .session-label-group[data-group="external while open"]')).toContainText("test-project");
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(page.getByRole("dialog")).not.toBeVisible();
+  await expect(button).toBeFocused();
   expect(await page.locator('#session-list .machine-group:not(.needs-you) .card').evaluateAll(cards => cards.map(card => (card as HTMLElement).dataset.sessionOrderId).sort())).toEqual(identities);
 });
 
