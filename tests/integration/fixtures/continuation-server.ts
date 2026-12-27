@@ -1,6 +1,7 @@
 import { startServer } from "../../../src/server/index";
 import { getDefaultServerContext } from "../../../src/server/context";
 import { BrokerSupervisor } from "../../../src/server/broker-supervisor";
+import { createViewerInput } from "../../../src/server/viewer-input";
 import { BrokerClient } from "../../../src/broker/client";
 import { appendFileSync, readFileSync, watch, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -21,7 +22,9 @@ function crash(point: string): never {
 watch(root, (_event, name) => {
   if (name === "server-cut" && crashPoint && readFileSync(join(root, "server-cut"), "utf8") === crashPoint) crash(crashPoint);
 });
-const supervisor = new BrokerSupervisor({ socketPath: process.env.WOLFPACK_BROKER_SOCKET, createClient: options => {
+// Viewer timestamps and Plan decision timestamps must share the fixture clock.
+const viewerInput = createViewerInput(() => getDefaultServerContext().continuationRuntime.now());
+const supervisor = new BrokerSupervisor({ viewerInput, socketPath: process.env.WOLFPACK_BROKER_SOCKET, createClient: options => {
   const client = new BrokerClient({ ...options, onEvent: event => {
   const drop = event.event === dropKind && (dropSession === undefined || event.session_id === dropSession);
   appendFileSync(join(root, "events.jsonl"), JSON.stringify({ event, drop }) + "\n");

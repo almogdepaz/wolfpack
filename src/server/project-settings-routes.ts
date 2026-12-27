@@ -9,7 +9,7 @@ import {
 } from "node:fs";
 import { access, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { AGENT_KIND, isCreatableHarness, isOpenableHarness, supportsModelSelection } from "../agent-kind.js";
+import { AGENT_KIND, isCreatableHarness, isOpenableHarness, supportsAutonomy, supportsModelSelection } from "../agent-kind.js";
 import { createLogger, errMsg } from "../log.js";
 import { detectProviderReadiness } from "../provider-readiness.js";
 import {
@@ -116,7 +116,7 @@ const CREATE_BODY_STRING_KEYS = [
   "parentSession",
   "initialPrompt",
 ] as const;
-const CREATE_BODY_KEYS = new Set<string>(CREATE_BODY_STRING_KEYS);
+const CREATE_BODY_KEYS = new Set<string>([...CREATE_BODY_STRING_KEYS, "autonomous"]);
 function validTaskWorkerReadinessTimeout(value: number | undefined): boolean {
   return value === undefined || (
     Number.isInteger(value)
@@ -209,10 +209,12 @@ interface CreateBody extends Record<string, unknown> {
   sessionName?: string;
   parentSession?: string;
   initialPrompt?: string;
+  autonomous?: true;
 }
 
 function isCreateBody(body: Record<string, unknown>): body is CreateBody {
   return hasOnlyKeys(body, CREATE_BODY_KEYS)
+    && (body.autonomous === undefined || body.autonomous === true)
     && CREATE_BODY_STRING_KEYS.every(key => hasOptionalType(body, key, "string"));
 }
 
@@ -221,6 +223,7 @@ interface SessionCreateBody extends Record<string, unknown> {
   projectDir?: string;
   harness?: string;
   initialPrompt?: string;
+  autonomous?: true;
   plan?: SessionPlanRequest;
   taskWorker?: boolean;
   readinessTimeoutMs?: number;
@@ -229,12 +232,13 @@ interface SessionCreateBody extends Record<string, unknown> {
 }
 
 function isSessionCreateBody(body: Record<string, unknown>): body is SessionCreateBody {
-  const allowedKeys = new Set(["project", "projectDir", "harness", "initialPrompt", "plan", "taskWorker", "readinessTimeoutMs", "taskWorkerPolicy", "taskWorkerDryRun"]);
+  const allowedKeys = new Set(["project", "projectDir", "harness", "initialPrompt", "autonomous", "plan", "taskWorker", "readinessTimeoutMs", "taskWorkerPolicy", "taskWorkerDryRun"]);
   return Object.keys(body).every(key => allowedKeys.has(key))
     && hasOptionalType(body, "project", "string")
     && hasOptionalType(body, "projectDir", "string")
     && hasOptionalType(body, "harness", "string")
     && hasOptionalType(body, "initialPrompt", "string")
+    && (body.autonomous === undefined || body.autonomous === true)
     && (body.plan === undefined || isSessionPlanRequest(body.plan, false))
     && hasOptionalType(body, "taskWorker", "boolean")
     && hasOptionalType(body, "readinessTimeoutMs", "number")
@@ -563,6 +567,11 @@ export function createProjectSettingsRoutes(ctx: ServerContext): Record<string, 
         error: `initial prompt must be 1..${MAX_INITIAL_PROMPT_LENGTH} characters`,
       }, 400);
     }
+    // Check the resolved command before any new-project directory is created.
+    const command = cmd || effectiveAgentCmd(loadSettings());
+    if (body.autonomous && (parentSession !== undefined || !supportsAutonomy(command))) {
+      return json(res, { error: "autonomy requires a top-level Pi, Claude or Codex session" }, 400);
+    }
     const parentName = parentSession?.trim();
     let parentIdentity: ParentSessionIdentity | undefined;
     if (parentSession !== undefined) {
@@ -640,8 +649,8 @@ export function createProjectSettingsRoutes(ctx: ServerContext): Record<string, 
       // Backends accept a `loadSettings` thunk that returns the agent to spawn.
       // Resolve the effective agent (respecting enabled-state + fallbacks) here
       // so the backend never sees a disabled or missing agentCmd.
-      const settingsResolver = () => ({ agentCmd: effectiveAgentCmd(loadSettings()) });
-      const agentKind = inferAgentKind(cmd || settingsResolver().agentCmd);
+      const settingsResolver = () => ({ agentCmd: command });
+      const agentKind = inferAgentKind(command);
       if (initialPrompt !== undefined && agentKind === AGENT_KIND.SHELL.id) {
         return json(res, { error: "initial prompt requires an agent harness" }, 400);
       }
@@ -649,6 +658,7 @@ export function createProjectSettingsRoutes(ctx: ServerContext): Record<string, 
         agentKind,
         parentSession: parentIdentity,
         initialPrompt,
+        ...(body.autonomous && { autonomous: true }),
       });
     } catch (e: unknown) {
       if (e instanceof DuplicateSessionError) {
@@ -665,6 +675,7 @@ export function createProjectSettingsRoutes(ctx: ServerContext): Record<string, 
     if (
       !body
       || !isSessionCreateBody(body)
+      || (body.autonomous && body.taskWorker)
       || (body.harness !== undefined && !isCreatableHarness(body.harness))
       || (
         body.initialPrompt !== undefined
@@ -713,6 +724,12 @@ export function createProjectSettingsRoutes(ctx: ServerContext): Record<string, 
     const { project, projectDir } = projectSelection.value;
 
     const configuredCommand = body.harness ?? effectiveAgentCmd(loadSettings());
+    if (body.autonomous && !supportsAutonomy(configuredCommand)) {
+      return json(res, {
+        error: "autonomy requires a top-level Pi, Claude or Codex session",
+        code: SESSION_CREATE_ERROR.UNSUPPORTED_HARNESS,
+      }, 400);
+    }
     if (body.taskWorker === true && claudeTaskWorkerWithPiOptions(configuredCommand, body)) {
       return json(res, {
         error: CLAUDE_TASK_WORKER_PI_OPTIONS_ERROR,
@@ -769,6 +786,7 @@ export function createProjectSettingsRoutes(ctx: ServerContext): Record<string, 
         projectDir,
         command: configuredCommand,
         initialPrompt,
+        ...(body.autonomous && { autonomous: true }),
         ...(taskWorker !== undefined && {
           taskWorker,
           readinessTimeoutMs: body.readinessTimeoutMs,

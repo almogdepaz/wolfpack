@@ -60,6 +60,14 @@ export function isCreatableHarness(value: string): value is CreatableHarness {
   return CREATABLE_HARNESS_SET.has(value);
 }
 
+export const AUTONOMOUS_HARNESSES = [AGENT_KIND.PI.id, AGENT_KIND.CLAUDE.id, AGENT_KIND.CODEX.id] as const;
+export type AutonomousHarness = typeof AUTONOMOUS_HARNESSES[number];
+
+/** Only exact stock commands support the bundled coordinator instructions. */
+export function supportsAutonomy(command: string): command is AutonomousHarness {
+  return AUTONOMOUS_HARNESSES.some(id => id === command);
+}
+
 /** Harnesses that take a native `--model <id>` launch argument. */
 export function supportsModelSelection(harness: string): boolean {
   return harness === AGENT_KIND.PI.id || harness === AGENT_KIND.CLAUDE.id;

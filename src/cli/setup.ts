@@ -24,7 +24,7 @@ import {
   detectInstalledProviderCommands,
   getProviderDisplayName,
 } from "../provider-readiness.js";
-import type { OpenableHarness } from "../agent-kind.js";
+import { AGENT_KIND, type AutonomousHarness, type OpenableHarness } from "../agent-kind.js";
 import {
   PI_TASKS_PACKAGE,
   acceptsPiIntegrationInstall,
@@ -49,7 +49,7 @@ import {
   enableClaudeTaskIntegration,
   planClaudeIntegrationSetup,
 } from "./claude-integration-setup.js";
-import { controlSkillPath, inspectControlSkill, installControlSkill, type ControlSkillFailure, type ControlSkillState } from "./control-skill.js";
+import { bundledSkillPath, inspectSkill, installSkill, type ControlSkillFailure, type SkillKind } from "./control-skill.js";
 import { CLAUDE_INTEGRATION, claudeManagedSettingsDropInDirectory } from "../claude-integration.js";
 import { configureTailscaleRemoteAccess, inspectTailscaleSelf } from "./tailscale-remote-setup.js";
 import pkg from "../../package.json";
@@ -250,24 +250,26 @@ function handlePiTasksMigration(interactive: boolean): boolean {
   return true;
 }
 
-function reportSkillFailure(result: ControlSkillFailure): void {
+function reportSkillFailure(result: ControlSkillFailure, kind: SkillKind = "control"): void {
   if (result.status === "skill_exists") {
     print(yellow(`  Skill changed or already exists; review ${result.skillPath} manually.`));
   } else {
-    print(red(`  Could not install the control skill at ${result.skillPath}.`));
+    print(red(`  Could not install the ${kind} skill at ${result.skillPath}.`));
     if (result.recoveryPath) {
       print(yellow(`  Review the staged files and any previous copy in ${result.recoveryPath} before retrying.`));
     } else {
-      print(dim("  Check the destination and write access before rerunning 'wolfpack setup'."));
+      print(dim(kind === "control"
+        ? "  Check the destination and write access before rerunning 'wolfpack setup'."
+        : "  Check the destination and write access before retrying."));
     }
   }
 }
 
-function offerControlSkill(
-  harness: "Pi" | "Claude", directory: string, state: ControlSkillState, interactive: boolean,
+function offerSkill(
+  kind: SkillKind, harness: string, directory: string, interactive: boolean, state = inspectSkill(directory, kind),
 ): void {
   print("");
-  print(dim(`  ${harness} control skill is ${state}: ${controlSkillPath(directory)}`));
+  print(dim(`  ${harness} ${kind} skill is ${state}: ${bundledSkillPath(directory, kind)}`));
   if (state === "current") return;
   if (state !== "missing" && state !== "outdated") {
     print(yellow("  Left unchanged. Review the skill and its references manually."));
@@ -277,14 +279,16 @@ function offerControlSkill(
     print(dim("  Run 'wolfpack setup' interactively to install or upgrade the optional skill."));
     return;
   }
-  print(dim("  Session control and Plans only. No Tasks plugin or administrator access required."));
+  print(dim(kind === "control"
+    ? "  Session control and Plans only. No Tasks plugin or administrator access required."
+    : "  Installs wolfpack-autonomy only. Does not activate it or install session control or Tasks."));
   print(dim("  Skills can execute commands with your user permissions. Review before accepting."));
   if (state === "outdated") print(dim("  Wolfpack will keep the previous bundle outside the skills directory."));
   const action = state === "outdated" ? "Upgrade" : "Install";
-  if (ask(`  ${action} Wolfpack's control skill for ${harness}? [y/N] `).toLowerCase() !== "y") return;
-  const result = installControlSkill(directory, state);
-  if (result.status !== "installed") return reportSkillFailure(result);
-  print(green(`  Installed the ${harness} control skill. Start a fresh session to load it.`));
+  if (ask(`  ${action} Wolfpack's ${kind} skill for ${harness}? [y/N] `).toLowerCase() !== "y") return;
+  const result = installSkill(directory, kind, state);
+  if (result.status !== "installed") return reportSkillFailure(result, kind);
+  print(green(`  Installed the ${harness} ${kind} skill. Start a fresh session to load it.`));
   if (result.backup) print(dim(`  Previous skill: ${result.backup}`));
 }
 
@@ -293,10 +297,10 @@ function handleOptionalPiIntegration(interactive: boolean): void {
   if (piIntegrationMode === "hidden") return;
   const migration = handlePiTasksMigration(interactive);
   const directory = piAgentDirectory();
-  const state = inspectControlSkill(directory);
+  const state = inspectSkill(directory, "control");
   // Never reinstall Tasks to update an existing skill or during package migration.
   if (migration || state !== "missing" || hasPiTasksPackage(directory)) {
-    return offerControlSkill("Pi", directory, state, interactive);
+    return offerSkill("control", "Pi", directory, interactive, state);
   }
   if (piIntegrationMode === "prompt") {
     print("");
@@ -340,7 +344,7 @@ function handleOptionalClaudeIntegration(interactive: boolean, config: Config): 
   const mode = planClaudeIntegrationSetup(process.env.PATH, interactive);
   if (mode === "hidden") return;
   const directory = claudeConfigDirectory();
-  offerControlSkill("Claude", directory, inspectControlSkill(directory), interactive);
+  offerSkill("control", "Claude", directory, interactive);
   const enabled = config.claudeTaskIntegration === true;
   const dropInDirectory = claudeManagedSettingsDropInDirectory();
   print("");
@@ -418,6 +422,7 @@ async function installSetupService(options: {
 }
 
 export interface SetupOptions {
+  readonly autonomySkill?: AutonomousHarness;
   readonly nonInteractive?: boolean;
   readonly deferServiceRestart?: boolean;
   readonly devDir?: string;
@@ -440,6 +445,13 @@ export async function setup(options: SetupOptions = {}) {
   // value as non-interactive.
   const hasTty = Boolean(process.stdin.isTTY) && Boolean(process.stdout.isTTY);
   const interactive = hasTty && !options.nonInteractive;
+  if (options.autonomySkill) {
+    if (!interactive) throw new Error("setup --autonomy-skill requires a TTY and interactive consent");
+    const harness = options.autonomySkill;
+    const directory = harness === AGENT_KIND.PI.id ? piAgentDirectory()
+      : harness === AGENT_KIND.CLAUDE.id ? claudeConfigDirectory() : join(homedir(), ".agents");
+    return offerSkill("autonomy", getProviderDisplayName(harness), directory, interactive);
+  }
   if (!interactive && !options.nonInteractive) {
     throw new Error("setup requires a TTY; pass --non-interactive explicitly for safe unattended setup");
   }

@@ -227,9 +227,31 @@ test("long quick command labels keep edit and delete actions inside the settings
   await expectNoOverflow(page);
 });
 
+test("focusing a sliding agent picker cannot scroll the shared viewport", async ({ page }) => {
+  await page.route("**/api/settings", route => route.fulfill({ json: { effective: { cmds: ["shell", "claude"] } } }));
+  await openAgentPicker(page);
+  // Reproduce focus while the picker is partly offscreen, without racing the animation clock.
+  const displaced = await page.locator("#agent-view").evaluate(view => {
+    const container = document.getElementById("view-container")!;
+    view.style.transition = "none";
+    view.style.transform = "translate3d(80%,0,0)";
+    const name = document.getElementById("session-name-input")!;
+    name.focus();
+    name.scrollIntoView({ inline: "center", block: "nearest" });
+    view.style.transform = "";
+    view.style.transition = "";
+    return container.scrollLeft;
+  });
+  expect(displaced).toBe(0);
+  await expect(page.getByRole("checkbox", { name: "Autonomous" })).toBeInViewport();
+});
+
 test("refined creation retains accessible real controls", async ({ page }) => {
+  await page.route("**/api/settings", route => route.fulfill({ json: { effective: { cmds: ["shell", "claude"] } } }));
   await openAgentPicker(page);
   await page.locator("#session-name-input").fill("invalid name");
+  await expect(page.getByRole("checkbox", { name: "Autonomous" })).toBeInViewport();
+  await expectNoOverflow(page);
   const result = await new AxeBuilder({ page }).include("#agent-view").withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze();
   expect(result.violations.filter(violation => ["serious", "critical"].includes(violation.impact ?? ""))).toEqual([]);
 });

@@ -10,20 +10,30 @@ import { ContinuationStore } from "../../src/continuation/store.js";
 import { createContinuation, ContinuationError, openDecision, runnableSteps } from "../../src/continuation/domain.js";
 import { writePrivateFile } from "../../src/persistence.js";
 import { createSessionDeath } from "../../src/server/session-death.js";
+import { createViewerInput } from "../../src/server/viewer-input.js";
 import { notifyProgramStatusChanged, notifySessionTable, nextSessionFactMark } from "../../src/server/program-status-signal.js";
 const cleanup: (() => void)[] = [];
 afterEach(() => { for (const fn of cleanup.splice(0)) fn(); });
+function testRuntime(options: ConstructorParameters<typeof ContinuationRuntime>[0]) {
+  const previous = process.env.WOLFPACK_TEST;
+  process.env.WOLFPACK_TEST = "1";
+  try { return new ContinuationRuntime(options); }
+  finally {
+    if (previous === undefined) delete process.env.WOLFPACK_TEST;
+    else process.env.WOLFPACK_TEST = previous;
+  }
+}
 async function fixture() {
   const root = mkdtempSync(join(tmpdir(), "continuation-runtime-"));
   const owner = Bun.randomUUIDv7(), death = createSessionDeath(), store = new ContinuationStore(root);
   const sessions = new Map<string, ContinuationSession>([[owner, { sessionId: owner, alive: true, projectPath: root }]]);
   let now = 1_800_000_000_000, enabled = true;
   const calls: string[] = [];
-  const previousTest = process.env.WOLFPACK_TEST; process.env.WOLFPACK_TEST = "1";
-  const runtime = new ContinuationRuntime({ store, sessions, sessionDeath: death, now: () => now,
+  const viewerInput = createViewerInput(() => now);
+  const runtime = testRuntime({ store, sessions, sessionDeath: death, now: () => now,
     seed: async id => ({ sessionId: id, name: "owner", projectPath: root, alive: true, programStatus: { id: "", state: "idle", updatedAtMs: now } }),
-    typedNotes: () => enabled, lastViewerInputAt: () => undefined, flush: async id => { calls.push(id); return { kind: "busy" }; } });
-  if (previousTest === undefined) delete process.env.WOLFPACK_TEST; else process.env.WOLFPACK_TEST = previousTest;
+    typedNotes: () => enabled, lastViewerInputAt: viewerInput.lastViewerInputAt, onViewerSubmission: viewerInput.onViewerSubmission,
+    flush: async id => { calls.push(id); return { kind: "busy" }; } });
   cleanup.push(() => { runtime.dispose(); rmSync(root, { recursive: true, force: true }); });
   await runtime.initialize();
   const gateway = new ContinuationGateway({ store, session: id => sessions.get(id), now: () => now, committed: (id, owner) => runtime.mutated(id, owner) });
@@ -37,8 +47,204 @@ async function fixture() {
     await runtime.idle();
     return view;
   };
-  return { root, runtime, gateway, command, store, sessions, table, owner, death, calls, id: created.record.id, setEnabled: (v: boolean) => { enabled = v; }, advance: async (ms: number, evaluate = true) => { now += ms; if (evaluate) runtime.evaluate(created.record.id); await runtime.idle(); }, now: () => now };
+  return { root, runtime, gateway, command, store, sessions, table, owner, death, calls, viewerInput, id: created.record.id, setEnabled: (v: boolean) => { enabled = v; }, advance: async (ms: number, evaluate = true) => { now += ms; if (evaluate) runtime.evaluate(created.record.id); await runtime.idle(); }, now: () => now };
 }
+async function stalledAttempt(outcome: "submitted" | "pasted_not_submitted" | "unverified" = "submitted", exhaust = false) {
+  const f = await fixture();
+  await f.command("add", { steps: [{ id: "verify", title: "verify", gate: "approved", rerun: "safe", approvalRef: "plan", after: ["check"] }] });
+  await f.command("start", { stepId: "check" });
+  const backend = Object.create(BrokerBackend.prototype) as BrokerBackend;
+  Object.assign(backend, {
+    client: { writeInput: () => {} }, viewerInput: f.viewerInput, idToAgentKind: new Map(),
+    nameToId: new Map([["owner", f.owner], ["other", Bun.randomUUIDv7()]]),
+  });
+  const write = (text: string, session = "owner") => expect(backend.writeToTerminal(session, Buffer.from(text))).toBe(true);
+  await f.advance(61_000);
+  const pointers = await f.runtime.take(f.owner, f.now());
+  expect(pointers.map(p => p.reason)).toEqual(["open_attempt"]);
+  await f.runtime.commit(f.owner, pointers, { delivery: "delivered", outcome, observedMs: 0 });
+  await f.runtime.idle();
+  if (exhaust) {
+    notifyProgramStatusChanged(f.owner, { id: "", state: "idle", updatedAtMs: f.now() }, f.death);
+    await f.runtime.idle();
+    await f.advance(45_000);
+    const second = await f.runtime.take(f.owner, f.now());
+    expect(second.map(p => p.reason)).toEqual(["open_attempt"]);
+    await f.runtime.commit(f.owner, second, { delivery: "delivered", outcome, observedMs: 0 });
+    await f.runtime.idle();
+  }
+  await f.advance(599_999);
+  write("stale draft");
+  await f.advance(1);
+  const stalled = await f.store.get(f.id);
+  expect(stalled.decisions).toMatchObject([{ reason: "no_progress_after_wake", scope: { kind: "step", id: "check" } }]);
+  await f.advance(1, false);
+  write("\r");
+  await f.runtime.idle();
+  expect((await f.store.get(f.id)).decisions).toEqual(stalled.decisions);
+  return { ...f, write, backend, stalled, pointers, key: pointers[0]!.key };
+}
+
+test("only submitted viewer text on the owner retires a stalled attempt without skipping verification", async () => {
+  const f = await stalledAttempt();
+  f.write("\r");
+  f.write("go\r", "other");
+  await f.backend.send("owner", "go");
+  for (const text of ["\x1b[A", "\r", "\x1b[<64;1;1M", "\r", "   \r", "\u200b\r", "x", "\x7f", "\r", "x", "\x03", "\r", "g", "o"]) f.write(text);
+  await f.runtime.idle();
+  expect((await f.store.get(f.id)).decisions).toEqual(f.stalled.decisions);
+  f.write("\r");
+  await f.runtime.idle();
+  const resumed = await new ContinuationStore(f.root).get(f.id);
+  expect(resumed.decisions).toEqual([{ ...f.stalled.decisions[0], resolution: {
+    action: "superseded_by_progress", by: "server", source: "viewer_submission", at: new Date(f.now()).toISOString(),
+  } }]);
+  expect(resumed.revision).toBe(f.stalled.revision + 1);
+  expect(resumed.steps).toEqual(f.stalled.steps);
+  expect(resumed.ops).toEqual(f.stalled.ops);
+  expect(resumed.wake.keys[f.key]).toMatchObject({ ...f.stalled.wake.keys[f.key], counting: true, settledMsSinceAttempt: 0 });
+  await expect(f.gateway.execute("decide", { id: f.id, opId: Bun.randomUUIDv7(), decisionId: resumed.decisions[0]!.id, action: "skip" })).rejects.toThrow("superseded");
+  await f.command("finish", { stepId: "check", attemptId: resumed.steps[0]!.attempt!.id, status: "succeeded" });
+  expect(runnableSteps(await f.store.get(f.id)).map(step => step.id)).toEqual(["verify"]);
+});
+
+for (const outcome of ["submitted", "pasted_not_submitted", "unverified"] as const) test(`viewer resume preserves ${outcome} wake history and rearms only after fresh settled time`, async () => {
+  const f = await stalledAttempt(outcome, outcome === "submitted");
+  f.write("go\r");
+  await f.runtime.idle();
+  f.runtime.dispose();
+  const store = new ContinuationStore(f.root);
+  const runtime = testRuntime({ ...f.runtime.options, store });
+  cleanup.unshift(() => runtime.dispose());
+  await runtime.initialize();
+  notifyProgramStatusChanged(f.owner, { id: "", state: "idle", updatedAtMs: f.now() }, f.death);
+  await runtime.idle();
+  await runtime.testHooks!.advance(599_999);
+  expect(await runtime.take(f.owner, runtime.now())).toEqual([]);
+  expect(await runtime.allows(f.owner, f.pointers)).toBe(false);
+  const resumed = await store.get(f.id);
+  expect(resumed.decisions.map(d => d.resolution?.by)).toEqual(["server"]);
+  expect(resumed.wake.keys[f.key]).toMatchObject({ attempts: outcome === "submitted" ? 2 : 1, sendOutcome: outcome,
+    generation: f.stalled.steps[0]!.gen, settledMsSinceAttempt: 599_999 });
+  await runtime.testHooks!.advance(1);
+  const reopened = await store.get(f.id);
+  expect(reopened.decisions.filter(d => !d.resolution).map(d => d.reason)).toEqual(["no_progress_after_wake"]);
+  expect(reopened.decisions[1]!.id).not.toBe(f.stalled.decisions[0]!.id);
+});
+
+test("viewer resume preserves pending push evidence without retrying the retired question", async () => {
+  const f = await stalledAttempt();
+  f.runtime.dispose();
+  let pushes = 0;
+  const runtime = testRuntime({ ...f.runtime.options, push: { getSubscriptionCount: () => 1,
+    sendPush: async () => { pushes++; return { sent: 0, failed: 1, pruned: 0 }; } } });
+  cleanup.unshift(() => runtime.dispose());
+  await runtime.initialize();
+  notifyProgramStatusChanged(f.owner, { id: "", state: "idle", updatedAtMs: f.now() }, f.death);
+  await runtime.idle();
+  const [before] = (await f.store.get(f.id)).decisions;
+  expect(before!.notify).toMatchObject({ state: "pending", attempts: 1 });
+  f.write("go\r");
+  await runtime.idle();
+  await runtime.testHooks!.advance(60_001);
+  expect(pushes).toBe(1);
+  const [after] = (await f.store.get(f.id)).decisions;
+  expect(after!.resolution?.by).toBe("server");
+  expect(after!.notify).toEqual(before!.notify);
+});
+
+for (const scenario of ["other plan", "second started step", "another due step", "paused", "explicit request", "human gate", "ambiguous effect", "generation changed", "attempt changed"]) {
+  test(`viewer submission does not infer a target: ${scenario}`, async () => {
+    const f = await stalledAttempt();
+    switch (scenario) {
+      case "other plan":
+        await f.gateway.execute("create", { callerSession: f.owner, opId: Bun.randomUUIDv7(), goal: "second plan" });
+        break;
+      case "another due step": case "second started step":
+        await f.command("add", { steps: [{ id: "other", title: "other", gate: "approved", rerun: "safe", approvalRef: "plan" }] });
+        if (scenario === "second started step") await f.command("start", { stepId: "other" });
+        break;
+      case "paused": await f.command("set-state", { state: "paused", callerSession: null }); break;
+      case "human gate": await f.command("add", { steps: [{ id: "publish", title: "publish", gate: "human", rerun: "never" }] }); break;
+      case "explicit request": case "ambiguous effect":
+        await f.command("escalate", { reason: scenario === "explicit request" ? "owner_request" : "ambiguous_side_effect",
+          scope: { kind: "step", id: "check" }, question: "What next?" });
+        break;
+      case "generation changed": await f.store.transact(f.id, r => { r.steps[0]!.gen++; }); break;
+      case "attempt changed": await f.store.transact(f.id, r => { r.steps[0]!.attempt!.id = Bun.randomUUIDv7(); }); break;
+    }
+    const before = await f.store.get(f.id);
+    f.write("go\r");
+    await f.runtime.idle();
+    expect(await f.store.get(f.id)).toEqual(before);
+  });
+}
+
+for (const order of ["before", "after"]) test(`missing program status ${order} viewer submission cannot silently strand the Plan`, async () => {
+  const f = await stalledAttempt();
+  const clear = async () => { f.table(nextSessionFactMark(), null); await f.runtime.idle(); };
+  if (order === "before") await clear();
+  f.write("go\r");
+  await f.runtime.idle();
+  if (order === "after") await clear();
+  await f.advance(3_600_000);
+  const record = await f.store.get(f.id);
+  const open = record.decisions.filter(d => !d.resolution);
+  if (order === "before") expect(open).toEqual(f.stalled.decisions);
+  else expect(open).toMatchObject([{ reason: "wake_undelivered", detail: "no_program_status" }]);
+});
+
+test("viewer submission releases a never-started approved step without starting it", async () => {
+  const f = await fixture();
+  await f.advance(61_000);
+  const pointers = await f.runtime.take(f.owner, f.now());
+  expect(pointers.map(p => p.reason)).toEqual(["approved_step"]);
+  await f.runtime.commit(f.owner, pointers, { delivery: "delivered", outcome: "submitted", observedMs: 0 });
+  await f.runtime.idle();
+  await f.advance(600_000);
+  const stalled = await f.store.get(f.id);
+  expect(stalled.decisions).toMatchObject([{ reason: "no_progress_after_wake" }]);
+  await f.advance(1, false);
+  f.viewerInput.noteViewerWrite(f.owner, Buffer.from("go\r"));
+  await f.runtime.idle();
+  const resumed = await new ContinuationStore(f.root).get(f.id);
+  expect(resumed.steps).toEqual(stalled.steps);
+  expect(resumed.decisions[0]!.resolution).toMatchObject({ source: "viewer_submission", by: "server" });
+  expect(runnableSteps(resumed).map(s => s.id)).toEqual(["check"]);
+  expect(await f.runtime.take(f.owner, f.now())).toEqual([]);
+  const started = await f.command("start", { stepId: "check" });
+  expect(started.record.steps[0]!.attempt?.n).toBe(1);
+});
+
+test("viewer submission cannot spend an autonomous approach or retry its started step", async () => {
+  const f = await fixture(), id = Bun.randomUUIDv7();
+  await f.command("set-state", { state: "abandoned" });
+  await f.gateway.execute("create", { callerSession: f.owner, opId: Bun.randomUUIDv7(), goal: "implement", autonomy: {
+    objectiveId: id, criteria: "tested", authority: "test", source: "request", constraints: "local", leads: "code", gates: [{ id: "build", criterion: "tested" }],
+  } });
+  const scope = { gateId: "build", approachId: "first" };
+  await f.command("approach", { ...scope, id, expectRevision: 1, hypothesis: "fix", difference: "first", test: "check", evidence: "red" });
+  await f.command("add", { id, steps: ["implement", "verify"].map(step => ({ ...scope, id: step, title: step, gate: "approved", rerun: "safe",
+    approvalRef: "plan", after: step === "verify" ? ["implement"] : [] })) });
+  await f.command("start", { id, stepId: "implement" });
+  await f.advance(61_000, false);
+  const pointers = await f.runtime.take(f.owner, f.now());
+  await f.runtime.commit(f.owner, pointers, { delivery: "delivered", outcome: "submitted", observedMs: 0 });
+  await f.runtime.idle();
+  await f.advance(600_000, false);
+  f.runtime.evaluate(id);
+  await f.runtime.idle();
+  const before = await f.store.get(id);
+  expect(before.decisions.map(d => d.reason)).toEqual(["no_progress_after_wake"]);
+  await f.advance(1, false);
+  f.viewerInput.noteViewerWrite(f.owner, Buffer.from("go\n"));
+  await f.runtime.idle();
+  const resumed = await f.store.get(id);
+  expect(resumed.decisions[0]!.resolution?.by).toBe("server");
+  expect(resumed.steps).toEqual(before.steps);
+  expect(resumed.autonomy).toEqual(before.autonomy);
+});
+
 for (const count of [17, 32]) test(`${count} durable gates drain through resolution mutations and expose capacity health`, async () => {
   const f = await fixture();
   const created = await f.gateway.execute("create", { callerSession: f.owner, opId: Bun.randomUUIDv7(), goal: "gates",
@@ -113,6 +319,7 @@ for (const guardAt of [1, 2]) for (const throws of [false, true]) test(`real bac
   const bytes: string[] = [];
   const backend = Object.create(BrokerBackend.prototype) as BrokerBackend;
   Object.assign(backend, {
+    viewerInput: f.viewerInput,
     client: { writeInput: (_id: string, data: Uint8Array) => { bytes.push(new TextDecoder().decode(data)); } },
     onSessionLifecycleById: () => () => {}, registerOutputSubscriber: () => ({ ready: Promise.resolve({ ok: true }), unsubscribe: () => {}, canAuthorizeInput: () => true }),
     claudeWriteTails: new Map(), idToInfo: new Map([[f.owner, { name: "owner", alive: true }]]), separateEnter: () => true,
@@ -309,6 +516,7 @@ async function prepareAutonomousDrain() {
   const pointers = await f.runtime.take(f.owner, f.runtime.now());
   expect(pointers).toHaveLength(1);
   expect(await f.runtime.allows(f.owner, pointers)).toBe(true);
+  expect(pointers[0]!.autonomous).toBe(true);
   const assess = () => f.command("assess", { ...scope, expectRevision: pointers[0]!.revision, status: "passed",
     evidence: "trace", lessons: "fast", direction: "done", cost: "local", risks: "memory" });
   return { f, id, pointers, assess };

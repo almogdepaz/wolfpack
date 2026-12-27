@@ -42,6 +42,7 @@ interface CreateTopLevelSessionInput extends TaskWorkerTransportLookup {
   readonly projectDir: string;
   readonly command?: string;
   readonly initialPrompt?: string;
+  readonly autonomous?: true;
   readonly taskWorker?: TaskWorkerLaunch;
   readonly readinessTimeoutMs?: number;
   readonly endpointForSession?: (sessionId: string) => Promise<RelayEndpoint | undefined>;
@@ -79,6 +80,7 @@ export async function createTopLevelSession(
         {
           agentKind: harness,
           initialPrompt: input.initialPrompt,
+          ...(input.autonomous && { autonomous: true }),
           ...(input.taskWorker !== undefined && { taskWorker: input.taskWorker }),
         },
       );

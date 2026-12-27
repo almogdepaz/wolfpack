@@ -69,6 +69,7 @@ export class MockBackend implements SessionBackend, PtyBackendMethods, SessionPr
     parentSession?: ParentSessionIdentity;
     model?: string;
     initialPrompt?: string;
+    autonomous?: true;
     taskWorker?: TaskWorkerLaunch;
   } | null = null;
   /** Last arguments passed to resize (name, cols, rows). */
@@ -204,6 +205,7 @@ export class MockBackend implements SessionBackend, PtyBackendMethods, SessionPr
       parentSession: options?.parentSession,
       ...(options?.model !== undefined && { model: options.model }),
       initialPrompt: options?.initialPrompt,
+      ...(options?.autonomous && { autonomous: true }),
       ...(options?.taskWorker !== undefined && { taskWorker: options.taskWorker }),
     };
     if (this._onBeforeCreate) this._onBeforeCreate(name);

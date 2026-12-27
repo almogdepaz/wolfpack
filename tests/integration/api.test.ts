@@ -2715,6 +2715,26 @@ describe("agent-native top-level session control", () => {
     process.env.WOLFPACK_DEV_DIR = TEST_DEV_DIR;
   });
 
+  for (const [path, field] of [["/api/create", "cmd"], ["/api/session-create", "harness"]] as const) {
+    test(`${path} passes explicit autonomy separately from the prompt`, async () => {
+      const body = { project: "my-app", [field]: "codex", initialPrompt: "review only" };
+      const response = await post(path, { ...body, autonomous: true });
+      expect(response.status).toBe(200);
+      expect(mockBackend.lastCreateArgs).toMatchObject({ autonomous: true, initialPrompt: body.initialPrompt });
+      expect((await post(path, { ...body, [field]: "claude" })).status).toBe(200);
+      expect(mockBackend.lastCreateArgs?.autonomous).toBeUndefined();
+    });
+
+    test(`${path} rejects invalid autonomy before creating anything`, async () => {
+      for (const override of [{ autonomous: "true" }, { autonomous: false }, { [field]: "shell" },
+        { [field]: "gemini" }, { parentSession: "wolf-1" }, { taskWorker: true }]) {
+        const res = await post(path, { projectDir: TEST_DEV_DIR, [field]: "pi", autonomous: true, ...override });
+        expect(res.status).toBe(400);
+        expect(mockBackend.lastCreateArgs).toBeNull();
+      }
+    });
+  }
+
   test("creates a top-level session with one opaque launch prompt and stable id", async () => {
     const initialPrompt = "execute .plans/000-publish-branchout.md";
     const res = await post("/api/session-create", {

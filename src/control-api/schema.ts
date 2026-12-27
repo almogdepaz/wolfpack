@@ -1,4 +1,4 @@
-import { AGENT_KIND, CREATABLE_HARNESSES } from "../agent-kind.ts";
+import { AGENT_KIND, AUTONOMOUS_HARNESSES, CREATABLE_HARNESSES } from "../agent-kind.ts";
 import { continuationDefinitions, continuationHttp } from "../continuation/schema.js";
 import { EXTENSION_BLOB_LIMITS } from "../extensions/blob-store.ts";
 import { EXTENSION_PEER_ERROR } from "../extensions/selected-host-contract.ts";
@@ -235,9 +235,12 @@ const sessionPlanPathSchema: JsonSchema = {
   description: "Plan file path; relative paths resolve against the selected project directory.",
 };
 
+const autonomousOptIn = { const: true, description: "Request the autonomy skill in the first user prompt of a top-level Pi, Claude or Codex session. Starts a turn; no permission changes." };
+
 function sessionCreateRequestSchema(): JsonSchema {
   const ordinaryProperties = {
     harness: ref("CreatableHarness"),
+    autonomous: autonomousOptIn,
     initialPrompt: {
       type: "string",
       minLength: 1,
@@ -273,6 +276,7 @@ function sessionCreateRequestSchema(): JsonSchema {
     },
     additionalProperties: false,
     not: { required: ["plan", "initialPrompt"] },
+    dependentSchemas: { autonomous: { properties: { harness: { enum: AUTONOMOUS_HARNESSES } } } },
     oneOf: [
       existingProjectSelectorSchema(ordinaryProperties),
       object(taskWorkerProperties, ["projectDir", "taskWorker"]),
@@ -1517,6 +1521,7 @@ export const controlApiSource: ControlApiSource = {
           newProject: ref("ProjectName"),
           newProjectParent: ref("ProjectDirectory"),
           cmd: ref("Command"),
+          autonomous: autonomousOptIn,
           sessionName: ref("SessionName"),
           parentSession: ref("SessionName"),
           initialPrompt: {
@@ -1531,6 +1536,9 @@ export const controlApiSource: ControlApiSource = {
           ],
         }),
         dependentRequired: { newProjectParent: ["newProject"] },
+        dependentSchemas: {
+          autonomous: { properties: { cmd: { enum: AUTONOMOUS_HARNESSES } }, not: { required: ["parentSession"] } },
+        },
       },
       response: object({
         ok: boolean(),

@@ -121,7 +121,7 @@ export function createPickerLaunchFlow(deps: PickerLaunchDependencies) {
       }
     },
 
-    async createSession(selection: PickerSelection, cmd: string, sessionName: string, ui: {
+    async createSession(selection: PickerSelection & { readonly autonomous?: boolean }, cmd: string, sessionName: string, ui: {
       created: (session: string) => void;
       failed: (error: unknown) => void;
     }): Promise<void> {
@@ -136,6 +136,7 @@ export function createPickerLaunchFlow(deps: PickerLaunchDependencies) {
             ? { newProject: project, ...(newProjectParent && { newProjectParent }) }
             : projectDir ? { projectDir } : { project }),
           cmd,
+          ...(selection.autonomous && { autonomous: true }),
           sessionName: sessionName || undefined,
         };
         const data = await deps.api<{ readonly session?: string }>("/create", {

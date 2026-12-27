@@ -33,13 +33,14 @@ export interface Decision {
   question?: string;
   detail?: "not_writable" | "no_program_status";
   resolution?: { action: string; by: "human"; at: string; opId: string; reportIndex?: number; newSessionId?: string; stepId?: string; additional?: number; ref?: string }
-    | { action: OwnerDeliverySupersession | "superseded_by_withdrawal" | "superseded_by_progress"; by: "server"; at: string };
+    | { action: OwnerDeliverySupersession | "superseded_by_withdrawal" | "superseded_by_progress"; by: "server"; at: string; source?: "viewer_submission" };
   notify: { state: "pending" | "sent" | "no_endpoints" | "failed"; attempts: number; lastAt?: string };
 }
 export interface WakeKey {
   attempts: number; episode: number; phase: "attempting" | "interrupted" | "written";
   sendOutcome?: "submitted" | "pasted_not_submitted" | "unverified";
   settledMsSinceAttempt: number; lastAttemptAt: string; generation?: number; counting?: boolean;
+  viewerResumed?: true;
 }
 export interface WakeLedger {
   owner: { status: "settled" | "working" | "other" | "unknown"; updatedAtMs: number; settledSince?: number; episode: number };
@@ -107,6 +108,7 @@ export function validateContinuation(value: unknown): value is Continuation {
       if (k.sendOutcome !== undefined && !["submitted", "pasted_not_submitted", "unverified"].includes(String(k.sendOutcome))) return false;
       if (k.generation !== undefined && (!natural(k.generation) || Number(k.generation) < 1)) return false;
       if (k.counting !== undefined && typeof k.counting !== "boolean") return false;
+      if (k.viewerResumed !== undefined && (k.viewerResumed !== true || (parts[0] !== "attempt" && parts[0] !== "step") || k.phase !== "written")) return false;
       date(k.lastAttemptAt);
     }
     const outcome = (v: unknown) => {
@@ -158,6 +160,8 @@ export function validateContinuation(value: unknown): value is Continuation {
       if (!["pending", "sent", "no_endpoints", "failed"].includes(String(notify.state)) || !Number.isSafeInteger(notify.attempts) || Number(notify.attempts) < 0) return false;
       if (d.resolution) {
         const resolution = object(d.resolution);
+        if (resolution.source !== undefined && (resolution.source !== "viewer_submission" || resolution.by !== "server"
+          || resolution.action !== "superseded_by_progress" || scope.kind !== "step")) return false;
         if (resolution.by === "human") {
           if (!DECISION_ACTIONS[String(d.reason)]?.includes(String(resolution.action))) return false;
           id(resolution.opId);
@@ -348,6 +352,38 @@ export function supersedeNoProgress(next: Continuation, now: string, previous?: 
     retainResolvedDecisions(next);
   }
   return changed;
+}
+/** Viewer input proves interaction, not approval or a step outcome. Only an
+ * unambiguous current attempt can lose its inactivity prompt. */
+export function resumeFromViewer(record: Continuation, startedAt: number, now: string): boolean {
+  const open = record.decisions.filter(d => !d.resolution);
+  const decision = open[0];
+  if (record.state !== "active" || open.length !== 1 || decision?.reason !== "no_progress_after_wake"
+    || decision.scope.kind !== "step" || Date.parse(decision.openedAt) >= startedAt) return false;
+  const step = record.steps.find(s => s.id === decision.scope.id);
+  if (!step || !workAllowed(record, step) || record.steps.some(s => s !== step && s.status === "started")) return false;
+  let wakeKey: string;
+  if (step.status === "started" && step.attempt) {
+    wakeKey = `attempt:${step.id}:${step.attempt.id}`;
+  } else {
+    // Ignore only this reminder. Require the ordinary start checks, and never
+    // infer a retry, human approval, or permission for a non-repeatable step.
+    if (step.status !== "pending" || step.attempt || step.rerun !== "safe" || step.gate !== "approved"
+      || !runnableSteps({ ...record, decisions: record.decisions.filter(d => d !== decision) }).includes(step)) return false;
+    wakeKey = `step:${step.id}:${step.gen}`;
+  }
+  const key = record.wake.keys[wakeKey];
+  if (!key?.attempts || key.phase !== "written" || key.generation !== step.gen) return false;
+
+  decision.resolution = { action: "superseded_by_progress", by: "server", source: "viewer_submission", at: now };
+  record.revision++;
+  retainResolvedDecisions(record);
+  // Preserve the reservation, including any uncertain paste and spent budget.
+  key.viewerResumed = true;
+  key.settledMsSinceAttempt = 0;
+  key.counting = false;
+  fitResolvedHistory(record);
+  return true;
 }
 function supersedeOwnerDelivery(record: Continuation, action: OwnerDeliverySupersession, now: string): void {
   for (const decision of record.decisions) {

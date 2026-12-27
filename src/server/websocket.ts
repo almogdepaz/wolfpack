@@ -1258,6 +1258,8 @@ export function createTerminalSessions(serverContext: ServerContext, terminalOpt
 
         entry.sessionId ??= backend.terminalSessionId(session);
         if (bail(ctx)) return;
+        // Never combine a previous viewer's draft with this attach's queued Enter.
+        if (entry.sessionId) serverContext.viewerInput.discardDraft(entry.sessionId);
 
         if (prefillMode === TERMINAL_PREFILL_MODE.NONE) {
           // Subscription is intentionally established before the first resize

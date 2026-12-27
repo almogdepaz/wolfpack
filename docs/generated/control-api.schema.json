@@ -3427,6 +3427,10 @@
           "cmd": {
             "$ref": "#/$defs/Command"
           },
+          "autonomous": {
+            "const": true,
+            "description": "Request the autonomy skill in the first user prompt of a top-level Pi, Claude or Codex session. Starts a turn; no permission changes."
+          },
           "sessionName": {
             "$ref": "#/$defs/SessionName"
           },
@@ -3479,6 +3483,24 @@
           "newProjectParent": [
             "newProject"
           ]
+        },
+        "dependentSchemas": {
+          "autonomous": {
+            "properties": {
+              "cmd": {
+                "enum": [
+                  "pi",
+                  "claude",
+                  "codex"
+                ]
+              }
+            },
+            "not": {
+              "required": [
+                "parentSession"
+              ]
+            }
+          }
         }
       },
       "response": {
@@ -3523,6 +3545,10 @@
           "harness": {
             "$ref": "#/$defs/CreatableHarness"
           },
+          "autonomous": {
+            "const": true,
+            "description": "Request the autonomy skill in the first user prompt of a top-level Pi, Claude or Codex session. Starts a turn; no permission changes."
+          },
           "initialPrompt": {
             "type": "string",
             "minLength": 1,
@@ -3557,6 +3583,19 @@
             "initialPrompt"
           ]
         },
+        "dependentSchemas": {
+          "autonomous": {
+            "properties": {
+              "harness": {
+                "enum": [
+                  "pi",
+                  "claude",
+                  "codex"
+                ]
+              }
+            }
+          }
+        },
         "oneOf": [
           {
             "type": "object",
@@ -3569,6 +3608,10 @@
               },
               "harness": {
                 "$ref": "#/$defs/CreatableHarness"
+              },
+              "autonomous": {
+                "const": true,
+                "description": "Request the autonomy skill in the first user prompt of a top-level Pi, Claude or Codex session. Starts a turn; no permission changes."
               },
               "initialPrompt": {
                 "type": "string",

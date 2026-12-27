@@ -183,6 +183,7 @@ describe("cli help dispatch", () => {
       expect(child.exitCode).toBe(0);
       expect(child.stdout).toContain("Usage: wolfpack setup");
       expect(child.stdout).toContain("--defer-service-restart");
+      expect(child.stdout).toContain("wolfpack setup --autonomy-skill <pi|claude|codex>");
       expect(child.stdout).not.toContain("Checking prerequisites");
       expect(child.stderr).toBe("");
     });
@@ -447,6 +448,27 @@ describe("cli help dispatch", () => {
 
 
 describe("setup option parsing", () => {
+  test("accepts --autonomy-skill only for one supported harness and no other options", async () => {
+    const { parseSetupOptions } = await import("../../src/cli/index.ts");
+    const flag = "--autonomy-skill";
+    for (const autonomySkill of ["pi", "claude", "codex"] as const) {
+      expect(parseSetupOptions([flag, autonomySkill])).toEqual({
+        autonomySkill, nonInteractive: false, deferServiceRestart: false,
+      });
+    }
+    for (const args of [
+      [flag], [flag, "shell"], [flag, "codex", flag, "pi"],
+      ["--non-interactive", flag, "pi"], [flag, "claude", "--defer-service-restart"],
+    ]) expect(parseSetupOptions(args)).toBeNull();
+  });
+
+  test("standalone setup --autonomy-skill refuses a pipe instead of running the wizard", () => {
+    const child = runCli(["setup", "--autonomy-skill", "codex"]);
+    expect(child.exitCode).toBe(1);
+    expect(child.stderr).toContain("--autonomy-skill requires a TTY");
+    expect(child.stdout).not.toContain("Checking prerequisites");
+  });
+
   test("requires explicit non-interactive mode for unattended overrides", async () => {
     const { parseSetupOptions } = await import("../../src/cli/index.ts");
     expect(parseSetupOptions(["--dev-dir", "/tmp/projects"])).toBeNull();

@@ -4,6 +4,7 @@
  */
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { supportsAutonomy, type AutonomousHarness } from "../agent-kind.js";
 import { printAccessUrls } from "./access-output.js";
 import { exitAfterOutput } from "./exit.js";
 import { requireManagedCurl, waitForApplicationReady } from "./readiness.js";
@@ -40,6 +41,7 @@ import { issueJwt } from "../jwt-issue.js";
 import { isMachineDisplayName } from "../tailnet-machine-contract.js";
 import { extensionsCommand } from "./extensions.ts";
 import { extensionDataCommand, extensionDataUsage } from "./extension-data.ts";
+import { WOLFPACK_AUTONOMY_SKILL_FILES } from "./pi-skill.js";
 import { continuationCommand } from "./continuation.js";
 import {
   commandOptionScope,
@@ -105,6 +107,7 @@ Commands:
   wolfpack events [--kinds ..] [--json] Follow live session and task events
   wolfpack file read|write|edit <path> Read, write or edit a file on the server machine
   wolfpack exec --cwd <dir> -- <cmd>  Run a command on the server machine (no shell)
+  wolfpack autonomy                Print the bundled opt-in coordinator skill (no state change)
   wolfpack continuation <verb>     Inspect or advance approved assignment work (local only)
   wolfpack extensions <action>     Install and manage local extension packages
   wolfpack extension-data <action> Read/publish documents or put/delete extension blobs
@@ -120,6 +123,10 @@ Help:
 
 export function setupUsage(): string {
   return `Usage: wolfpack setup [--non-interactive] [--defer-service-restart] [--dev-dir <path>] [--port <1024-65535>] [--display-name <name>]
+       wolfpack setup --autonomy-skill <pi|claude|codex>
+
+--autonomy-skill offers only the optional wolfpack-autonomy skill. It requires
+interactive confirmation and skips the wizard. It does not activate the skill.
 
 Run the first-run setup wizard. Unattended setup must be explicitly enabled;
 unspecified fields preserve an existing valid configuration. Service-restart deferral
@@ -130,6 +137,7 @@ A running server service restarts to apply it.`;
 }
 
 export interface ParsedSetupOptions {
+  readonly autonomySkill?: AutonomousHarness;
   readonly nonInteractive: boolean;
   readonly deferServiceRestart: boolean;
   readonly devDir?: string;
@@ -138,6 +146,12 @@ export interface ParsedSetupOptions {
 }
 
 export function parseSetupOptions(argv: readonly string[]): ParsedSetupOptions | null {
+  if (argv.includes("--autonomy-skill")) {
+    const [flag, autonomySkill] = argv;
+    if (argv.length !== 2 || flag !== "--autonomy-skill") return null;
+    if (!autonomySkill || !supportsAutonomy(autonomySkill)) return null;
+    return { autonomySkill, nonInteractive: false, deferServiceRestart: false };
+  }
   const parsed: { nonInteractive: boolean; deferServiceRestart: boolean; devDir?: string; port?: number; displayName?: string } = {
     nonInteractive: false,
     deferServiceRestart: false,
@@ -427,6 +441,13 @@ async function dispatchCommand(
   if (cmd === "session") return exitAfterOutput(await runSessionCommand(argv.slice(1), target));
   if (cmd === "agent") return exitAfterOutput(await runAgentCommand(argv.slice(1), target));
   if (cmd === "kill") process.exit(await killSession(argv.slice(1), target));
+  if (cmd === "autonomy") {
+    if (argv.length === 1) return print(WOLFPACK_AUTONOMY_SKILL_FILES[0].content.trimEnd());
+    const usage = "Usage: wolfpack autonomy\nPrint the bundled skill for explicit use in this conversation. Does not modify a running session.";
+    if (argv.length === 2 && HELP_ALIASES.has(argv[1])) return print(usage);
+    printError(usage);
+    return exitAfterOutput(2);
+  }
   if (cmd === "continuation") {
     if (target) { printError("continuations are same-machine only"); return exitAfterOutput(2); }
     return exitAfterOutput(await continuationCommand(argv.slice(1)));

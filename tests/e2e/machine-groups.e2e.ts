@@ -243,6 +243,74 @@ for (const width of [320, 375, 390]) {
   });
 }
 
+test("Autonomous applies only to one supported Start on the selected machine", async ({ page }, info) => {
+  await installMachineFixture(page);
+  const peer = "https://peer.example.ts.net";
+  const headers = { "Access-Control-Allow-Origin": "*" };
+  const posts: unknown[] = [];
+  const unsupported = ["shell", "pi --flag", "/bin/claude", "gemini"];
+  let cmds = [...unsupported, "claude", "pi", "codex"];
+  await page.route(`${peer}/api/projects`, route => route.fulfill({ headers, json: { projects: ["example"] } }));
+  await page.route(`${peer}/api/settings`, route => route.fulfill({ headers, json: { effective: { cmds, agentCmd: "shell" } } }));
+  await page.route(`${peer}/api/next-session-name**`, route => route.fulfill({ headers, json: { name: "peer-new" } }));
+  await page.route("**/api/create", route => {
+    posts.push({ url: route.request().url(), method: route.request().method(), body: route.request().postDataJSON() });
+    return route.fulfill({ headers, status: 400, json: { error: "unknown field: autonomous" } });
+  });
+
+  await page.goto(server.baseUrl);
+  await openProjectPickerFromUi(page, peerIdentity);
+  const project = page.getByRole("button", { name: "Open project example" });
+  const autonomous = page.getByRole("checkbox", { name: "Autonomous", exact: true });
+  const start = (cmd: string) => page.getByRole("button", { name: `Start ${cmd}`, exact: true });
+  await project.click();
+  await expect(autonomous).toBeVisible();
+  await expect(autonomous).not.toBeChecked();
+  await expect(autonomous).toHaveAccessibleDescription(/approved work.*no new permissions/i);
+  const desktop = info.project.name === "desktop";
+  if (desktop) {
+    await page.keyboard.press("ArrowDown");
+    await expect(start("shell")).toHaveClass(/keyboard-selected/);
+    await autonomous.press("Space");
+    await expect(start("shell")).not.toHaveClass(/keyboard-selected/);
+  } else {
+    await autonomous.check();
+  }
+  for (const cmd of unsupported) await expect(start(cmd)).toBeDisabled();
+  for (const cmd of ["pi", "claude", "codex"]) await expect(start(cmd)).toBeEnabled();
+  if (desktop) {
+    await page.keyboard.press("ArrowDown");
+    await expect(start("claude")).toHaveClass(/keyboard-selected/);
+    await page.keyboard.press("Enter");
+  } else {
+    await start("codex").click();
+  }
+  await expect(page.locator("#agent-create-error")).toHaveText(/Failed to create session: .*unknown field: autonomous/);
+  const request = { url: `${peer}/api/create`, method: "POST" };
+  const fields = { project: "example", sessionName: "peer-new" };
+  expect(posts).toEqual([{ ...request, body: { ...fields, cmd: desktop ? "claude" : "codex", autonomous: true } }]);
+  await expect(autonomous).toBeChecked();
+
+  cmds = ["shell", "pi"];
+  await page.keyboard.press("Escape");
+  await project.click();
+  await expect(autonomous).not.toBeChecked();
+  await autonomous.check();
+  await expect(start("shell")).toBeDisabled();
+  await autonomous.uncheck();
+  await expect(start("shell")).toBeEnabled();
+  await start("pi").click();
+  await expect(page.locator("#agent-create-error")).toBeVisible();
+  expect(posts).toHaveLength(2);
+  expect(posts[1]).toEqual({ ...request, body: { ...fields, cmd: "pi" } });
+
+  cmds = unsupported;
+  await page.keyboard.press("Escape");
+  await project.click();
+  await expect(start("shell")).toBeEnabled();
+  await expect(autonomous).toBeHidden();
+});
+
 test("desktop Settings Back never restores another machine's retired agent form", async ({ page }, info) => {
   test.skip(info.project.name !== "desktop", "only desktop exposes Settings during selection");
   await installMachineFixture(page, true);

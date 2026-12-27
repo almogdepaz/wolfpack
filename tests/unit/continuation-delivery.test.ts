@@ -17,6 +17,17 @@ test("wake pointers stay bounded and tell a running owner how to retire obsolete
   expect(note.length).toBeLessThan(512);
 });
 
+test("only an autonomous Plan wake reminds the owner to recover missing guidance", () => {
+  expect(continuationNoteText([pointer])).not.toContain("wolfpack-autonomy");
+  const note = continuationNoteText(Array.from({ length: 32 }, () => ({
+    ...pointer, autonomous: true, nodeId: "x".repeat(64), revision: Number.MAX_SAFE_INTEGER,
+  })));
+  expect(note).toContain("wolfpack-autonomy");
+  expect(note).toContain("wolfpack autonomy");
+  expect(note).toContain("automated, not user input");
+  expect(note.length).toBeLessThan(512);
+});
+
 test("direct flush synchronously owns admission before async provider preparation", async () => {
   let release!: () => void;
   let takes = 0, sends = 0, commits = 0;

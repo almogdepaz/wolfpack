@@ -667,6 +667,25 @@ describe("control api schema compatibility samples", () => {
     }, artifact)).toEqual([]);
   });
 
+  test("autonomy is an explicit top-level Pi, Claude or Codex opt-in", () => {
+    for (const [operation, field] of [["createSession", "cmd"], ["createTopLevelSession", "harness"]]) {
+      const request = httpRequest(operation);
+      const optIn = { project: "demo", autonomous: true };
+      for (const command of [undefined, "pi", "claude", "codex"]) {
+        expect(validate(request, { ...optIn, ...(command && { [field]: command }) }, artifact)).toEqual([]);
+      }
+      for (const invalid of [{ autonomous: false }, { [field]: "shell" }, { [field]: "pi-wrapper" }, { parentSession: "parent" }]) {
+        expect(validate(request, { ...optIn, ...invalid }, artifact)).not.toEqual([]);
+      }
+    }
+    expect(validate(httpRequest("createTopLevelSession"), {
+      projectDir: "/demo", harness: "pi", taskWorker: true, autonomous: true,
+    }, artifact)).not.toEqual([]);
+    expect(validate(httpRequest("openSession"), {
+      project: "demo", harness: "pi", parentSession: "parent", autonomous: true,
+    }, artifact)).not.toEqual([]);
+  });
+
   test("top-level session creation accepts shell without widening child-agent harnesses", () => {
     const request = httpRequest("createTopLevelSession");
 

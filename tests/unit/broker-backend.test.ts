@@ -1068,6 +1068,35 @@ describe("BrokerBackend.createSession", () => {
       expect(params.command.slice(3)).toEqual(["wolfpack-agent", "review the diff"]);
     });
 
+    test.each(["pi", "claude", "codex"] as const)("requests the autonomy skill lazily in one %s user prompt", async harness => {
+      const prompt = "review the \"diff\"; $(echo no)\n--config";
+      await backendWithIntegration(true).createSession("owner", "/tmp/proj", harness, loadSettings, {
+        agentKind: harness, autonomous: true, initialPrompt: prompt,
+      });
+      const { command, env } = createParams();
+      expect(command[2]).toContain(harness === "claude"
+        ? 'claude --channels "$1" -- "$2";' : `${harness} "$1";`);
+      const input = command.at(-1)!;
+      expect(command.slice(3)).toEqual(["wolfpack-agent", ...(harness === "claude" ? [channelSpec] : []), input]);
+      expect(input).toContain("wolfpack-autonomy");
+      expect(input).toContain("wolfpack autonomy");
+      expect(input.endsWith("\n\n" + prompt)).toBe(true);
+      expect(input.length).toBeLessThan(prompt.length + 256);
+      expect(env.flat()).not.toContain(input);
+      expect(command[2]).not.toContain(prompt);
+    });
+
+    test("autonomy without an objective asks the agent to wait", async () => {
+      await backendWithIntegration(false).createSession("owner", "/tmp/proj", "claude", loadSettings, {
+        agentKind: "claude", autonomous: true,
+      });
+      const { command } = createParams();
+      expect(command[2]).toContain('claude "$1"; exec');
+      expect(command).toHaveLength(5);
+      expect(command[4]).toContain("wolfpack-autonomy");
+      expect(command[4]).toContain("Wait for my objective");
+    });
+
     test("on: the stock claude launch without a prompt adds only --channels", async () => {
       await backendWithIntegration(true).createSession("claude-one", "/tmp/proj", "claude", loadSettings);
       const params = createParams();
@@ -1539,6 +1568,38 @@ describe("BrokerBackend send/sendKey/writeToTerminal route through input_binary"
     expect(backend.writeToTerminal("ghost", "x")).toBe(false);
   });
 
+  test.each(["send", "sendKey", "failed write", "new viewer"])("viewer draft cannot cross %s", async boundary => {
+    const submissions: string[] = [];
+    const stop = backend.viewerInput.onViewerSubmission(id => submissions.push(id));
+    expect(backend.writeToTerminal("live", "draft")).toBe(true);
+    if (boundary === "new viewer") {
+      client.setHandler("resize", () => okResp({}));
+      const context = createServerContext({ backend, config: null });
+      const ws = new FakeWs();
+      try {
+        context.terminals.handlePtyWs(ws as unknown as ViewerSocket, "live");
+        ws.pushJson({ type: "attach", cols: 80, rows: 24, prefillMode: "none" });
+        ws.pushBinary(Buffer.from("\r"));
+        await waitForReplies(ws.frames, 2);
+        expect(ws.hasJsonType("pty_ready")).toBe(true);
+        expect(client.inputs).toHaveLength(2);
+      } finally { await context.close(); }
+    } else {
+      if (boundary === "send") await backend.send("live", "go");
+      if (boundary === "sendKey") await backend.sendKey("live", "Enter");
+      if (boundary === "failed write") {
+        client.inputError = new Error("input plane down");
+        expect(backend.writeToTerminal("live", "\r")).toBe(false);
+        client.inputError = null;
+      }
+      expect(backend.writeToTerminal("live", "\r")).toBe(true);
+    }
+    expect(submissions).toEqual([]);
+    expect(backend.writeToTerminal("live", "go\r")).toBe(true);
+    expect(submissions).toEqual([SESSION_UUID_1]);
+    stop();
+  });
+
   test("writeToTerminal reports false for unknown sessions", () => {
     expect(backend.writeToTerminal("ghost", "hi")).toBe(false);
     expect(client.inputs.length).toBe(0);
@@ -1876,6 +1937,22 @@ describe("BrokerBackend.sendAndObserveSubmission", () => {
     }));
     client.setHandler("session_info", () => sessionInfoResponse());
     await backend.list();
+  });
+
+  test("viewer draft cannot cross a server-typed note", async () => {
+    rootStatus = status("idle", 1);
+    const submissions: string[] = [];
+    const stop = backend.viewerInput.onViewerSubmission(id => submissions.push(id));
+    backend.writeToTerminal("live", "draft");
+    client.onWriteInput = () => pushStatus(afterWrite("working"));
+    const result = await backend.sendAndObserveSubmission(SESSION_UUID_1, {
+      text: "automated note", noEnter: false, observeMs: 1000, ensureSubmitted: false,
+    });
+    expect(result.outcome).toBe("submitted");
+    backend.writeToTerminal("live", "\r");
+    expect(inputs()).toEqual(["draft", "automated note\r", "\r"]);
+    expect(submissions).toEqual([]);
+    stop();
   });
 
   test("reports submitted as soon as program status leaves idle after the write", async () => {

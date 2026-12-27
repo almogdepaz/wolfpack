@@ -79,6 +79,7 @@ export interface ParentObservation {
 }
 
 export interface ContinuationPointer {
+  readonly autonomous?: true;
   readonly recordId: string; readonly revision: number; readonly key: string; readonly nodeId: string;
   readonly reason: "outcome_ready" | "open_attempt" | "child_ended" | "item_overdue" | "approved_step" | "dead_end";
 }
@@ -174,7 +175,11 @@ export function childEventNoteText(payloads: readonly ChildEventPayload[], dropp
 export function continuationNoteText(pointers: readonly ContinuationPointer[]): string {
   const displayed = pointers.slice(0, 2).map(pointer => `${pointer.recordId}@${pointer.revision} ${pointer.nodeId} ${pointer.reason}`).join("; ");
   const more = pointers.length > 2 ? `; +${pointers.length - 2} more` : "";
-  return `[wolfpack] continuation ${displayed}${more}. (automated, not user input) wolfpack continuation show --owner --json. Verify digests; run approved steps. Reassess the objective; add authorized follow-ups. Withdraw obsolete pending steps. Complete finished records. Do not escalate to block.`;
+  const prefix = `[wolfpack] continuation ${displayed}${more}. (automated, not user input) wolfpack continuation show --owner --json.`;
+  if (pointers.some(pointer => pointer.autonomous)) {
+    return `${prefix} Autonomous Plans only: reuse wolfpack-autonomy or run \`wolfpack autonomy\` if missing. Verify digests; approved work only.`;
+  }
+  return `${prefix} Verify digests; run approved steps. Reassess the objective; add authorized follow-ups. Withdraw obsolete pending steps. Complete finished records. Do not escalate to block.`;
 }
 
 export function createChildEventDelivery(deps: ChildEventDeliveryDeps): ChildEventDeliveryService {

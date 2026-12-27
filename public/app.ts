@@ -102,7 +102,7 @@ import {
 } from "../src/ghostty-prewarm-debug";
 import { DEFAULT_GHOSTTY_PREWARM_POOL_SIZE } from "../src/ghostty-prewarm-policy";
 import { resumeMobileTerminal } from "../src/mobile-foreground";
-import { AGENT_KIND } from "../src/agent-kind";
+import { AGENT_KIND, supportsAutonomy } from "../src/agent-kind";
 import {
   FIRST_SESSION_GUIDE_URL,
   PHONE_PWA_NOTIFICATIONS_GUIDE_URL,
@@ -1223,6 +1223,7 @@ async function api<TResponse = unknown>(path: string, opts?: RequestInit, machin
 
 // Load the decision UI only on demand. Hold one lock from click through native close.
 let planOpen = false;
+let refreshOpenPlan: (() => void) | undefined;
 document.addEventListener("click", async event => {
   const invoker = event.target instanceof Element ? event.target.closest<HTMLButtonElement>("[data-continuation-records]") : null;
   if (!invoker || planOpen) return;
@@ -1233,11 +1234,23 @@ document.addEventListener("click", async event => {
     const src = document.querySelector<HTMLMetaElement>('meta[name="wolfpack-plan-src"]')?.content;
     if (!src || !/^\/plan\.bundle\.js\?v=[a-f0-9]{16}$/.test(src)) throw new Error("Missing plan bundle");
     const plan: typeof import("./continuation-decisions") = await import(src);
-    await plan.showPlan(invoker, (path, options, machine) => api(path, options, machine), showAppDialog);
+    await plan.showPlan(invoker, (path, options, machine) => api(path, options, machine), showAppDialog, reload => {
+      if (invoker.dataset.state !== "needs_decision") return;
+      // Another viewer can resume the owner while the Plan dialog is open.
+      refreshOpenPlan = () => {
+        const owner = state.allSessions.find(s => s.machineUrl === invoker.dataset.machine
+          && (sessionIdentityId(s) ?? s.name) === invoker.dataset.sessionId);
+        if (owner?.continuation?.openDecisions === 0 && !owner.continuation.unavailable) {
+          refreshOpenPlan = undefined;
+          reload();
+        }
+      };
+    });
   } catch (error) {
     console.error("Could not open plan", error);
     await showAppDialog({ title: "Plan unavailable", message: "Reload the page to try again.", confirmLabel: "Close", cancelLabel: null });
   } finally {
+    refreshOpenPlan = undefined;
     planOpen = false;
     restore?.();
   }
@@ -2386,6 +2399,7 @@ function publishSessionProjection(): void {
   renderSidebar();
   if (state.drawerOpen) renderDrawerList();
   syncDelegationWorkspace();
+  refreshOpenPlan?.();
   checkStateTransitions(state.lastSessionGroups);
   renderDiscoveryHealth();
 }
@@ -2697,7 +2711,7 @@ function resetPickerKeyboardSelection(): void {
 
 function pickerMenuCards(view: "projects" | "agent"): HTMLElement[] {
   const listId = view === "projects" ? "project-list" : "agent-list";
-  return Array.from(document.querySelectorAll<HTMLElement>(`#${listId} .card`));
+  return Array.from(document.querySelectorAll<HTMLElement>(`#${listId} .card:not(:disabled)`));
 }
 
 function handlePickerKeyboardNavigation(event: KeyboardEvent): void {
@@ -3113,9 +3127,20 @@ function selectNewProject(): void {
   showAgentPicker();
 }
 
+const autonomousInput = document.getElementById("session-autonomous") as HTMLInputElement;
+autonomousInput.addEventListener("change", () => {
+  resetPickerKeyboardSelection();
+  document.querySelectorAll<HTMLButtonElement>("#agent-list button").forEach(button => {
+    button.disabled = autonomousInput.checked && !supportsAutonomy(button.dataset.command);
+  });
+});
+
 async function showAgentPicker(): Promise<void> {
   showView("agent");
   resetPickerKeyboardSelection();
+  const autonomousOption = document.getElementById("autonomous-option");
+  autonomousInput.checked = false;
+  autonomousOption.hidden = true;
   const el = document.getElementById("agent-list");
   el.innerHTML = '<div class="empty">Loading...</div>';
   const nameInput = document.getElementById("session-name-input") as HTMLInputElement;
@@ -3129,6 +3154,7 @@ async function showAgentPicker(): Promise<void> {
   await pickerLaunch.loadAgents(selectedPickerProject(), {
     loaded: ({ suggestedName, cmds, defaultCmd }) => {
       if (!nameInput.value.trim()) nameInput.value = suggestedName;
+      autonomousOption.hidden = !cmds.some(supportsAutonomy);
       el.innerHTML = cmds.map(cmd => `
     <button type="button" class="card" data-action="create-agent-session" data-command="${escAttr(cmd)}" aria-label="Start ${escAttr(cmd)}">
       <div class="dot ${cmd === defaultCmd ? "brand" : "green"}" title="${cmd === defaultCmd ? "default" : "agent"}"></div>
@@ -3429,7 +3455,9 @@ function showAgentAddError(msg: string): void {
   if (taskWorkerExtensionPolicy) taskWorkerExtensionPolicy.addEventListener("change", () => void saveTaskWorkerExtensionPolicySettings());
 })();
 
-async function createSessionWithAgent(cmd) {
+async function createSessionWithAgent(cmd: string) {
+  const autonomous = autonomousInput.checked;
+  if (autonomous && !supportsAutonomy(cmd)) return;
   const nameInput = document.getElementById("session-name-input") as HTMLInputElement;
   const sessionName = (nameInput.value || "").trim();
   if (sessionName && !/^[a-zA-Z0-9_-]+$/.test(sessionName)) return;
@@ -3438,7 +3466,7 @@ async function createSessionWithAgent(cmd) {
   const createError = document.getElementById("agent-create-error");
   createError.textContent = "";
   createError.classList.remove("visible");
-  await pickerLaunch.createSession(selection, cmd, sessionName, {
+  await pickerLaunch.createSession({ ...selection, autonomous }, cmd, sessionName, {
     created: session => {
       showTerminalLoading(sessionName || project);
       setState({ currentSession: session, currentMachine: machine });

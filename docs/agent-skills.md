@@ -270,6 +270,40 @@ control skill documents the tailnet/global auth boundary and references
 canonical session-control and identity docs instead of duplicating those
 contracts.
 
+## Opt-in autonomy
+
+Select **Autonomous** in the new-session picker, or start a coordinator with an objective:
+
+```bash
+wolfpack session create project-name --harness codex --autonomous --prompt "Fix the flaky test and verify the fix"
+```
+
+The selected host sends one short activation instruction in the same first user message as your prompt, prompt file or Plan request. With no objective, this still starts a model turn and asks the agent to wait. The default is off for each new session. Only the stock `pi`, `claude` and `codex` commands support it. Task workers and child sessions do not inherit it. Older servers may reject the request; Wolfpack does not silently retry it without the flag.
+
+The agent should reuse `wolfpack-autonomy` if already loaded, load it through its harness if discoverable, or run `wolfpack autonomy` on that host and follow the printed skill. No system prompt replacement, global installation, Tasks plugin or `AGENTS.md` entry is required. As with any prompt, the harness and model determine whether the agent follows the instruction. A missing skill and unavailable CLI are a blocker, not evidence that autonomy is active.
+
+To make the skill discoverable, optionally run **one** interactive setup command for your harness:
+
+```bash
+wolfpack setup --autonomy-skill pi
+wolfpack setup --autonomy-skill claude
+wolfpack setup --autonomy-skill codex
+```
+
+These commands offer only the selected skill (default no), without changing service or Tasks configuration. The destination is `skills/wolfpack-autonomy/SKILL.md` under the Pi agent directory (`PI_CODING_AGENT_DIR` or `~/.pi/agent`), Claude configuration directory (`CLAUDE_CONFIG_DIR` or `~/.claude`), or the shared Codex discovery root (`~/.agents`). Other harnesses may also discover skills in that shared root. Setup leaves linked or customized copies alone.
+
+Installation does not activate the mode. In an existing session, ask the agent: “Use wolfpack-autonomy for this assignment. If unavailable, run `wolfpack autonomy` and follow its output.” Running the command in a separate shell just prints the skill; it cannot alter another process's context.
+
+Opt-in changes follow-through, not permissions, budgets or human approvals. It does not itself create a Plan. A wake for an autonomous Plan reminds the owner how to recover missing instructions after compaction. The reminder is not user input and does not opt other Plans into autonomy.
+
+## Continuing in the terminal
+
+If **Agent did not respond after wake** is the only open decision, continue in the owning session through the Wolfpack terminal or `wolfpack attach`. Submit a short message such as “go” followed by Enter. **Skip step** is not a dismissal: it skips the step and its dependent steps.
+
+For one unambiguous active Plan with a live agent, Wolfpack can retire that inactivity reminder for the current attempt or a ready, approved, never-started safe step. It records the viewer submission, not the text. Typing alone, navigation, programmatic sends and automated wakes do not count. Ambiguous input, including complex terminal sequences, can leave the reminder open.
+
+The dashboard updates on its next refresh. This does not approve, start, finish, skip or retry work. Human decisions and approach limits remain in force. If the agent remains idle for another ten minutes, a new inactivity reminder can appear.
+
 ## Autonomous plans
 
 A finite request ends at its deliverable. For an ongoing outcome, the coordinator

@@ -6,8 +6,8 @@ import type { SessionListFact } from "../server/backend-contract.js";
 import type { ChildEventFlushResult, ContinuationPointer, ContinuationProvider, ParentObservation } from "../server/child-event-delivery.js";
 import { nextSessionFactMark, onProgramStatusChanged, onSessionTable, type ContinuationSessionSeed } from "../server/program-status-signal.js";
 import type { createSessionDeath } from "../server/session-death.js";
-import { ContinuationError, fitResolvedHistory, supersedeNoProgress, wakeNodeId, type Continuation, type WakeKey } from "./domain.js";
-import { CONTINUATION_LIMITS, evaluateContinuation, wakeAttempt, wakeStillCurrent, nextFutureWakeAt, type Evaluation, type EvaluationFacts, type OwnerFact } from "./evaluator.js";
+import { ContinuationError, fitResolvedHistory, resumeFromViewer, supersedeNoProgress, wakeNodeId, type Continuation, type WakeKey } from "./domain.js";
+import { CONTINUATION_LIMITS, continuationDue, evaluateContinuation, wakeAttempt, wakeStillCurrent, nextFutureWakeAt, type Evaluation, type EvaluationFacts, type OwnerFact } from "./evaluator.js";
 import type { ContinuationSession } from "./gateway.js";
 import { ContinuationStore } from "./store.js";
 
@@ -24,6 +24,7 @@ export interface ContinuationRuntimeOptions {
   store: ContinuationStore; sessions: Map<string, ContinuationSession>; sessionDeath: ReturnType<typeof createSessionDeath>;
   seed(id: string): Promise<ContinuationSessionSeed | undefined>;
   typedNotes(): boolean; lastViewerInputAt(id: string): number | undefined;
+  onViewerSubmission?(listener: (sessionId: string, startedAt: number) => void): () => void;
   flush(id: string): Promise<ChildEventFlushResult>; now?(): number; push?: ContinuationPush;
 }
 /** Event-driven owner of the wake ledger. No evaluation path can call the broker. */
@@ -63,6 +64,22 @@ export class ContinuationRuntime implements ContinuationProvider {
       },
       snapshot: () => ({ ...this.counters, ...(this.armedAt !== undefined && { timerAt: this.armedAt }) }),
     };
+    if (options.onViewerSubmission) this.stops.push(options.onViewerSubmission((owner, startedAt) => {
+      const target = options.store.viewerResumeTarget(owner);
+      if (!target || this.startupPending.has(target.id)) return;
+      const submittedAt = this.now();
+      this.enqueue(async () => {
+        const changed = await options.store.transact(target.id, record => {
+          if (this.disposed || this.dead.has(owner) || record.revision !== target.revision
+            || options.store.viewerResumeTarget(owner)?.id !== target.id) return false;
+          // Another due step or item is an equally plausible target.
+          const facts = this.facts(record);
+          if (!facts.owner.rootPresent || continuationDue(record, facts).length) return false;
+          return resumeFromViewer(record, startedAt, new Date(submittedAt).toISOString());
+        });
+        if (changed) this.evaluate(target.id);
+      });
+    }));
     this.stops.push(options.store.onUncertain((id, error) => {
       log.warn("continuation write uncertain; recovery scheduled", { id, error: errMsg(error) });
       this.recoverLater(id);
@@ -300,7 +317,7 @@ export class ContinuationRuntime implements ContinuationProvider {
         });
         for (const [key, preparation] of taken.preparations) this.prepared.set(key, preparation);
         this.publishEvaluation(taken.record, taken.evaluation);
-        pointers.push(...taken.ready);
+        for (const pointer of taken.ready) pointers.push(taken.record.autonomy ? { ...pointer, autonomous: true } : pointer);
       } catch (error) {
         this.recoverLater(indexed.record.id);
         log.warn("continuation preparation failed", { id: indexed.record.id, error: errMsg(error) });
