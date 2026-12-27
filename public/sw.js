@@ -57,6 +57,8 @@ const SHELL_CACHE = "wolfpack-shell-__WOLFPACK_ASSET_VERSION__";
 const SHELL_ASSETS = [
   "/",
   "/styles.css?v=__WOLFPACK_ASSET_VERSION__",
+  "/inbox.css?v=__WOLFPACK_ASSET_VERSION__",
+  "/inbox.bundle.js?v=__WOLFPACK_ASSET_VERSION__",
   "/sidebar-bootstrap.js?v=__WOLFPACK_ASSET_VERSION__",
   "/app.bundle.js?v=__WOLFPACK_ASSET_VERSION__",
   "/manifest.json",

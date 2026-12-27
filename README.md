@@ -84,7 +84,7 @@ To uninstall: `wolfpack uninstall --yes` (curl), `bunx --bun wolfpack-bridge@lat
 | sessions dying with the web server | broker-owned persistent PTYs |
 | managing one host at a time | trusted multi-machine session control |
 
-- **control agents while away from your desk** — check progress, spot sessions that need input, and reopen live terminals from a trusted phone or browser.
+- **triage work from the [Inbox](docs/first-session.md#catch-up-in-the-inbox)** — see requests, failures and unreviewed completions across machines, then inspect a session or open its terminal.
 - **use your phone as a real control surface** — install the PWA, use touch-friendly terminal controls, and optionally receive notifications.
 - **return to the same work on desktop** — move between the mobile session list, desktop terminal grid, and direct terminal attach without replacing the underlying session.
 - **use the agents you already run** — choose a built-in command or configure a custom command on `PATH` in **Settings → Agents**.

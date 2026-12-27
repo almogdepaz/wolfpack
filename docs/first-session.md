@@ -8,7 +8,7 @@ Open the printed local URL in a browser on the Wolfpack host. Use the verified T
 
 ## 2. start a new session
 
-Select **New session**. In the expanded Sessions view, the same action is the machine's `+` button.
+Select **New session** on the machine where you want to work. In the Inbox, look for the `+` beside the machine name.
 
 ## 3. choose a project
 
@@ -36,13 +36,24 @@ In a single terminal, scroll up to read earlier output. Select **↓ Latest** to
 
 ## 6. reopen the same session
 
-Return to **Sessions**, find the session name you chose, and reopen the same session. The terminal is a broker-owned PTY, so it remains available across browser navigation, browser reconnection, and Wolfpack server upgrades and restarts while that PTY is still running.
+Return to the **Inbox**, find the session name you chose, and reopen the same session. The terminal is a broker-owned PTY, so it remains available across browser navigation, browser reconnection, and Wolfpack server upgrades and restarts while that PTY is still running.
 
 This persistence is bounded: the session does not survive when you explicitly stop or kill it. Do not assume it survives a host reboot or another unsupported host lifecycle event.
 
+## catch up in the Inbox
+
+Start with **Needs you** for open Plan decisions, requests for input and failures. A session appears once, even when it needs both a reply and a decision. **Ready to review** separates new completions from idle sessions. The machine groups below still give you access to the rest of your sessions.
+
+- Check the machine as well as the session name. Two machines can have a session with the same name.
+- Select a request or completion to review it beside the list on a wide screen or in a sheet on a phone. **Inspect screen** shows a read-only snapshot. Neither action attaches to the terminal, sends input or marks a completion as seen.
+- Open the **Plan** to review what a decision permits and any available evidence. An agent report alone is not independent verification. Opening the Plan does not approve a step.
+- Choose **Open** to go straight to the terminal and reply. **Next** shows another request in the review pane. In the terminal, it switches to the named session only when you select it.
+
+Choose **Recent changes** (the clock on a phone) for a timeline of the latest status and output times Wolfpack observed. It is not a complete event log. A gap between timestamps does not show how long an agent worked or waited.
+
 ## 7. optional: reopen from your phone
 
-If setup verified remote access, open the verified Tailnet URL or scan setup's verified QR code on a trusted phone. Select the same session name to reopen its terminal.
+If setup verified remote access, open the verified Tailnet URL or scan setup's verified QR code on a trusted phone. Find the same session in the Inbox. If the row shows **Open**, use it to reopen the terminal directly.
 
 ![Wolfpack phone Sessions view showing persistent sessions available to reopen](assets/wolfpack-mobile-sessions.png)
 

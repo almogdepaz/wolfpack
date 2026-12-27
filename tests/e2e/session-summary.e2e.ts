@@ -41,8 +41,10 @@ test("Needs you includes an open continuation decision on a peer machine", async
   const filter = page.locator('#dashboard-session-filter [data-session-card-view="need"]');
   await expect(filter.locator(".n")).toHaveAttribute("data-count", "2");
   await filter.click();
-  const peerGroup = page.locator("#session-list .machine-group").filter({ has: page.getByRole("button", { name: "Collapse Summary peer" }) });
-  await expect(peerGroup.getByRole("button", { name: "View plan: 1 decision" })).toBeVisible();
+  const peerCard = page.locator("#session-list .needs-you .card").filter({ hasText: "remote-owner" });
+  await expect(peerCard.locator(".machine-chip")).toHaveText("Summary peer");
+  await expect(peerCard.getByRole("button", { name: "View plan: 1 decision" })).toBeVisible();
+  await expect(page.locator("#session-list .card")).toHaveCount(2);
 });
 
 for (const [sessions, machines, expected] of [
@@ -72,13 +74,13 @@ for (const width of [320, 390]) for (const sessionCount of [0, 2]) {
     await sessionsFixture(page, sessionCount);
     await page.goto(server.baseUrl);
     await expect(page.locator("#session-summary")).toHaveText(`${sessionCount} sessions across 1 machine · ${sessionCount ? 1 : 0} need you`);
-    await expect(page.locator("#session-list .machine-group:not(.needs-you) .card")).toHaveCount(sessionCount);
+    await expect(page.locator("#session-list .card")).toHaveCount(sessionCount);
     const heading = page.locator(".session-heading h1");
-    await expect(heading).toHaveText("Sessions");
+    await expect(heading).toHaveText("Inbox");
     // Role queries exclude display:none: the clipped heading must remain in AX.
-    await expect.soft(page.getByRole("heading", { name: "Sessions", exact: true, level: 1 })).toHaveCount(1);
+    await expect.soft(page.getByRole("heading", { name: "Inbox", exact: true, level: 1 })).toHaveCount(1);
     const headingTree = await page.locator(".session-heading").ariaSnapshot();
-    expect.soft(headingTree).toContain('heading "Sessions" [level=1]');
+    expect.soft(headingTree).toContain('heading "Inbox" [level=1]');
     await info.attach("heading-accessibility-tree", { body: headingTree, contentType: "text/plain" });
     await expect.soft(heading).toHaveCSS("position", "absolute");
     await expect.soft(heading).toHaveCSS("clip", "rect(0px, 0px, 0px, 0px)");
@@ -128,7 +130,7 @@ for (const width of [320, 390]) for (const sessionCount of [0, 2]) {
       return;
     }
     await search.fill("another");
-    const cards = page.locator("#session-list .machine-group:not(.needs-you) .card:visible");
+    const cards = page.locator("#session-list .card:visible");
     await expect(cards).toHaveCount(1);
     await expect(cards).toContainText("another-project");
     await expect(page.locator("#session-summary")).toHaveText("2 sessions across 1 machine · 1 need you");
@@ -149,11 +151,11 @@ for (const width of [320, 390]) for (const sessionCount of [0, 2]) {
   });
 }
 
-test("desktop retains its visible semantic Sessions heading and summary spacing", async ({ page }, info) => {
+test("desktop retains its visible semantic Inbox heading and summary spacing", async ({ page }, info) => {
   test.skip(info.project.name !== "desktop");
   await sessionsFixture(page);
   await page.goto(server.baseUrl);
-  const heading = page.getByRole("heading", { name: "Sessions", exact: true });
+  const heading = page.getByRole("heading", { name: "Inbox", exact: true });
   await expect(heading).toBeVisible();
   await expect(heading).toHaveCSS("font-size", "28px");
   await expect(heading).toHaveCSS("position", "static");
@@ -165,9 +167,9 @@ test("desktop retains its visible semantic Sessions heading and summary spacing"
   await page.screenshot({ path: info.outputPath("dashboard-desktop.png") });
 });
 
-test("dashboard receives the generated source-bound app and stylesheet", async ({ page }, info) => {
+test("dashboard receives the generated source-bound app, Inbox and stylesheets", async ({ page }, info) => {
   test.skip(info.project.name !== "desktop");
-  const files = ["app.bundle.js", "styles.css"];
+  const files = ["app.bundle.js", "inbox.bundle.js", "styles.css", "inbox.css"];
   const responses = files.map(file => page.waitForResponse(response => new URL(response.url()).pathname === `/${file}`));
   await page.goto(server.baseUrl);
   const bindings = [];

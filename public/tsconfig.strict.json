@@ -5,6 +5,7 @@
     "delegation-sessions.ts",
     "extension-loader.ts",
     "ghostty-prewarm-pool.ts",
+    "inbox.ts",
     "machine-group-preferences.ts",
     "machine-group-ui.ts",
     "picker-launch-flow.ts",

@@ -2488,7 +2488,20 @@ body:not(:has(#terminal-view.visible)) #workspace-restore,#workspace-restore[hid
 .session-inspector-dialog::backdrop { background: rgba(0,0,0,0.75); }
 .app-dialog { width: min(440px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); margin: auto; overflow: auto; border: 1px solid var(--border-strong); border-radius: var(--radius-lg); padding: 0; background: var(--bg-surface); color: var(--text-primary); font-family: inherit; box-shadow: 0 24px 80px rgba(0,0,0,0.55); }
 .app-dialog::backdrop { background: rgba(0,0,0,0.65); backdrop-filter: blur(4px); }
-.app-dialog.continuation-dialog { width: min(520px, calc(100vw - 24px)); overflow-wrap: anywhere; }
+.app-dialog.continuation-dialog { width: min(480px, 100vw); max-width: 100vw; overflow-wrap: anywhere; overscroll-behavior: contain; }
+@media (min-width: 1024px) {
+  .app-dialog.continuation-dialog { margin: 0 0 0 auto; height: 100dvh; max-height: 100dvh; border-radius: 0; border-width: 0 0 0 1px; }
+  .continuation-dialog::backdrop { background: rgba(0,0,0,.22); backdrop-filter: none; }
+}
+@media (max-width: 520px) {
+  .app-dialog.continuation-dialog { margin: auto 0 0; max-height: calc(100dvh - max(12px, env(safe-area-inset-top))); border-radius: var(--radius-lg) var(--radius-lg) 0 0; padding-bottom: env(safe-area-inset-bottom); }
+  .continuation-dialog .continuation-records { padding-inline: 12px; }
+}
+.continuation-target { font: 13px/1.5 var(--font-ui); text-wrap: pretty; }
+.continuation-brief { display: grid; gap: 6px; margin-top: 8px; font: 14px/1.5 var(--font-ui); }
+.continuation-evidence { margin-top: 4px; padding-top: 10px; border-top: 1px solid var(--attn-line); font-size: 13px; }
+.continuation-evidence strong { display: block; color: var(--text-primary); font-weight: 600; }
+.continuation-evidence p { padding-top: 4px; }
 .continuation-header { position: sticky; z-index: 1; top: 0; display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 0 12px; padding: 12px 20px; background: var(--bg-surface); border-bottom: 1px solid var(--border); }
 .continuation-close { width: 44px; height: 44px; border: 0; border-radius: var(--radius-md); color: var(--text-secondary); background: transparent; font: 24px/1 var(--font-ui); cursor: pointer; }
 .continuation-close:hover { background: var(--bg-hover); }
@@ -2532,6 +2545,7 @@ body:not(:has(#terminal-view.visible)) #workspace-restore,#workspace-restore[hid
 .continuation-ids code { display: block; padding-top: 4px; user-select: all; font: 11px/1.5 var(--font-mono); }
 .continuation-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-start; margin-top: 12px; }
 .continuation-actions .organization-secondary { min-width: 0; }
+.continuation-actions > button { flex: 1 auto; }
 .continuation-actions .organization-secondary.continuation-primary { border-color: var(--accent); background: var(--accent); color: var(--accent-on); }
 .continuation-actions .organization-secondary.continuation-destructive { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 40%, transparent); background: var(--danger-tint); }
 .continuation-more summary { cursor: pointer; padding: 14px 8px; min-height: 44px; color: var(--text-secondary); font: 600 12px/16px var(--font-ui); }
@@ -2841,9 +2855,6 @@ body > header { height: 52px; min-height: 52px; }
 .needs-you .card-name { flex-wrap: wrap; }
 .needs-you .card-name-text { flex: 0 1 auto; }
 .machine-chip { display: inline-block; max-width: 140px; padding: 2px 7px; border-radius: 6px; background: var(--surface-3); color: var(--text-3); font: 500 11px var(--font-ui); overflow: hidden; text-overflow: ellipsis; vertical-align: middle; }
-.machine-group .card.pinned-duplicate { opacity: .6; }
-/* Mute the duplicate's frame without dimming an enabled continuation badge. */
-.machine-group .card.pinned-duplicate:has(.continuation-badge) { opacity: 1; border-color: var(--border); background: var(--bg-inset); }
 .machine-header { background: transparent; border: 0; color: var(--text-4); font: 600 11px var(--font-ui); text-transform: uppercase; letter-spacing: .06em; padding: 12px 4px 8px; }
 .machine-header .dot { width: 7px; height: 7px; }
 /* Reserve separator space on the first row too, so identical row content has equal height. */

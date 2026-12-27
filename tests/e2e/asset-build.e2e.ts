@@ -8,14 +8,20 @@ test.beforeAll(async () => { server = await startTestServer(); });
 test.afterAll(async () => { await server?.close(); });
 
 for (const mode of ["normal", "reduced-motion", "forced-colors"] as const) test(`canonical stylesheet preserves cascade, animations and accessibility (${mode})`, async ({ page, context }, testInfo) => {
-  const reference = readFileSync(process.env.WOLFPACK_STYLES_REFERENCE ?? new URL("../../src/browser/styles.css", import.meta.url), "utf8");
-  const shipped = readFileSync(new URL("../../public/styles.css", import.meta.url), "utf8");
+  const styles = ["styles.css", "inbox.css"];
+  const reference = styles.map(file => readFileSync(
+    file === "styles.css" && process.env.WOLFPACK_STYLES_REFERENCE || new URL(`../../src/browser/${file}`, import.meta.url), "utf8",
+  )).join("\n");
+  const payloads = styles.map(file => readFileSync(new URL(`../../public/${file}`, import.meta.url), "utf8"));
+  const shipped = payloads.join("\n");
   const media = { reducedMotion: mode === "reduced-motion" ? "reduce" as const : "no-preference" as const, forcedColors: mode === "forced-colors" ? "active" as const : "none" as const };
   await page.emulateMedia(media);
-  const response = page.waitForResponse(response => new URL(response.url()).pathname === "/styles.css");
+  const responses = styles.map(file => page.waitForResponse(response => new URL(response.url()).pathname === `/${file}`));
   await page.goto(server.baseUrl);
-  const received = await (await response).body();
-  expect(createHash("sha256").update(received).digest("hex")).toBe(createHash("sha256").update(shipped).digest("hex"));
+  for (const [index, response] of (await Promise.all(responses)).entries()) {
+    const received = await response.body();
+    expect(createHash("sha256").update(received).digest("hex")).toBe(createHash("sha256").update(payloads[index]!).digest("hex"));
+  }
   await expect(page.locator(".card").first()).toBeVisible();
   await page.evaluate(() => document.fonts.ready);
   const compare = async (surface: string) => {

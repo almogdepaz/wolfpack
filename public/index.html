@@ -37,6 +37,8 @@
     <meta name="twitter:description" content="Wolfpack is a self-hosted control room for persistent coding-agent terminals on your own machines." />
     <title>Wolfpack — AI agent terminal dashboard</title>
     <link rel="stylesheet" href="/styles.css?v=__WOLFPACK_ASSET_VERSION__" />
+    <link rel="stylesheet" href="/inbox.css?v=__WOLFPACK_ASSET_VERSION__" />
+    <meta name="wolfpack-inbox-src" content="/inbox.bundle.js?v=__WOLFPACK_ASSET_VERSION__" />
     <meta name="wolfpack-plan-src" content="/plan.bundle.js?v=__WOLFPACK_ASSET_VERSION__" />
     <meta name="wolfpack-wasm-src" content="/ghostty-vt.wasm?v=__WOLFPACK_ASSET_VERSION__" />
     <meta name="wolfpack-ghostty-src" content="/ghostty-web.bundle.js?v=__WOLFPACK_ASSET_VERSION__" />
@@ -46,7 +48,7 @@
     <header class="glass">
       <div class="header-left">
         <button class="back-btn" id="back-btn" type="button">← Back</button>
-        <button id="session-chip" type="button" aria-label="Switch session" aria-expanded="false" aria-controls="session-drawer"><span id="chip-label"></span><span class="chip-chevron" aria-hidden="true">&#9660;</span><span class="chip-handle" aria-hidden="true"></span></button>
+        <button id="session-chip" type="button" aria-label="Switch session" aria-expanded="false" aria-controls="session-drawer" aria-describedby="chip-label header-machine-label"><span class="chip-identity"><span id="chip-label"></span><span id="header-machine-label" class="machine-label"></span></span><span class="chip-chevron" aria-hidden="true">&#9660;</span><span class="chip-handle" aria-hidden="true"></span></button>
       </div>
       <div class="header-center" id="header-center">
         <div class="flex-row">
@@ -55,7 +57,7 @@
         </div>
       </div>
       <div class="header-right">
-        <div id="header-machine-label" class="machine-label"></div>
+        <button id="inbox-mobile" type="button" aria-label="Review this session and the next request" title="Review" hidden><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 13 6 5h12l2 8v6H4zM4 13h5l1 2h4l1-2h5"/></svg></button>
         <button id="workspace-restore" class="settings-gear icon-btn" type="button" aria-expanded="false" aria-controls="workspace-context-region" aria-label="Changes" title="Changes and context" hidden><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg></button>
         <button class="settings-gear icon-btn" id="gear-btn" type="button" aria-label="Settings" title="Settings"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10M14 4v6M6 14v6"/></svg></button>
       </div>
@@ -136,15 +138,20 @@
         </div>
       </div>
       <div id="session-dashboard-controls" class="session-chooser-controls">
-        <div class="session-heading"><h1 class="visually-hidden">Sessions</h1><p id="session-summary"></p></div>
+        <div class="session-heading"><h1 class="visually-hidden">Inbox</h1><p id="session-summary"></p></div>
+        <button id="inbox-recent" type="button" title="Recent changes" hidden><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><span>Recent changes</span></button>
         <div id="dashboard-session-filter"></div>
         <details class="mobile-session-search"><summary aria-label="Search sessions"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="6"/><path d="m15 15 5 5"/></svg></summary><label class="session-search"><input type="search" id="mobile-search" aria-label="Search sessions" placeholder="Search sessions"></label></details>
       </div>
       <div id="dashboard-search-status" class="session-search-status" role="status"></div>
-      <div id="session-list" class="list"></div>
+      <div id="inbox-layout">
+        <div id="session-list" class="list"></div>
+        <aside id="inbox-detail" aria-label="Session details" hidden></aside>
+      </div>
     </div>
     <p id="session-order-instructions" class="visually-hidden">Drag the card to reorder it within its attention tier, or press Alt with an up or down arrow. Delegation trees move together.</p>
     <div id="session-order-status" class="visually-hidden" role="status" aria-live="polite"></div>
+    <div id="inbox-status" class="visually-hidden" role="status" aria-live="polite"></div>
 
     <!-- Project picker view -->
     <div id="projects-view" class="view" role="region" aria-label="Projects" aria-hidden="true" inert>
@@ -442,6 +449,13 @@
 
     <!-- Terminal view -->
     <div id="terminal-view" class="view" role="region" aria-label="Terminal" aria-hidden="true" inert>
+      <div id="inbox-bar" role="group" aria-label="Attention">
+        <button id="inbox-home" type="button">Inbox <b></b></button>
+        <span id="inbox-now"></span>
+        <span id="inbox-plan"></span>
+        <button id="inbox-review" type="button" hidden>Review</button>
+        <button id="inbox-next" type="button" hidden><span>Next</span> <strong></strong> <small></small></button>
+      </div>
       <div
         id="conn-status"
         class="conn-status"
@@ -507,7 +521,7 @@
     </main><!-- /view-container -->
     <div id="mobile-discover-status" class="discover-status" role="status" aria-live="polite" hidden></div>
     <nav id="mobile-tab-bar" aria-label="Main navigation">
-      <button type="button" id="mobile-sessions"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="m7 9 3 3-3 3m6 0h4"/></svg>Sessions</button>
+      <button type="button" id="mobile-sessions"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="m7 9 3 3-3 3m6 0h4"/></svg>Inbox</button>
       <button type="button" id="mobile-discover" aria-label="Discover Tailnet" aria-describedby="mobile-discover-status" aria-busy="false"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><path d="m12 12 7-7"/></svg>Discover</button>
       <a id="mobile-settings" href="#settings-terminal"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10m4 0h2M4 17h2m4 0h10M14 4v6M6 14v6"/></svg>Settings</a>
     </nav>

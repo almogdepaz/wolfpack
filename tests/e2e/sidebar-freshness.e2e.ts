@@ -66,6 +66,23 @@ test("background peer 401 cannot prompt or stall healthy local refresh", async (
   await expect(page.getByRole("button", { name: "Open another-project", exact: true })).toHaveCount(0, { timeout: 7_000 });
 });
 
+test("an automatic Inbox preview cannot prompt for credentials", async ({ page }, info) => {
+  test.skip(info.project.name !== "desktop", "automatic preview is desktop only");
+  await isolate(page);
+  const sessionId = "8e069250-9d35-4565-ac03-10b969cd98ab";
+  const sessions = [{ name: "waiting", identity: { wolfpackSessionId: sessionId }, runtimeState: {
+    state: "needs-input", authority: "manifest", source: "local-manifest", freshness: "fresh", stale: false,
+  } }];
+  await page.route(`${server.baseUrl}/api/sessions`, route => route.fulfill(json({ sessions })));
+  const snapshot = `${server.baseUrl}/api/session-control/snapshot?sessionId=${sessionId}`;
+  await page.route(snapshot, route => route.fulfill(json({ error: "token required" }, 401)));
+  const denied = page.waitForResponse(snapshot);
+  await page.goto(server.baseUrl);
+  expect((await denied).status()).toBe(401);
+  await expect(page.locator("#inbox-detail")).toContainText("Screen preview unavailable");
+  await expect(page.locator("#app-dialog")).not.toBeVisible();
+});
+
 test("open mobile drawer reconciles while terminal remains active", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await isolate(page);
@@ -549,19 +566,19 @@ for (const surface of ["main", "sidebar"] as const) {
     await page.goto(server.baseUrl);
     if (surface === "sidebar") await collapseInitialSessionMenu(page);
     const list = page.locator(surface === "main" ? "#session-list" : "#sidebar-session-list");
-    const copies = surface === "main" ? 2 : 1;
+    // Promotion moves a card; the machine inventory must not retain another copy.
     const local = list.locator(".card-preview", { hasText: preview });
     const peer = list.locator(".card-preview", { hasText: "peer only" });
-    await expect(local).toHaveCount(copies);
-    await expect(peer).toHaveCount(copies);
+    await expect(local).toHaveCount(1);
+    await expect(peer).toHaveCount(1);
     if (isMobile) await page.locator(".mobile-session-search summary").click();
     await page.locator(isMobile ? "#mobile-search" : surface === "main" ? "#dashboard-search" : "#sidebar-search").fill("literal");
     await expect(list.locator(".card:visible")).toHaveCount(0);
-    const original = await local.first().elementHandle();
+    const original = await local.elementHandle();
     preview = "<b>literal</b> & updated";
     await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
-    await expect(list.locator(".card-preview:visible")).toHaveText(Array(copies).fill(preview));
-    await expect(peer).toHaveCount(copies);
+    await expect(list.locator(".card-preview:visible")).toHaveText([preview]);
+    await expect(peer).toHaveCount(1);
     expect(await original.evaluate(node => node.isConnected)).toBe(true);
   });
 

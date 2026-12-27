@@ -80,7 +80,7 @@ for (const width of [320, 375, 390]) test(`mobile Discover shows pending, ready,
   await expect(page.locator('#session-list .card').first()).toBeVisible();
   await capture(page, info, 'before');
   const nav = page.getByRole('navigation', { name: 'Main navigation', exact: true });
-  expect(await nav.locator(':scope > *').allTextContents()).toEqual(['Sessions', 'Discover', 'Settings']);
+  expect(await nav.locator(':scope > *').allTextContents()).toEqual(['Inbox', 'Discover', 'Settings']);
   const discover = nav.getByRole('button', { name: 'Discover Tailnet', exact: true });
   const status = page.locator('#mobile-discover-status');
   await expect(discover.locator('svg')).toHaveCSS('width', '24px');

@@ -1,0 +1,150 @@
+/* Inbox: attention rows, the session brief, recent changes and the terminal bar. Loaded after styles.css. */
+:root { --review: #8ec5ff; }
+
+/* The wrapper changes layout only while a brief is beside the list. */
+#inbox-layout { display: contents; }
+#inbox-detail[hidden], #inbox-dialog:not([open]), #inbox-recent[hidden], #inbox-mobile[hidden],
+#inbox-bar [hidden], #inbox-bar :empty { display: none; }
+
+#inbox-recent, .card-terminal, #inbox-bar button, .brief-head button, .brief-actions button, .brief-related li > button:not(.brief-link), .brief-next {
+  min-height: 36px; padding: 0 12px; border: 1px solid var(--hairline-strong); border-radius: 9px;
+  background: var(--surface-2); color: var(--text-1); font: 500 13px var(--font-ui); cursor: pointer;
+}
+#inbox-recent:hover, .card-terminal:hover, #inbox-bar button:hover, .brief-head button:hover, .brief-actions button:not(.primary):hover,
+.brief-related button:hover, .brief-next:hover { background: var(--surface-3); }
+
+/* ── Attention rows ── */
+#inbox-recent { display: inline-flex; align-items: center; justify-content: center; gap: 7px; }
+.dot.blue { background: var(--review); }
+.ready-review .needs-you-header { color: var(--review); }
+.attention .card-info { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 12px; align-items: center; }
+.attention .card-name { grid-area: 1 / 1; min-width: 0; flex-wrap: wrap; }
+.attention .card-name-text { flex: 0 1 auto; }
+.attention .card-age { grid-area: 1 / 2; justify-self: end; color: var(--text-3); font: 400 12px var(--font-ui); font-variant-numeric: tabular-nums; }
+.attention .card-preview { grid-area: 2 / 1; min-width: 0; }
+.attention .card-meta { grid-area: 2 / 2; justify-content: flex-end; margin: 0; }
+/* Model, cost and "changed since review" stay in the inventory and the brief. */
+.attention .card-meta > :not(.status, .continuation-badge) { display: none; }
+.attention .status { margin: 0; padding-right: 0; }
+/* A waiting decision outranks whatever its agent is doing. */
+.attention .status:has(+ .continuation-badge[data-state="needs_decision"]) { display: none; }
+.attention .machine-chip { max-width: 180px; white-space: nowrap; }
+.attention .card:has(.card-open[aria-current]) { background: var(--surface-3); box-shadow: inset 3px 0 0 var(--accent); }
+/* Above the row-wide review button. */
+.card-terminal { position: relative; z-index: 2; flex: none; }
+.inventory-heading { grid-column: 1 / -1; margin: 8px 4px -16px; color: var(--text-1); font: 600 17px var(--font-ui); }
+/* Every session of this machine is listed above. */
+#session-list .machine-group-body:empty { display: none; }
+
+/* ── Brief and recent changes ── */
+#inbox-detail, #inbox-dialog { color: var(--text-2); font: 400 14px/1.5 var(--font-ui); overflow-wrap: anywhere; }
+#inbox-dialog {
+  flex-direction: column; width: min(480px, 100vw); max-width: 100vw; height: 100dvh; max-height: 100dvh; margin: 0 0 0 auto;
+  padding: 0; border: 0; border-left: 1px solid var(--hairline-strong); background: #111512; overscroll-behavior: contain;
+}
+#inbox-dialog[open] { display: flex; }
+#inbox-dialog::backdrop { background: rgba(0, 0, 0, .4); }
+.brief-head { display: flex; align-items: flex-start; gap: 10px; padding: 18px 18px 14px; border-bottom: 1px solid var(--hairline); }
+.brief-head > div { flex: 1; min-width: 0; }
+.brief-head h2 { margin: 0; color: var(--text-1); font: 600 20px/1.25 var(--font-ui); letter-spacing: -.01em; outline: none; }
+.brief-head p { margin: 3px 0 0; color: var(--text-3); font-size: 13px; }
+.brief-head .brief-kind { margin: 0 0 4px; font-weight: 600; }
+.brief-head .brief-close { width: 36px; padding: 0; font-size: 20px; line-height: 1; }
+.brief-kind[data-kind="decision"], .brief-kind[data-kind="input"] { color: var(--attn); }
+.brief-kind[data-kind="failure"] { color: var(--danger); }
+.brief-kind[data-kind="review"] { color: var(--review); }
+.brief-body { flex: 1; min-height: 0; overflow: auto; padding: 16px 18px; }
+.brief-body p { margin: 0; }
+.brief-body h3 { margin: 22px 0 6px; color: var(--text-1); font: 600 13px var(--font-ui); }
+.brief-body .brief-why { color: var(--text-1); }
+.brief-body .brief-goal { margin-top: 8px; }
+.brief-goal span { color: var(--text-3); }
+.brief-body .brief-note { color: var(--text-3); font-size: 12px; }
+.brief-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+.brief-actions .primary { border-color: var(--accent); background: var(--accent); color: var(--accent-on); font-weight: 600; }
+.brief-actions .continuation-badge { min-height: 36px; margin: 0; padding: 0 12px; border-radius: 9px; font-size: 13px; }
+.brief-actions .continuation-badge[data-state="needs_decision"]::before { content: "Plan: "; }
+.brief-actions .continuation-badge[data-state="needs_decision"]:first-child { box-shadow: inset 0 0 0 1px var(--attn); }
+.brief-actions button:disabled { opacity: .5; cursor: default; }
+.brief-preview pre {
+  max-height: 300px; margin: 6px 0 0; padding: 10px 12px; overflow: auto; border: 1px solid var(--hairline); border-radius: 10px;
+  background: rgba(0, 0, 0, .35); color: var(--text-1); font: 12px/1.5 var(--font-mono); white-space: pre-wrap;
+}
+.brief-related { margin: 0; padding: 0; list-style: none; }
+.brief-related li { display: flex; align-items: center; gap: 8px; border-top: 1px solid var(--hairline); }
+.brief-related li:first-child { border-top: 0; }
+.brief-link { flex: 1; min-width: 0; min-height: 44px; padding: 8px 6px; border: 0; border-radius: 8px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.brief-link strong { display: block; color: var(--text-1); font-weight: 600; }
+.brief-link small { display: block; font-size: 12px; }
+.brief-link small:not(.brief-kind) { color: var(--text-3); }
+#inbox-detail > footer, #inbox-dialog > footer { padding: 12px 18px max(12px, env(safe-area-inset-bottom)); border-top: 1px solid var(--hairline); }
+.brief-next { width: 100%; padding: 8px 12px; text-align: left; }
+.brief-next span, .brief-next small { display: block; }
+.brief-next small { margin-top: 2px; color: var(--text-3); font-size: 12px; }
+
+/* ── Terminal bar. Its height never follows its content: a change would resize the PTY. ── */
+#inbox-bar {
+  display: flex; flex: none; align-items: center; gap: 8px; box-sizing: border-box; height: 44px; padding: 0 12px; overflow: hidden;
+  border-bottom: 1px solid var(--hairline); color: var(--text-3); font: 400 13px var(--font-ui); white-space: nowrap;
+}
+#inbox-bar button { flex: none; min-height: 32px; }
+#inbox-bar b { color: var(--attn); font-weight: 600; font-variant-numeric: tabular-nums; }
+#inbox-now { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+#inbox-now[data-kind="decision"], #inbox-now[data-kind="input"] { color: var(--attn); }
+#inbox-now[data-kind="failure"] { color: var(--danger); }
+#inbox-bar .continuation-badge { min-height: 32px; margin: 0; }
+#inbox-bar #inbox-next { display: flex; flex: 0 1 auto; align-items: center; gap: 6px; min-width: 0; max-width: 45%; }
+#inbox-bar #inbox-next[hidden] { display: none; }
+#inbox-next strong { overflow: hidden; text-overflow: ellipsis; }
+#inbox-next span, #inbox-next small { flex: none; color: var(--text-3); font-size: 12px; }
+#inbox-next small { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; }
+
+@media (pointer: coarse) {
+  #inbox-bar { height: 52px; }
+  #inbox-recent, .card-terminal, #inbox-bar button, .brief-head button, .brief-actions button, .brief-related li > button:not(.brief-link),
+  .brief-actions .continuation-badge, #inbox-bar .continuation-badge { min-height: 44px; }
+  .brief-head .brief-close { width: 44px; }
+}
+@media (min-width: 769px) {
+  #inbox-mobile { display: none; }
+  .attention { grid-column: 1 / -1; }
+  .attention .card { padding-block: 9px; }
+}
+@media (min-width: 1100px) {
+  #inbox-layout.with-detail { display: flex; flex: 1; min-height: 0; width: 100%; max-width: 1296px; margin: 0 auto; }
+  body.sessions-expanded #sessions-view .with-detail #session-list { grid-template-columns: minmax(0, 1fr); align-content: start; padding-right: 24px; }
+  #inbox-detail:not([hidden]) {
+    display: flex; flex: none; flex-direction: column; width: clamp(380px, 36%, 460px); margin: 16px 48px 28px 0; min-height: 0;
+    border: 1px solid var(--hairline-strong); border-radius: 14px; background: var(--surface-1); overflow: hidden;
+  }
+}
+@media (max-width: 768px) {
+  #inbox-bar { display: none; }
+  /* A 44px target in the 36px row that the summary shares with search. */
+  #inbox-recent { width: 44px; min-height: 44px; margin: -4px -12px -4px 0; padding: 0; border: 0; background: none; }
+  #inbox-recent span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  body:not(:has(#terminal-view.visible)) #inbox-mobile { display: none; }
+  #session-chip { max-width: min(200px, calc(100vw - 198px)); min-height: 44px; padding: 4px; }
+  .chip-identity { min-width: 0; text-align: left; }
+  #chip-label { display: block; }
+  #chip-label, #header-machine-label { overflow: hidden; text-overflow: ellipsis; }
+  #header-machine-label { font-size: 11px; color: var(--text-2); letter-spacing: normal; text-transform: none; }
+  #inbox-mobile svg { width: 22px; height: 22px; }
+  #inbox-mobile { display: flex; align-items: center; justify-content: center; width: 44px; height: 44px; padding: 0; border: 0; background: none; color: var(--text-2); }
+  #inbox-dialog { width: 100vw; height: fit-content; max-height: calc(100dvh - max(12px, env(safe-area-inset-top))); margin: auto 0 0; border: 0; border-top: 1px solid var(--hairline-strong); border-radius: 16px 16px 0 0; }
+  /* Name, machine and request matter most in a narrow row. The brief names the agent. */
+  .attention .card > .harness-icon { display: none; }
+  /* Two rows of controls keep every target 44px and leave the text most of the width. */
+  .attention .card:not([hidden]) { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 0; padding: 6px 6px 6px 12px; }
+  .attention .card-info { grid-area: 1 / 1 / 3 / 2; align-self: center; column-gap: 8px; padding-right: 6px; }
+  .attention .organize-btn { grid-area: 1 / 2; }
+  .attention .kill-btn { grid-area: 1 / 3; }
+  .card-terminal { grid-area: 2 / 2 / 3 / 4; }
+  .attention .card-name { gap: 2px 6px; }
+  .attention .card-name-text { flex-basis: auto; }
+  .attention .machine-chip { max-width: 112px; }
+  .attention .card-preview { grid-column: 1 / -1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .inventory-heading { margin-bottom: 0; }
+  .attention .card-meta { grid-area: 3 / 1 / auto / -1; justify-content: flex-start; }
+  .attention .card-meta .status { margin-left: 0; }
+}

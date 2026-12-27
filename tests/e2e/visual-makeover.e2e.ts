@@ -63,7 +63,7 @@ test("machine names stay quiet and the labelled session action keeps its existin
   expect(buttonBox.width).toBeGreaterThan(buttonBox.height);
   if (testInfo.project.name !== "desktop") {
     expect(buttonBox.height).toBeGreaterThanOrEqual(44);
-    await expect(page.locator(".session-heading h1")).toHaveText("Sessions");
+    await expect(page.locator(".session-heading h1")).toHaveText("Inbox");
   }
   await add.click();
   await expect(page.locator("#projects-view")).toHaveClass(/visible/);

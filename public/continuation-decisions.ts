@@ -1,8 +1,9 @@
 import type { AcceptanceGate } from "../src/continuation/autonomy";
 import { continuationBranch } from "../src/continuation/branch";
-import type { Continuation, Decision, StepStatus } from "../src/continuation/domain";
+import type { Continuation, ContinuationStep, Decision, Outcome, StepStatus } from "../src/continuation/domain";
 import { continuationApprovalTarget, DECISION_ACTIONS, MAX_GATE_LIMIT, MAX_RECOVERIES } from "../src/continuation-actions";
 import type { showAppDialog as confirmDialog } from "./app-dialog";
+import type { DelegationSessionLike } from "./delegation-sessions";
 
 type Request = (path: string, options: RequestInit | undefined, machine: string) => Promise<unknown>;
 export const reasonLabels: Readonly<Record<string, string>> = {
@@ -69,7 +70,7 @@ function gateProgress(gate: AcceptanceGate): HTMLElement {
 }
 
 // Decisions come before progress so the next action is never below a long step list.
-function recordSection(record: Continuation, open: Decision[], cards: HTMLElement[], multiple: boolean): HTMLElement {
+function recordSection(record: Continuation, open: Decision[], cards: HTMLElement[], multiple: boolean, target: string): HTMLElement {
   const group = element("section", "continuation-record");
   const { steps } = record;
   const finished = steps.filter(step => step.status === "succeeded" || step.status === "skipped").length;
@@ -82,7 +83,7 @@ function recordSection(record: Continuation, open: Decision[], cards: HTMLElemen
     steps.length ? `${finished} of ${steps.length} done${skipped ? ` · ${skipped} skipped` : ""}`
       : "No steps yet");
   if (multiple) group.append(element("h3", "", record.goal || record.id));
-  group.append(count);
+  group.append(element("p", "continuation-target", target), count);
   if (steps.length) {
     const bar = element("div", "continuation-bar");
     bar.setAttribute("aria-hidden", "true");
@@ -136,6 +137,46 @@ function cliAction(command: string, label: string, primary: boolean, beginStatus
   return block;
 }
 
+// References can contain credentials or local paths. Report their presence, not their contents.
+function reportLabel(outcome: Outcome | NonNullable<ContinuationStep["outcome"]>): string {
+  const attachment = "digest" in outcome && outcome.digest ? " · digest recorded"
+    : "ref" in outcome && outcome.ref ? " · reference only" : "";
+  return `${outcome.status} · reported by ${outcome.by}${attachment}`;
+}
+
+function evidence(record: Continuation, decision: Decision, step?: ContinuationStep): HTMLElement {
+  const block = element("div", "continuation-evidence");
+  const label = element("strong", "", "Evidence · unverified");
+  block.append(label);
+  if (decision.reports?.length) {
+    // Numbered from 0 to match the CLI's --report-index.
+    const reports = element("ol", "continuation-reports");
+    reports.start = 0;
+    reports.setAttribute("aria-label", "Reports");
+    for (const report of decision.reports) reports.append(element("li", "", reportLabel(report)));
+    block.append(reports);
+  } else {
+    // A plan's other successes are not evidence for an unrelated step.
+    for (const node of [...record.steps, ...(record.items ?? [])]) {
+      const relevant = decision.scope.kind === "record" || decision.scope.id === node.id
+        || step?.after?.includes(node.id) || step?.background === node.id;
+      if (!node.outcome || !relevant) continue;
+      block.append(element("p", "", `${"title" in node ? node.title : node.id}: ${reportLabel(node.outcome)}`));
+    }
+    if (!label.nextSibling) label.textContent = "Evidence · no reports for this decision";
+  }
+  return block;
+}
+
+const effects: Readonly<Record<string, string>> = {
+  approve: "Approval permits this step but does not start it. Other requirements still apply.",
+  reject: "Reject skips this step and its dependents.",
+  resume: "Resume activates the plan without granting approval.",
+  retry: "Retry resets the step to pending. Another attempt may repeat its effects.",
+  retry_wake: "Wake again allows another wake attempt. It does not retry the work.",
+  clear: "Clear removes the outcome and resets its consumption status.",
+  replace_owner: "Replacing the owner transfers the plan to another session.",
+};
 type Decide = (action: string, context: string, control: HTMLButtonElement) => Promise<void>;
 function decisionCard(record: Continuation, decision: Decision, decide: Decide, beginStatus: BeginStatus, multiple: boolean): HTMLElement {
   const card = element("article", "continuation-card");
@@ -151,14 +192,11 @@ function decisionCard(record: Continuation, decision: Decision, decide: Decide, 
   else if (decision.question || !wholeRecord) card.append(element("p", "continuation-subject", decision.question ?? subject));
   if (decision.question && !wholeRecord) card.append(element("p", "continuation-about", step ? `Step: ${subject}` : subject));
   if (decision.detail) card.append(element("p", "continuation-hint", detailHints[decision.detail] ?? ""));
-  if (decision.reports?.length) {
-    // Numbered from 0 to match the CLI's --report-index.
-    const reports = element("ol", "continuation-reports");
-    reports.start = 0;
-    reports.setAttribute("aria-label", "Reports");
-    for (const report of decision.reports) reports.append(element("li", "", `${report.status} · reported by ${report.by}`));
-    card.append(reports);
-  }
+  const dependents = !gate && decision.scope.id ? continuationBranch(record.steps, decision.scope.id).filter(node => node.id !== decision.scope.id) : [];
+  const titles = dependents.slice(0, 4).map(node => node.title);
+  if (titles.length < dependents.length) titles.push(`${dependents.length - titles.length} more`);
+  const downstream = titles.join(", ");
+  const brief = element("div", "continuation-brief");
   const actions = element("div", "continuation-actions");
   const controls: HTMLElement[] = [];
   // Authority and order come from the shared matrix. The first eligible action is primary.
@@ -170,6 +208,7 @@ function decisionCard(record: Continuation, decision: Decision, decide: Decide, 
     const approval = action === "approve" ? continuationApprovalTarget(record.steps, decision.scope) : undefined;
     if (approval?.kind === "unavailable") continue;
     const extra = action === "replace_owner" ? "--new-owner <uuid>" : action === "accept" ? "--report-index <n>" : approval?.kind === "requires_step" ? "--step <id>" : "";
+    if (effects[action] && approval?.kind !== "requires_step") brief.append(element("p", "", effects[action]));
     const label = actionLabels[action];
     const primary = controls.length === 0;
     if (extra) {
@@ -188,11 +227,9 @@ function decisionCard(record: Continuation, decision: Decision, decide: Decide, 
           context = `${gate.criterion} (${scope}). ${effect} Independent gates are unchanged.`;
         }
         if (action === "abandon") context += ` This ends the whole plan: ${record.goal || record.id}.`;
+        if (action === "approve") context += ` ${effects.approve}`;
         if ((action === "reject" || action === "skip") && step) {
-          const dependents = continuationBranch(record.steps, step.id).filter(node => node.id !== step.id);
-          const titles = dependents.slice(0, 4).map(node => node.title);
-          if (titles.length < dependents.length) titles.push(`${dependents.length - titles.length} more`);
-          context += " Skips this step." + (titles.length ? ` Also skips dependent steps: ${titles.join(", ")}.` : "");
+          context += " Skips this step." + (downstream ? ` Also skips dependent steps: ${downstream}.` : "");
         }
         return decide(action, context, control);
       };
@@ -209,17 +246,29 @@ function decisionCard(record: Continuation, decision: Decision, decide: Decide, 
   actions.append(...controls);
   const ids = element("details", "continuation-ids");
   ids.append(element("summary", "", "Details"), element("code", "", `record ${record.id} · decision ${decision.id} · ${scope} · ${decision.reason}`));
-  card.append(actions, ids);
+  if (downstream) brief.append(element("p", "", `Downstream: ${downstream}`));
+  if (gate) brief.append(element("p", "", gate.approaches.length ? "Approach evidence is reported, not independently verified." : "Evidence · no approach history"));
+  else brief.append(evidence(record, decision, step));
+  card.append(brief, actions, ids);
   return card;
 }
 
-/** Uses the selected machine's authenticated transport, without a session identity. */
+export type PlanRefresh = (sessions: readonly (DelegationSessionLike & { machineUrl: string })[]) => void;
+
+type PlanGroup = {
+  machine: { name: string };
+  sessions: readonly { name: string; identity?: { wolfpackSessionId?: string } }[];
+};
+
+/** The group supplies display names only. Route and owner stay pinned to the invoker. */
 export function showPlan(
   invoker: HTMLButtonElement, request: Request, showAppDialog: typeof confirmDialog,
-  registerRefresh: (reload: () => void) => void,
+  group?: PlanGroup, registerRefresh?: (refresh: PlanRefresh | undefined) => void,
 ): Promise<void> {
   return new Promise(resolve => {
     const machine = invoker.dataset.machine ?? "";
+    const sessionId = invoker.dataset.sessionId;
+    const machineName = group?.machine.name || (machine && machine !== "local" ? "remote machine" : "local machine");
     const ids = (invoker.dataset.continuationRecords ?? "").split(",").filter(Boolean);
     const dialog = element("dialog", "app-dialog continuation-dialog");
     dialog.setAttribute("aria-labelledby", "continuation-heading");
@@ -263,6 +312,13 @@ export function showPlan(
         for (const id of ids) {
           const { record } = await request(`/continuations/v1/get?id=${encodeURIComponent(id)}`, undefined, machine) as { record: Continuation };
           if (!isCurrent()) return;
+          const owner = record.owner?.sessionId;
+          if (owner && owner !== sessionId) {
+            setStatus("Plan owner changed. Reopen the plan from its current session.");
+            return;
+          }
+          const name = owner && group?.sessions.find(s => s.identity?.wolfpackSessionId === owner)?.name;
+          const target = `Machine: ${machineName} · Owner: ${name || owner || sessionId || "unknown"} · Revision ${record.revision ?? "unknown"}`;
           const open = record.decisions.filter(d => !d.resolution);
           count += open.length;
           const cards = open.map(decision => decisionCard(record, decision, async (action, context, control) => {
@@ -273,7 +329,7 @@ export function showPlan(
               const label = actionLabels[action];
               const fields = decision.reason === "gate_reassessment" ? [{ name: "ref", label: "Reason or direction" }] : [];
               if (action === "extend") fields.unshift({ name: "additional", label: "Additional approaches" });
-              const confirmed = await showAppDialog({ fields, title: `${label} decision?`, message: context, confirmLabel: label, destructive: destructiveActions.has(action) });
+              const confirmed = await showAppDialog({ fields, title: `${label} decision?`, message: `${target}. ${context}`, confirmLabel: label, destructive: destructiveActions.has(action) });
               if (!isCurrent()) return;
               if (!confirmed) {
                 if (control.isConnected) control.focus();
@@ -293,7 +349,7 @@ export function showPlan(
             } catch (error) { reportError(error); }
             finally { records.disabled = false; actionPending = false; }
           }, beginStatus, multiple));
-          (open.length ? snapshot : quiet).push(recordSection(record, open, cards, multiple));
+          (open.length ? snapshot : quiet).push(recordSection(record, open, cards, multiple, target));
           if (!multiple) heading.textContent = record.goal?.trim() || "Plan details";
         }
         // Records with an open decision first, each group in badge order.
@@ -303,7 +359,11 @@ export function showPlan(
           !ids.length && invoker.dataset.state === "unavailable" ? "Plan details unavailable." : "No open decisions.");
       } catch (error) { if (isCurrent()) reportError(error); }
     };
-    registerRefresh(() => {
+    // Another viewer can resume the owner while the Plan dialog is open.
+    if (invoker.dataset.state === "needs_decision") registerRefresh?.(sessions => {
+      const owner = sessions.find(s => s.machineUrl === machine && (s.identity?.wolfpackSessionId || s.name) === sessionId);
+      if (owner?.continuation?.openDecisions !== 0 || owner.continuation.unavailable) return;
+      registerRefresh(undefined);
       // A save owns its own reload. Invalidate an outstanding confirmation
       // before it can submit a decision against a superseded snapshot.
       if (dialog.open && !records.disabled) void load();

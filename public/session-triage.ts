@@ -1,4 +1,5 @@
-import { sessionTier, type SessionRuntimeUiInput, type SessionTier } from "../src/agent-runtime-ui";
+import { sessionRuntimeState, sessionTier, type SessionRuntimeUiInput, type SessionTier } from "../src/agent-runtime-ui";
+import { AGENT_STATUS_STATE } from "../src/agent-status-contract";
 import { sessionIdentityId, type DelegationSessionLike, type DelegationSessionRow } from "./delegation-sessions";
 import { orderDelegationSessionRowsByRank, type SessionOrderIdentity } from "./session-order";
 
@@ -25,6 +26,20 @@ export function compareSessionTriage(left: TriageSession, right: TriageSession):
   if (leftAt === null) return rightAt === null ? 0 : 1;
   if (rightAt === null) return -1;
   return tier === "need" ? leftAt - rightAt : rightAt - leftAt;
+}
+
+/** Where the Inbox promotes a session. Only a fresh, unseen DONE is ready to review. */
+export function sessionAttention(session: DelegationSessionLike): "need" | "review" | null {
+  const tier = sessionTier(session);
+  if (tier === "need" || tier === "fail" || (session.continuation?.openDecisions ?? 0) > 0) return "need";
+  return session.runtimeState?.unseen && sessionRuntimeState(session) === AGENT_STATUS_STATE.DONE ? "review" : null;
+}
+
+/** Plan decisions first, then input, failures and results; each keeps its triage order. */
+export function compareSessionAttention(left: DelegationSessionLike, right: DelegationSessionLike): number {
+  const undecided = (session: DelegationSessionLike): number => (session.continuation?.openDecisions ?? 0) > 0 ? 0 : 1;
+  const review = (session: DelegationSessionLike): number => sessionAttention(session) === "review" ? 1 : 0;
+  return review(left) - review(right) || undecided(left) - undecided(right) || compareSessionTriage(left, right);
 }
 
 /** A subtree follows its most urgent member, including that member's age/recency. */
