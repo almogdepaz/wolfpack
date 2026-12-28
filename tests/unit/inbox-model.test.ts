@@ -9,12 +9,27 @@ const group = (url: string, sessions: InboxSession[], online = true): InboxGroup
 const plan = { continuation: { openDecisions: 1, records: [{ id: "r", summary: "needs_decision", openDecisions: 1 }] } };
 
 describe("attention", () => {
-  test("requires fresh done and unseen for review", () => {
-    expect(sessionAttention(session("a", "done", { unseen: true }))).toBe("review");
+  test("completions are status, never a request for human review", () => {
+    expect(sessionAttention(session("a", "done", { unseen: true }))).toBeNull();
     expect(sessionAttention(session("a", "done"))).toBeNull();
     expect(sessionAttention(session("a", "done", { unseen: true, freshness: "stale", stale: true }))).toBeNull();
     expect(sessionAttention(session("a", "idle", { unseen: true }))).toBeNull();
     expect(sessionAttention(session("a", "stopped", { unseen: true }))).toBeNull();
+  });
+  test("neither a reminder nor an agent result asks a human; a separate request still counts", () => {
+    for (const state of ["blocked", "stalled"]) {
+      const reminder = { continuation: { state, openDecisions: 0 } };
+      const items = attentionItems([group("", [
+        session("owner", "failed", { unseen: true }, reminder),
+        session("child", "done", { unseen: true }, reminder),
+        session("question", "needs-input", {}, reminder),
+        session("permission", "needs-input", { source: "program-status", authority: "program" }),
+        session("stale", "needs-input", { stale: true }),
+        session("fallback", "needs-input", { authority: "fallback", source: "screen-fallback" }),
+        session("decision", "done", { unseen: true }, plan),
+      ])]);
+      expect(items.map(i => [i.sessionId, i.kind])).toEqual([["decision", "decision"], ["question", "input"], ["permission", "input"]]);
+    }
   });
   test("a viewed transition leaves the queue without resolving a decision or a new request", () => {
     const read = { transitionSequence: 4, acknowledgedSequence: 4, unseen: false };
@@ -25,13 +40,13 @@ describe("attention", () => {
     ])]);
     expect(items.map(item => item.session.name)).toEqual(["decision", "again"]);
   });
-  test("orders decisions, input, failures, then results, across online machines only", () => {
+  test("only open decisions and fresh explicit input requests enter Next across online machines", () => {
     const items = attentionItems([
       group("", [session("done", "done", { unseen: true }), session("fail", "failed"), session("ask", "needs-input"), session("work", "working")]),
       group("peer", [session("plan", "working", {}, plan)]),
       group("off", [session("hidden", "needs-input")], false),
     ]);
-    expect(items.map(item => [item.kind, item.session.name])).toEqual([["decision", "plan"], ["input", "ask"], ["failure", "fail"], ["review", "done"]]);
+    expect(items.map(item => [item.kind, item.session.name])).toEqual([["decision", "plan"], ["input", "ask"]]);
   });
 });
 

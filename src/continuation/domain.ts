@@ -354,10 +354,13 @@ export function supersedeNoProgress(next: Continuation, now: string, previous?: 
     if (decision.resolution || decision.reason !== "no_progress_after_wake") continue;
     // A new failure owns its own alert and push identity. Replace the blocker
     // atomically; a late push for the old stall must not settle this one.
-    if (!terminal && previous && reminderKind(previous, decision) === "stalled" && reminderKind(next, decision) === "blocked") {
+    // An acknowledged failure that is requeued still blocks its scope, so show that too.
+    const kind = reminderKind(next, decision);
+    if (!terminal && previous && kind !== reminderKind(previous, decision) && (kind === "blocked" || decision.acknowledgedAt)) {
       decision.resolution = { action: "superseded_by_progress", by: "server", at: now };
-      const fresh = openDecision(next, decision.reason, decision.scope, now, Bun.randomUUIDv7());
-      if (decision.scope.kind === "step") fresh.failureGeneration = next.steps.find(s => s.id === decision.scope.id)!.gen;
+      // The replacement keeps its predecessor's place. A full record must still accept an outcome.
+      const fresh = appendDecision(next, decision.reason, decision.scope, now, Bun.randomUUIDv7());
+      if (kind === "blocked" && decision.scope.kind === "step") fresh.failureGeneration = next.steps.find(s => s.id === decision.scope.id)!.gen;
       changed = true;
       continue;
     }
@@ -453,6 +456,10 @@ export function openDecision(record: Continuation, reason: string, scope: Decisi
     if (question !== undefined && question !== existing.question) conflict(`decision ${existing.id} is already open for this scope; the new question was not posted. Inspect the existing decision and wait for its resolution.`);
     return existing;
   }
+  return appendDecision(record, reason, scope, now, decisionId, question);
+}
+/** Append without admission. Callers must hold capacity for this decision. */
+function appendDecision(record: Continuation, reason: string, scope: Decision["scope"], now: string, decisionId: string, question?: string): Decision {
   const decision: Decision = { id: id(decisionId), reason, ...(question !== undefined && { question }), scope: structuredClone(scope), openedAt: now,
     openedRevision: ++record.revision, notify: { state: "pending", attempts: 0 } };
   record.decisions.push(decision);
@@ -547,6 +554,8 @@ function decide(record: Continuation, command: Record<string, unknown>, opId: st
       record.wake.undelivered = { settledMs: 0, counting: false };
       // Only the old owner saw the viewer's prompt. Keep spent wakes and uncertain delivery evidence.
       for (const key of Object.values(record.wake.keys)) delete key.viewerResumed;
+      // An acknowledged reminder still blocks its scope. The new owner needs a visible reason.
+      for (const reminder of record.decisions) if (!reminder.resolution) delete reminder.acknowledgedAt;
       supersedeOwnerDelivery(record, "superseded_by_owner_replaced", now);
       for (const started of record.steps.filter(s => s.status === "started")) {
         // New autonomous owners inspect and finish an interrupted safe attempt
@@ -728,7 +737,7 @@ export function mutateContinuation(record: Continuation, command: Record<string,
   if (next.autonomy && (["approach", "recover", "assess"].includes(verb) || (verb === "decide" && command.action === "extend" && !duplicate))) {
     delete next.wake.keys["dead:complete"];
   }
-  const reconciled = (verb === "finish" || verb === "consume" || verb === "decide" || verb === "set-state" || verb === "complete")
+  const reconciled = (verb === "finish" || verb === "consume" || verb === "recover" || verb === "decide" || verb === "set-state" || verb === "complete")
     && supersedeNoProgress(next, now, record);
   const semanticChange = JSON.stringify(next) !== JSON.stringify(record);
   if (semanticChange) next.revision = Math.max(next.revision, record.revision + 1);

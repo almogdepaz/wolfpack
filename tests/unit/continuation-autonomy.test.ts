@@ -6,7 +6,8 @@ import { ContinuationGateway } from "../../src/continuation/gateway.js";
 import { ContinuationStore } from "../../src/continuation/store.js";
 import { evaluateContinuation } from "../../src/continuation/evaluator.js";
 import { notifyDecisions } from "../../src/continuation/notifications.js";
-import { validateContinuation, type Continuation } from "../../src/continuation/domain.js";
+import { projectContinuationOwner } from "../../src/continuation/projection.js";
+import { openDecision, validateContinuation, type Continuation } from "../../src/continuation/domain.js";
 import { parseContinuationCommand } from "../../src/cli/continuation.js";
 
 const roots: string[] = [];
@@ -286,6 +287,31 @@ test("resolve uncertain effects before diagnosed recovery, without a free retry"
   expect((await f.get()).runnable).toEqual([]);
   const recovered = await f.act("recover", { ...scope, diagnosis: "not submitted", evidence: "logs" });
   expect(recovered.runnable).toEqual([step.id]);
+});
+
+test("recovery shows an acknowledged failure again while its reminder still blocks the step", async () => {
+  const f = fixture(); await f.create(); await f.begin(); await f.act("add", { steps: [step] });
+  const started = await f.act("start", { stepId: step.id });
+  await f.act("finish", { stepId: step.id, attemptId: started.record.steps[0]!.attempt!.id, status: "failed" });
+  const reminder = uuid();
+  await f.store().transact(f.id, record => {
+    openDecision(record, "no_progress_after_wake", { kind: "step", id: step.id }, new Date(now).toISOString(), reminder);
+  });
+  const state = async () => projectContinuationOwner([(await f.get()).record], owner, false).state;
+  expect(await state()).toBe("blocked");
+  await f.decide(reminder, "acknowledge", { ref: undefined });
+  expect(await state()).toBe("active");
+
+  const recovered = await f.act("recover", { ...scope, diagnosis: "fixture", evidence: "trace" });
+  // Recovery is not permission to clear the reminder, so the owner cannot start and must not look idle by choice.
+  expect(recovered.runnable).toEqual([]);
+  expect(await state()).toBe("stalled");
+  const open = recovered.record.decisions.filter(d => !d.resolution);
+  expect(open).toHaveLength(1);
+  expect(open[0]).toMatchObject({ scope: { kind: "step", id: step.id }, notify: { state: "pending", attempts: 0 } });
+  expect(open[0]!.id).not.toBe(reminder);
+  f.restart();
+  expect((await f.decide(open[0]!.id, "retry_wake", { ref: undefined })).runnable).toEqual([step.id]);
 });
 
 test("handoff cannot reissue a failed recovery after the third attempt", async () => {

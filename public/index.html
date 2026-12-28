@@ -48,7 +48,7 @@
     <header class="glass">
       <div class="header-left">
         <button class="back-btn" id="back-btn" type="button">← Back</button>
-        <button id="session-chip" type="button" aria-label="Switch session" aria-expanded="false" aria-controls="session-drawer" aria-describedby="chip-label header-machine-label"><span class="chip-identity"><span id="chip-label"></span><span id="header-machine-label" class="machine-label"></span></span><span class="chip-chevron" aria-hidden="true">&#9660;</span><span class="chip-handle" aria-hidden="true"></span></button>
+        <button id="session-chip" type="button" aria-expanded="false" aria-controls="session-drawer" aria-describedby="chip-label header-machine-label"><span class="visually-hidden">Switch session </span><span class="chip-identity"><span id="chip-label"></span> <span id="header-machine-label" class="machine-label"></span></span><span class="chip-chevron" aria-hidden="true">&#9660;</span><span class="chip-handle" aria-hidden="true"></span></button>
       </div>
       <div class="header-center" id="header-center">
         <div class="flex-row">
@@ -113,10 +113,10 @@
       </div>
     </dialog>
 
+    <main id="view-container">
     <p id="workspace-dock-help" class="visually-hidden">Drag to a highlighted dock, or press Space then an arrow: Left, Right, Up for Main, Down for Bottom. Enter docks; Escape cancels.</p>
     <p id="workspace-dock-status" class="visually-hidden" role="status" aria-live="polite" aria-atomic="true"></p>
 
-    <main id="view-container">
     <!-- Sessions view -->
     <template id="empty-inbox">
       <section class="zero-session-card" aria-label="No sessions yet">
@@ -501,7 +501,7 @@
         <div id="workspace-left-divider" class="workspace-divider" role="separator" tabindex="0" aria-label="Resize left panels" aria-controls="desktop-sidebar workspace-terminal-region workspace-context-region" aria-orientation="vertical" aria-valuemin="220" aria-valuemax="560" aria-valuenow="272" hidden></div>
         <div id="workspace-context-divider" class="workspace-divider" role="separator" tabindex="0" aria-label="Resize right panels" aria-controls="desktop-sidebar workspace-terminal-region workspace-context-region" aria-orientation="vertical" aria-valuemin="220" aria-valuemax="560" aria-valuenow="320"></div>
         <div id="workspace-bottom-divider" class="workspace-divider" role="separator" tabindex="0" aria-label="Resize bottom panels" aria-controls="desktop-sidebar workspace-terminal-region workspace-context-region" aria-orientation="horizontal" aria-valuemin="140" aria-valuemax="480" aria-valuenow="240" hidden></div>
-        <main id="workspace-terminal-region" class="workspace-native-panel" data-widget-area="main" aria-label="Terminal workspace">
+        <section id="workspace-terminal-region" class="workspace-native-panel" data-widget-area="main" aria-label="Terminal workspace">
       <div id="delegation-focus-toolbar" class="delegation-focus-return">
         <button id="delegation-focus-back" type="button">← Back to session grid</button>
         <span id="delegation-focus-label"></span>
@@ -518,7 +518,7 @@
       <div id="cmd-palette"></div>
       <div id="kb-accessory">
         <button class="kb-key kb-enter" type="button" data-key="Enter" aria-label="Enter">&#9166;</button>
-        <button class="kb-key" type="button" data-key="Escape" aria-label="Escape">Esc</button>
+        <button class="kb-key" type="button" data-key="Escape" aria-label="Esc (Escape)">Esc</button>
         <button class="kb-key" type="button" data-key="Up" aria-label="Arrow up">&#9650;</button>
         <button class="kb-key" type="button" data-key="Down" aria-label="Arrow down">&#9660;</button>
         <button class="kb-key" type="button" data-key="Left" aria-label="Arrow left">&#9664;</button>
@@ -526,7 +526,7 @@
         <button class="kb-key" type="button" data-key="C-c" aria-label="Control C">^C</button>
         <button class="kb-key kb-open" id="kb-open-btn" type="button" aria-label="Show keyboard"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="14" rx="2.5"/><line x1="6" y1="8" x2="6.01" y2="8"/><line x1="10" y1="8" x2="10.01" y2="8"/><line x1="14" y1="8" x2="14.01" y2="8"/><line x1="18" y1="8" x2="18.01" y2="8"/><line x1="6" y1="12" x2="6.01" y2="12"/><line x1="10" y1="12" x2="10.01" y2="12"/><line x1="14" y1="12" x2="14.01" y2="12"/><line x1="18" y1="12" x2="18.01" y2="12"/><line x1="8" y1="16" x2="16" y2="16"/></svg></button>
       </div>
-        </main>
+        </section>
       </div>
       <div id="input-bar">
         <textarea
@@ -551,6 +551,23 @@
       <a id="mobile-settings" href="#settings-terminal"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10m4 0h2M4 17h2m4 0h10M14 4v6M6 14v6"/></svg>Settings</a>
     </nav>
 
+    <template id="organize-icon"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg></template>
+    <template id="new-session-content"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span>New<span class="machine-add-label-detail"> session</span></span></template>
+    <template id="grid-icon"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"/></svg></template>
+    <template id="organization-template">
+      <dialog class="app-dialog organization-dialog" aria-labelledby="organization-title">
+        <form>
+          <h2 id="organization-title"></h2>
+          <p></p>
+          <div class="app-dialog-field"><label for="organization-destination">Move to group</label><select id="organization-destination" name="destination"></select></div>
+          <label class="app-dialog-field">Group<input name="group" autocomplete="off"></label>
+          <p class="organization-error" role="alert"></p>
+          <p class="organization-status" role="status"></p>
+          <div class="organization-review" hidden><button type="button" class="organization-secondary" data-editor="review">Review latest</button><button type="button" class="organization-secondary" data-editor="use" hidden>Use latest</button></div>
+          <div class="app-dialog-actions"><button type="button" data-editor="cancel">Cancel</button><button type="submit" class="organization-save">Move</button></div>
+        </form>
+      </dialog>
+    </template>
     <template id="plan-template">
       <dialog class="app-dialog continuation-dialog" aria-labelledby="continuation-heading">
         <header class="continuation-header">

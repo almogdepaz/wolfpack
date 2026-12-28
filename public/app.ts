@@ -1373,7 +1373,7 @@ function organizationHtml(session: DelegationSessionLike, machine: string): stri
   const attributes = `data-action="organize-session" data-session-id="${escAttr(id)}" data-machine="${escAttr(machine)}"`;
   const ready = isSessionOrganization(organization) && SESSION_ORGANIZATION_ID.test(id) && SESSION_ORGANIZATION_ID.test(root && sessionIdentityId(root) || "");
   const explanation = root && organization === undefined ? "Organization unsupported on this host" : "Organization unavailable";
-  return `<button type="button" class="organize-btn" ${attributes} aria-label="Move ${escAttr(session.name)} to group" title="${ready ? "Move to group" : explanation}"${ready ? "" : " disabled"}><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg></button>`;
+  return `<button type="button" class="organize-btn" ${attributes} aria-label="Move ${escAttr(session.name)} to group" title="${ready ? "Move to group" : explanation}"${ready ? "" : " disabled"}>${ORGANIZE_ICON}</button>`;
 }
 
 function pinnedSessionInspectionTarget(session: string, machine: string): SessionInspectorTarget | null {
@@ -1589,12 +1589,7 @@ function applyMobileViewNavigation(viewName: string): void {
     void loadTaskWorkerExtensionPolicySettings();
   } else if (viewName === "terminal") {
     back.style.display = "block";
-    back.onclick = () => {
-      destroyTerminal();
-      setState({ currentSession: null, currentMachine: "" });
-      showView("sessions");
-      loadSessions();
-    };
+    back.onclick = backToSessions;
     gear.style.display = "none";
     title.style.display = "none";
     loadSessionSwitcher();
@@ -1611,6 +1606,12 @@ function applyMobileViewNavigation(viewName: string): void {
   }
 }
 
+// One history entry per Inbox → terminal visit, not per switch. Never replay a terminal on Forward.
+let inboxReturn: { key: string; scroll: number } | undefined;
+window.addEventListener("popstate", () => {
+  if (inboxReturn && state.currentView === "terminal" && !history.state?.wolfpackTerminal) backToSessions();
+});
+
 function showView(name: string, skipAnimation?: boolean, refreshSessions = true): void {
   const previousView = state.currentView;
   const previousElement = document.getElementById(previousView + "-view");
@@ -1620,6 +1621,14 @@ function showView(name: string, skipAnimation?: boolean, refreshSessions = true)
   const viewName = (!isMobile && name === "sessions" && state.currentSession && !state.sessionsExpanded) ? "terminal" : name;
   const nextElement = document.getElementById(viewName + "-view");
   if (!nextElement) return;
+  if (previousView === "sessions" && viewName === "terminal") {
+    const target = state.termTarget;
+    inboxReturn = {
+      key: target ? previewKey(target.machine || "", target.session, target.sessionId) : "",
+      scroll: document.getElementById("session-list").scrollTop,
+    };
+    if (!history.state?.wolfpackTerminal) history.pushState({ wolfpackTerminal: true }, "");
+  }
   exposeActiveView(nextElement);
   if (state.swipeNavigated) { skipAnimation = true; state.swipeNavigated = false; }
   const animate = isMobile && !skipAnimation && previousView !== viewName && !!previousElement;
@@ -1631,6 +1640,14 @@ function showView(name: string, skipAnimation?: boolean, refreshSessions = true)
   setState({ currentView: viewName });
   document.dispatchEvent(new Event("wolfpack-extension-scope-change"));
   applyViewVisibility(previousElement, nextElement, animate, goingForward);
+  if (viewName === "sessions" && inboxReturn) {
+    const { key, scroll } = inboxReturn;
+    inboxReturn = undefined;
+    if (history.state?.wolfpackTerminal) history.back();
+    const card = renderedCards.dashboard.find(row => row.key === key)?.card;
+    document.getElementById("session-list").scrollTop = scroll;
+    if (!document.querySelector("dialog[open]")) card?.querySelector<HTMLElement>(".card-open")?.focus({ preventScroll: true });
+  }
 
   // Stop timers immediately (don't defer these).
   if (state.sessionRefreshTimer) { clearInterval(state.sessionRefreshTimer); state.sessionRefreshTimer = null; }
@@ -1696,9 +1713,8 @@ function sessionNeedsYou(session: DelegationSessionLike): boolean {
 
 /** The attention section that shows this dashboard card instead of its machine group. */
 function promotedSection(session: DelegationSessionLike): ReturnType<typeof sessionAttention> {
-  const attention = sessionAttention(session);
-  return state.sessionCardView === SESSION_CARD_VIEW.ALL
-    || (state.sessionCardView === SESSION_CARD_VIEW.NEED && attention === "need") ? attention : null;
+  return state.sessionCardView === SESSION_CARD_VIEW.ALL || state.sessionCardView === SESSION_CARD_VIEW.NEED
+    ? sessionAttention(session) : null;
 }
 
 function matchesSessionCardView(session: DelegationSessionLike): boolean {
@@ -1742,7 +1758,7 @@ function delegationCardAttributes(row: DelegationSessionRow<DelegationSessionLik
 
 // Absent = automatic (surface unread Inbox rows), false = the user folded the entire subtree.
 const delegationExpansion = new Map<string, boolean>();
-type ChooserRow = DelegationSessionRow<DelegationSessionLike> & { readonly disclosure?: { key: string; expanded: boolean } };
+type ChooserRow = DelegationSessionRow<DelegationSessionLike> & { readonly disclosure?: { key: string; expanded: boolean; shown: number } };
 
 function sidebarDelegationToggleHtml(row: ChooserRow): string {
   if (!row.childSummary) return "";
@@ -1757,9 +1773,11 @@ function sidebarDelegationToggleHtml(row: ChooserRow): string {
     unavailable: "descendant status unavailable",
   }[status];
   const agents = count === 1 ? "agent" : "agents";
-  const visibleLabel = `${count} ${agents}`;
+  const shown = row.disclosure?.shown;
+  const partial = shown && shown < count;
+  const visibleLabel = `${partial ? `${shown} of ` : ""}${count} ${agents}`;
   const action = expanded === undefined ? "" : expanded ? "Collapse " : "Expand ";
-  const label = escAttr(`${action}${count} child ${agents}; ${statusText}`);
+  const label = escAttr(`${action}${count} child ${agents}; ${statusText}${partial ? `; ${shown} shown` : ""}`);
   const attrs = `class="delegation-sidebar-toggle descendant-${status}${expanded ? " expanded" : ""}" aria-label="${label}" title="${label}"`;
   if (!row.disclosure) return `<span ${attrs} role="img">${visibleLabel}</span>`;
   return `<button type="button" ${attrs} data-group-key="${escAttr(row.disclosure.key)}" aria-expanded="${expanded}"><span class="delegation-sidebar-toggle-icon" aria-hidden="true"></span><span>${esc(visibleLabel)}</span></button>`;
@@ -1782,6 +1800,7 @@ function visibleDelegationRows(rows: readonly ChooserRow[], machineUrl: string, 
   // Parent-first order. Automatic hiding lets urgent descendants through, but
   // explicit collapse folds the whole branch, preserving nested choices.
   const branches = new Map<string, boolean | undefined>();
+  const disclosures = new Map<string, NonNullable<ChooserRow["disclosure"]>>();
   const visible: ChooserRow[] = [];
   for (const row of rows) {
     const parent = row.parent?.wolfpackSessionId;
@@ -1793,11 +1812,15 @@ function visibleDelegationRows(rows: readonly ChooserRow[], machineUrl: string, 
         continue;
       }
     }
+    const owner = parent && disclosures.get(parent);
+    if (owner) owner.shown++;
     if (id && shown.has(id)) {
       const key = `${machineUrl}\u001f${id}`;
       const choice = delegationExpansion.get(key);
       branches.set(id, choice);
-      visible.push({ ...row, disclosure: { key, expanded: choice ?? shown.get(id)! } });
+      const disclosure = { key, expanded: choice ?? shown.get(id)!, shown: 0 };
+      disclosures.set(id, disclosure);
+      visible.push({ ...row, disclosure });
     } else {
       visible.push(row);
     }
@@ -1949,7 +1972,9 @@ function sessionKillButtonHtml(name: string, machineUrl: string, tier: ReturnTyp
 }
 
 // Shared visual treatment; actions and machine routing stay on the parent button.
-const NEW_SESSION_CONTENT = '<svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span>New<span class="machine-add-label-detail"> session</span></span>';
+const ORGANIZE_ICON = document.getElementById("organize-icon").innerHTML;
+const NEW_SESSION_CONTENT = document.getElementById("new-session-content").innerHTML;
+const GRID_ICON = document.getElementById("grid-icon").innerHTML;
 
 function machineNameHandleHtml(name: string): string {
   return `<span class="machine-name-handle" title="Drag to reorder ${escAttr(name)}"><span class="machine-header-name" title="${escAttr(name)}">${esc(name)}</span></span>`;
@@ -2018,7 +2043,7 @@ function idleSessionEmptyHtml(): string {
   const label = { all: "available", idle: "idle", need: "waiting for you", work: "working", fail: "failed" }[state.sessionCardView];
   return `<section class="idle-session-empty" aria-label="No ${label} sessions">
     <h2>No sessions are currently ${label}</h2>
-    <p>${state.sessionCardView === SESSION_CARD_VIEW.NEED ? "Matches: awaiting input or a decision on a plan, stalled, blocked or failed." : "Sessions will appear here when their runtime status matches this view."}</p>
+    <p>${state.sessionCardView === SESSION_CARD_VIEW.NEED ? "Matches: awaiting input or a decision on a plan." : "Sessions will appear here when their runtime status matches this view."}</p>
   </section>`;
 }
 
@@ -2078,17 +2103,13 @@ function renderAttentionHtml(groups: typeof state.lastSessionGroups): string {
       const lead = members.map(row => row.session).filter(session => promotedSection(session)).sort(compareSessionAttention)[0]!;
       const matching = members.filter(row => matchesSessionCardView(row.session));
       const visible = visibleDelegationRows(matching, machine.url || "", query, true);
-      return { machine, root, visible, lead, section: promotedSection(lead) };
+      return { machine, root, visible, lead };
     });
   }).sort((left, right) => compareSessionAttention(left.lead, right.lead));
-  const sectionHtml = (section: "need" | "review", label: string, className: string, dot: string): string => {
-    const cards = families.filter(family => family.section === section).flatMap(({ machine, root, visible }) => visible.map(row =>
-      ({ row, machine, nested: row.session !== root.session }))).map(({ row, machine, nested }, index) =>
-      renderDashboardSessionCardHtml(row, machine.url || "", index, machine.name, nested)).join("");
-    return cards && `<section class="machine-group attention ${className}" aria-label="${label}"><h2 class="machine-header needs-you-header"><span class="dot ${dot}" aria-hidden="true"></span>${label}</h2><div class="machine-group-body">${cards}</div></section>`;
-  };
-  const html = sectionHtml("need", "Needs you", "needs-you", "yellow") + sectionHtml("review", "Ready to review", "ready-review", "blue");
-  return html && `${html}<h2 class="inventory-heading">All sessions</h2>`;
+  const cards = families.flatMap(({ machine, root, visible }) => visible.map(row =>
+    ({ row, machine, nested: row.session !== root.session }))).map(({ row, machine, nested }, index) =>
+    renderDashboardSessionCardHtml(row, machine.url || "", index, machine.name, nested)).join("");
+  return cards && `<section class="machine-group attention needs-you" aria-label="Needs you"><h2 class="machine-header needs-you-header"><span class="dot yellow" aria-hidden="true"></span>Needs you</h2><div class="machine-group-body">${cards}</div></section><h2 class="inventory-heading">All sessions</h2>`;
 }
 
 function sessionLabelGroupsHtml(inventory: readonly DelegationSessionLike[], rows: readonly DelegationSessionRow<DelegationSessionLike>[], machine: string, surface: "main" | "sidebar" | "drawer"): string {
@@ -5176,14 +5197,8 @@ document.getElementById("mobile-settings")?.addEventListener("click", event => {
 
 // Navigate back to fully expanded sessions view (desktop: expand mode, mobile: just sessions)
 function backToSessions() {
-  if (isDesktop()) {
-    state.sessionsExpanded = true;
-    document.body.classList.add("sessions-expanded");
-    const expandBtn = document.getElementById("sidebar-expand-btn");
-    if (expandBtn) expandBtn.classList.add("active");
-    const sb = document.getElementById("desktop-sidebar");
-    if (sb) { sb.classList.add("collapsed"); state.sidebarCollapsed = true; state.sidebarAutoExpanded = false; }
-  }
+  if (isDesktop()) expandSessionDashboard();
+  else if (state.currentView === "terminal") setState({ currentSession: null, currentMachine: "" });
   showView("sessions");
   loadSessions();
 }
@@ -5769,6 +5784,13 @@ function renderSidebar() {
 }
 
 function _renderSidebarNow() {
+  // A reviewed prompt is no longer unread, but the grid still needs its live status.
+  for (const cell of state.gridSessions) {
+    const badge = cell._cellElement?.querySelector(".triage-badge");
+    if (!badge) continue;
+    const session = cell.sessionId && onlineSession(cell.machine || "", cell.sessionId);
+    badge.hidden = !session || sessionRuntimeState(session) !== AGENT_STATUS_STATE.NEEDS_INPUT;
+  }
   const el = document.getElementById("sidebar-session-list");
   if (!el) return;
   if (!syncSessionChooserOwnership()) {
@@ -5796,9 +5818,7 @@ function sidebarCardHtml(row: DelegationSessionRow<DelegationSessionLike>, machi
   const inGrid = isSessionInGrid(s.name, machineUrl);
   const activeClass = isActive ? " sidebar-active" : (inGrid ? " sidebar-grid" : "");
   const gridAction = inGrid ? "Remove from grid" : "Add to grid";
-  const gridIcon = inGrid
-    ? "⊠"
-    : '<svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"/></svg>';
+  const gridIcon = inGrid ? "⊠" : GRID_ICON;
   const gridBtn = `<button type="button" class="grid-btn${inGrid ? ' in-grid' : ''}" data-action="toggle-grid" data-session="${escAttr(s.name)}" data-machine="${machineUrlAttr}" title="${gridAction}" aria-label="${gridAction}: ${escAttr(s.name)}" aria-pressed="${inGrid ? "true" : "false"}">${gridIcon}</button>`;
   const grouping = delegationCardAttributes(row);
   const ordering = sessionOrderCardHtml(row, machineUrl);

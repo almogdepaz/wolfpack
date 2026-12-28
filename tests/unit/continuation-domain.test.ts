@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { createContinuation, mutateContinuation, runnableSteps, continuationSummary, openDecision, validateContinuation } from "../../src/continuation/domain.js";
+import { projectContinuationOwner } from "../../src/continuation/projection.js";
 
 const owner = "01900000-0000-7000-8000-000000000001";
 const child = "01900000-0000-7000-8000-000000000002";
@@ -172,4 +173,35 @@ test("add rejects never-approved, duplicate namespace and dependency cycles atom
     expect(() => apply(r, { verb: "add", steps })).toThrow();
     expect(r).toEqual(before);
   }
+});
+
+test("a failed outcome replaces its stall reminder even when no other decision could open", () => {
+  const r = record(), ids = Array.from({ length: 14 }, (_, i) => `step-${i}`);
+  apply(r, { verb: "add", steps: ids.map(id => ({ id, title: id, gate: "approved", rerun: "safe", approvalRef: "plan" })) });
+  const attempts = ids.map(stepId => apply(r, { verb: "start", stepId }).attempt!.id);
+  for (const id of ids) openDecision(r, "no_progress_after_wake", { kind: "step", id }, now, op());
+  openDecision(r, "wake_undelivered", { kind: "record" }, now, op());
+  apply(r, { verb: "finish", stepId: ids[0], attemptId: attempts[0], status: "failed" });
+  expect(r.steps[0]!.status).toBe("failed");
+  const open = r.decisions.filter(d => !d.resolution);
+  expect(open).toHaveLength(15);
+  expect(open.at(-1)).toMatchObject({ reason: "no_progress_after_wake", scope: { id: ids[0] }, notify: { state: "pending", attempts: 0 } });
+  expect(runnableSteps(r)).toEqual([]);
+  expect(validateContinuation(r)).toBe(true);
+});
+
+test("a replacement owner's blocked step is visible after the old owner's reminder was acknowledged", () => {
+  const r = record(), replacement = op(), reminder = op(), gone = op();
+  apply(r, { verb: "add", steps: [{ id: "work", title: "work", gate: "approved", rerun: "safe", approvalRef: "plan" }] });
+  apply(r, { verb: "start", stepId: "work" });
+  openDecision(r, "no_progress_after_wake", { kind: "step", id: "work" }, now, reminder);
+  apply(r, { verb: "decide", decisionId: reminder, action: "acknowledge", expectRevision: r.revision }, null);
+  expect(projectContinuationOwner([r], owner, false).state).toBe("active");
+  openDecision(r, "owner_gone", { kind: "record" }, now, gone);
+  mutateContinuation(r, { opId: op(), verb: "decide", decisionId: gone, action: "replace_owner", newSessionId: replacement }, null, now,
+    { deadSessions: new Set([owner]), liveSessions: new Set([replacement]) });
+  expect(runnableSteps(r)).toEqual([]);
+  expect(projectContinuationOwner([r], replacement, false).state).toBe("stalled");
+  apply(r, { verb: "decide", decisionId: reminder, action: "retry_wake" }, null);
+  expect(runnableSteps(r).map(s => s.id)).toEqual(["work"]);
 });

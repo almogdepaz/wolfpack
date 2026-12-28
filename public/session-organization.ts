@@ -45,19 +45,8 @@ let active: HTMLDialogElement | null = null;
 /** Native modal, matching app-dialog focus/cancel conventions. Drafts live until explicit close. */
 export function showOrganizationEditor(options: OrganizationEditorOptions): void {
   if (document.querySelector("dialog[open]")) return;
-  const dialog = document.createElement("dialog");
-  dialog.className = "app-dialog organization-dialog";
-  dialog.setAttribute("aria-labelledby", "organization-title");
-  dialog.innerHTML = `<form>
-    <h2 id="organization-title"></h2>
-    <p></p>
-    <div class="app-dialog-field"><label for="organization-destination">Move to group</label><select id="organization-destination" name="destination"></select></div>
-    <label class="app-dialog-field">Group<input name="group" autocomplete="off"></label>
-    <p class="organization-error" role="alert"></p>
-    <p class="organization-status" role="status"></p>
-    <div class="organization-review" hidden><button type="button" class="organization-secondary" data-editor="review">Review latest</button><button type="button" class="organization-secondary" data-editor="use" hidden>Use latest</button></div>
-    <div class="app-dialog-actions"><button type="button" data-editor="cancel">Cancel</button><button type="submit" class="organization-save">Move</button></div>
-  </form>`;
+  const template = document.getElementById("organization-template") as HTMLTemplateElement;
+  const dialog = template.content.firstElementChild!.cloneNode(true) as HTMLDialogElement;
   dialog.querySelector("h2")!.textContent = `Move ${options.session} to group`;
   dialog.querySelector("p")!.textContent = options.tree
     ? `Moves the whole ${options.tree} tree, including all child agents.` : "";

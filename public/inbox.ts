@@ -1,4 +1,5 @@
-import { sessionRuntimeUi } from "../src/agent-runtime-ui";
+import { AGENT_STATUS_STATE } from "../src/agent-status-contract";
+import { sessionRuntimeState, sessionRuntimeUi } from "../src/agent-runtime-ui";
 import { esc, escAttr } from "../src/html-escape";
 import { SESSION_CARD_VIEW } from "./app-action-controller";
 import type { continuationBadgeHtml } from "./continuation-badge";
@@ -48,6 +49,7 @@ interface Surface {
   readonly root: HTMLElement;
   readonly stack: View[];
   html: string;
+  displayed?: Preview;
   preview: Preview | null;
   request: AbortController | null;
 }
@@ -63,7 +65,7 @@ const CLOCK_SKEW_MS = 60_000;
 
 const KIND_LABEL: Readonly<Record<AttentionKind, string>> = {
   blocked: "Plan blocked", stalled: "Agent stalled",
-  decision: "Plan decision", input: "Needs input", failure: "Failed", review: "Ready to review",
+  decision: "Plan decision", input: "Needs input", failure: "Failed",
 };
 const KIND_REASON: Readonly<Record<AttentionKind, string>> = {
   decision: "A plan step waits for your decision. Open the plan to see its effect.",
@@ -71,7 +73,6 @@ const KIND_REASON: Readonly<Record<AttentionKind, string>> = {
   stalled: "No progress after reminders. Open the plan to continue.",
   input: "The agent reports that it needs input. Answer in the terminal.",
   failure: "The agent reports a failure. Check the last output before you retry or close it.",
-  review: "The agent reports that it is done. Select the result or open its terminal to mark it as seen.",
 };
 
 function planAttention(kind: AttentionKind | null): boolean {
@@ -179,9 +180,13 @@ export function createInbox(host: InboxHost): Inbox {
 
   // Only explicit review navigation comes here. Auto-selection and refresh stay passive.
   function viewed(pinned: Pinned, item: AttentionItem | undefined): void {
-    if (!item || planAttention(item.kind) || !item.session.runtimeState?.unseen) return;
-    pinned.reviewed = item.session.runtimeState.transitionSequence;
-    host.acknowledge(item.sessionId, item.machine);
+    const session = item?.session ?? resolveTarget(host.groups(), pinned).session;
+    if (!session?.runtimeState?.unseen || planAttention(attentionKind(session, true))) return;
+    // Recent changes also lists non-requests. Only explicit result reviews retire those updates.
+    const state = sessionRuntimeState(session);
+    if (!item && state !== AGENT_STATUS_STATE.DONE && state !== AGENT_STATUS_STATE.FAILED) return;
+    pinned.reviewed = session.runtimeState.transitionSequence;
+    host.acknowledge(pinned.sessionId, pinned.machine);
   }
 
   function show(view: Surface, target: InboxTarget, replace: boolean): void {
@@ -330,9 +335,9 @@ export function createInbox(host: InboxHost): Inbox {
     }).join("")}</ul></section>`;
   }
 
-  // Folded requests have no row. Search unfolds matches; Needs you excludes completions.
+  // Folded requests have no row. Search unfolds matches.
   function inScope(item: AttentionItem): boolean {
-    return lastScope === NEED_FILTER ? item.kind !== "review" : visibleRow(item);
+    return lastScope === NEED_FILTER || visibleRow(item);
   }
 
   function nextHtml(from: InboxTarget): string {
@@ -366,7 +371,7 @@ export function createInbox(host: InboxHost): Inbox {
     pinned.name = session.name;
     pinned.machineName = group.machine.name;
     const kind = attentionKind(session, true);
-    if (kind) pinned.needed = true;
+    if (kind === "decision" || kind === "input") pinned.needed = true;
     // The terminal under this sheet already shows its screen, so only add what it does not.
     const underneath = view === sheet && sameTarget(anchor, pinned);
     if (!underneath) loadPreview(view, pinned, session);
@@ -411,15 +416,21 @@ export function createInbox(host: InboxHost): Inbox {
     // Do not replace the control that owns focus return for a dialog above this surface.
     if ([...document.querySelectorAll("dialog[open]")].some(open => open !== view.root)) return;
     const top = view.stack.at(-1);
+    const previous = view.preview;
     const html = !top ? "" : top === "recent" ? recentHtml(view) : briefHtml(view, top);
     if (html === view.html) return;
     const focused = view.root.contains(document.activeElement) ? document.activeElement as HTMLElement : null;
     const key = focused?.dataset.k ? `[data-k="${CSS.escape(focused.dataset.k)}"]` : ".continuation-badge";
     const scrolled = view.root.querySelector(".brief-body")?.scrollTop ?? 0;
+    const offset = view.displayed === view.preview ? view.root.querySelector("pre")?.scrollTop : undefined;
+    view.displayed = view.preview?.text ? view.preview : undefined;
     view.html = html;
     view.root.innerHTML = html;
     const body = view.root.querySelector(".brief-body");
-    if (body) body.scrollTop = scrolled;
+    if (body) body.scrollTop = previous === view.preview ? scrolled : 0;
+    // Start at the prompt, then leave the reader in control across status refreshes.
+    const screen = body?.querySelector("pre");
+    if (screen) screen.scrollTop = offset ?? screen.scrollHeight;
     if (!focused || focused === view.root) return;
     const target = view.root.querySelector<HTMLElement>(key);
     if (target && !target.matches(":disabled")) target.focus({ preventScroll: true });
@@ -432,10 +443,13 @@ export function createInbox(host: InboxHost): Inbox {
     for (const card of list.querySelectorAll<HTMLElement>(".attention .card")) {
       const open = card.querySelector<HTMLElement>(".card-open");
       const target = open && readTarget(open);
-      const item = target && items.find(candidate => sameTarget(candidate, target));
-      if (!open || !item) continue;
-      open.toggleAttribute("aria-current", selected !== "recent" && sameTarget(selected, item));
+      if (!open || !target) continue;
+      // A reviewed or quiet family member has no request, but its brief can be open.
+      if (selected !== "recent" && sameTarget(selected, target)) open.setAttribute("aria-current", "true");
+      else open.removeAttribute("aria-current");
       let age = card.querySelector<HTMLElement>(".card-age");
+      const item = items.find(candidate => sameTarget(candidate, target));
+      if (!item) { age?.remove(); continue; }
       if (!age) {
         age = document.createElement("span");
         age.className = "card-age";
@@ -449,7 +463,7 @@ export function createInbox(host: InboxHost): Inbox {
   }
 
   function updateBar(current: InboxTarget | null): void {
-    const count = items.filter(item => item.kind !== "review").length;
+    const count = items.length;
     home.querySelector("b")!.textContent = count ? String(count) : "";
     home.setAttribute("aria-label", count ? `Inbox, ${count} need you` : "Inbox");
     const { session, group } = current ? resolveTarget(host.groups(), current) : { session: undefined, group: undefined };

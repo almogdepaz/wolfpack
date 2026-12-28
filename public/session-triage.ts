@@ -28,22 +28,19 @@ export function compareSessionTriage(left: TriageSession, right: TriageSession):
   return tier === "need" ? leftAt - rightAt : rightAt - leftAt;
 }
 
-/** Where the Inbox promotes a session. Only a fresh, unseen DONE is ready to review. */
-export function sessionAttention(session: DelegationSessionLike, includeViewed = false): "need" | "review" | null {
-  const plan = session.continuation;
-  if ((plan?.openDecisions ?? 0) > 0 || plan?.state === "blocked" || plan?.state === "stalled") return "need";
+/** Only an explicit human decision or fresh input request belongs in the Inbox.
+ * Completion, failure and lack of progress are status, not requests. */
+export function sessionAttention(session: DelegationSessionLike, includeViewed = false): "need" | null {
+  if ((session.continuation?.openDecisions ?? 0) > 0) return "need";
   const runtime = session.runtimeState;
   if (!includeViewed && runtime?.acknowledgedSequence && runtime.acknowledgedSequence === runtime.transitionSequence) return null;
-  const tier = sessionTier(session);
-  if (tier === "need" || tier === "fail") return "need";
-  return session.runtimeState?.unseen && sessionRuntimeState(session) === AGENT_STATUS_STATE.DONE ? "review" : null;
+  return sessionRuntimeState(session) === AGENT_STATUS_STATE.NEEDS_INPUT ? "need" : null;
 }
 
-/** Plan decisions first, then input, failures and results; each keeps its triage order. */
+/** Decisions first, then input requests in triage order. */
 export function compareSessionAttention(left: DelegationSessionLike, right: DelegationSessionLike): number {
   const undecided = (session: DelegationSessionLike): number => (session.continuation?.openDecisions ?? 0) > 0 ? 0 : 1;
-  const review = (session: DelegationSessionLike): number => sessionAttention(session) === "review" ? 1 : 0;
-  return review(left) - review(right) || undecided(left) - undecided(right) || compareSessionTriage(left, right);
+  return undecided(left) - undecided(right) || compareSessionTriage(left, right);
 }
 
 /** A subtree follows its most urgent member, including that member's age/recency. */
