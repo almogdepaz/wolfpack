@@ -173,14 +173,17 @@ export async function openPiModelTrial({ projectDir, provider, model, signal, pa
   const turns = new Map<number, { event: (event: Record<string, unknown>) => void; end: (error?: Error) => void }>();
   const ready = Promise.withResolvers<PiModelEntry & { id: string }>();
   ready.promise.catch(() => undefined);
-  let gone = false;
+  let gone = false, broken = false;
   let closeTrial: (() => void) | undefined;
   const lines = createInterface({ input: Readable.fromWeb(helper.stdout as never) });
   lines.on("line", line => {
-    if (line.length > MAX_LINE) return helper.kill("SIGKILL");
+    // Lines that were on their way when it was given up do not count: whether they arrive is chance.
+    if (broken) return;
+    const giveUp = () => { broken = true; helper.kill("SIGKILL"); };
+    if (line.length > MAX_LINE) return giveUp();
     let message: { ready?: PiModelEntry & { id: string }; turn?: number; event?: Record<string, unknown>; end?: true };
     // Killed in the middle of a line, or something printed there: this helper is of no use any more. Its exit ends the turn.
-    try { message = JSON.parse(line); } catch { return helper.kill("SIGKILL"); }
+    try { message = JSON.parse(line); } catch { return giveUp(); }
     if (message.ready) return ready.resolve(message.ready);
     const turn = turns.get(message.turn!);
     if (message.event) turn?.event(message.event);
