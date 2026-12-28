@@ -1,16 +1,18 @@
-# Embedded as data in the server binary. Runs only in an offline sandbox: /base is the untouched copy,
-# /work is the agent's copy (hostile, read-only here) and /out receives plain data. Prints nothing useful.
+# Embedded as data in the server binary. Runs only in an offline sandbox: BASE is the untouched copy,
+# WORK is the agent's copy (hostile, read-only here) and OUT receives plain data. Prints nothing useful.
+# Must also run on the Python 3.9 of macOS.
 import hashlib, json, os, stat, subprocess, sys
 
 LIMITS = json.loads(sys.argv[1])
-GIT = ['/usr/bin/git', '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-c', 'core.quotePath=false']
+BASE, WORK, OUT = sys.argv[2:5]
+GIT = [sys.argv[5], '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-c', 'core.quotePath=false']
 ENV = {'PATH': '/usr/bin:/bin', 'HOME': '/', 'GIT_CONFIG_NOSYSTEM': '1', 'GIT_CONFIG_GLOBAL': '/dev/null',
        'GIT_OPTIONAL_LOCKS': '0', 'LC_ALL': 'C'}
 
 
 def listed(tree, *args):
     """Paths in `tree`, using only the untouched copy's repository; the agent's .git is never read."""
-    out = subprocess.run([*GIT, '--git-dir=/base/.git', f'--work-tree={tree}', 'ls-files', '-z', *args], cwd=tree,
+    out = subprocess.run([*GIT, f'--git-dir={BASE}/.git', f'--work-tree={tree}', 'ls-files', '-z', *args], cwd=tree,
                          env=ENV, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     if out.stderr:
         sys.exit('unreadable folder')  # Git only warns, and leaves out what it could not read.
@@ -20,7 +22,10 @@ def listed(tree, *args):
 def large(f, mode):
     """Too big to carry, but a change must still show: identify it by content."""
     f.seek(0)
-    return ('large', mode, hashlib.file_digest(f, 'sha256').digest())
+    digest = hashlib.sha256()
+    while block := f.read(1 << 20):
+        digest.update(block)
+    return ('large', mode, digest.digest())
 
 
 def entry(tree, path):
@@ -70,19 +75,19 @@ def is_empty_folder(path):
         return False
 
 
-tracked = listed('/base')
-candidates = tracked | listed('/work', '--others', '--exclude-standard')
-changes, total, trees = [], 0, ('/out/a', '/out/b')
+tracked = listed(BASE)
+candidates = tracked | listed(WORK, '--others', '--exclude-standard')
+changes, total, trees = [], 0, (f'{OUT}/a', f'{OUT}/b')
 # Git names a nested repository only by its folder and never looks inside a submodule. Report both: what the
 # agent put there would otherwise be missing from the review without a word.
 nested = {p for p in candidates if p.endswith('/')}
-submodules = {p for p in tracked if stat.S_ISDIR(os.lstat(f'/base/{p}').st_mode)}
-unsupported = {p.rstrip('/') for p in nested} | {p for p in submodules if not is_empty_folder(f'/work/{p}')}
+submodules = {p for p in tracked if stat.S_ISDIR(os.lstat(f'{BASE}/{p}').st_mode)}
+unsupported = {p.rstrip('/') for p in nested} | {p for p in submodules if not is_empty_folder(f'{WORK}/{p}')}
 candidates -= nested | submodules
-for tree in ('/out/files', *trees):
+for tree in (f'{OUT}/files', *trees):
     os.mkdir(tree)
 for path in sorted(candidates):
-    before, after = entry('/base', path), entry('/work', path)
+    before, after = entry(BASE, path), entry(WORK, path)
     if before == after:
         continue
     try:
@@ -103,7 +108,7 @@ for path in sorted(candidates):
         if total > LIMITS['totalBytes']:
             sys.exit('changes too large')
         change |= {'after': hashlib.sha256(after[2]).hexdigest(), 'mode': after[1], 'size': len(after[2])}
-        with open(f'/out/files/{len(changes)}', 'xb') as f:
+        with open(f'{OUT}/files/{len(changes)}', 'xb') as f:
             f.write(after[2])
     for tree, e in zip(trees, (before, after)):
         if e:  # `a` and `b` are separate trees, so a file and a folder of one name never meet.
@@ -121,10 +126,10 @@ if len(unsupported) > LIMITS['named']:
     unsupported[LIMITS['named']:] = [f'and {len(unsupported) - LIMITS["named"]} more']
 # Plain copies of the changed files only, so attributes or config from either repository cannot affect the diff.
 diff = subprocess.run([*GIT, 'diff', '--no-index', '--no-ext-diff', '--no-textconv', '--no-color', '--no-renames', '--no-prefix', 'a', 'b'],
-                      cwd='/out', env={**ENV, 'GIT_ATTR_NOSYSTEM': '1', 'GIT_CEILING_DIRECTORIES': '/'}, stdout=subprocess.PIPE)
+                      cwd=OUT, env={**ENV, 'GIT_ATTR_NOSYSTEM': '1', 'GIT_CEILING_DIRECTORIES': os.path.dirname(OUT)}, stdout=subprocess.PIPE)
 if diff.returncode not in (0, 1):
     sys.exit('diff failed')
-with open('/out/diff.patch', 'xb') as f:
+with open(f'{OUT}/diff.patch', 'xb') as f:
     f.write(diff.stdout)
-with open('/out/change.json', 'x') as f:
+with open(f'{OUT}/change.json', 'x') as f:
     json.dump({'changes': changes, 'unsupported': unsupported}, f)

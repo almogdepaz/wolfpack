@@ -2,8 +2,8 @@
 // Non-secret: it records which verified login, listed model and exact directories the operator approved,
 // never a credential. The launching server still validates the full sandbox policy and passes
 // `expectedLogin` to `withPlanAccess`, so a changed sign-in cannot be used with an old approval.
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, renameSync, rmSync } from "node:fs";
-import { isAbsolute, join } from "node:path";
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync } from "node:fs";
+import { dirname, isAbsolute, join } from "node:path";
 import { writePrivateJsonFile } from "../persistence";
 import { CHATGPT_APPROVAL_ID as ID } from "../session-create-contract";
 import { PROFILE_NAME, withPlanAccess, type HostOptions } from "./host";
@@ -162,14 +162,29 @@ function checkIdentity(approval: PlanApproval) {
   }
 }
 
+/** Pi's own installer puts a launcher in `<agent>/bin` that runs the release named in `install/current-version`. */
+function managedPackage(entry: string): string | undefined {
+  if (!entry.endsWith("/bin/pi")) return undefined;
+  const install = join(dirname(dirname(entry)), "install");
+  try {
+    const version = readFileSync(join(install, "current-version"), "utf8").trim();
+    if (!/^[0-9A-Za-z][0-9A-Za-z._+-]*$/.test(version)) return undefined;
+    const release = realpathSync(join(install, "releases", version, "node_modules/@earendil-works/pi-coding-agent"));
+    return lstatSync(join(release, PI_ENTRY)).isFile() ? release : undefined;
+  } catch { return undefined; }
+}
+
 /**
- * Default Pi package: the realpath of `pi` on PATH must be `<package>/dist/bundle/cli.js`. Nothing is executed.
+ * Default Pi package: the realpath of `pi` on PATH must be `<package>/dist/bundle/cli.js`, or
+ * the launcher of Pi's own installer. Nothing is executed.
  * Other layouts need an explicit package directory.
  */
 export function discoverPiPackageDir(which: (command: string) => string | null = Bun.which): string {
   const command = which("pi");
   let entry: string | undefined;
   try { entry = command ? realpathSync(command) : undefined; } catch { /* reported below */ }
+  const managed = entry && managedPackage(entry);
+  if (managed) return managed;
   if (!entry?.endsWith(PI_ENTRY)) {
     throw new ApprovalError(`Pi must be on the host PATH and resolve to ${PI_ENTRY.slice(1)}. For wrapper scripts, use --pi-package-dir in the CLI.`);
   }

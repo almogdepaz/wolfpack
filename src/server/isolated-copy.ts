@@ -1,9 +1,10 @@
-import { chmodSync, closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { cp, mkdtemp, rm, statfs } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { createLogger, errMsg } from "../log.js";
 import { readValidatedJsonFile, writePrivateFile, writePrivateJsonFile } from "../persistence.js";
 import { COPY_ID, COPY_LIMITS, gitArgs, isCopyLabel, isResultHeader, isRevision, IsolatedCopyError, isSnapshotHeader, MAX_HEADER_BYTES, openPackage, requireRealParents, resultDigest, runTool, sha256, START, writePackage, type CopyLabel, type ResultHeader } from "./copy-package.js";
+import { macDeveloperBin, macTool } from "./mac-sandbox.js";
 import freezeScript from "./isolated-copy-freeze.py.txt" with { type: "text" };
 
 const log = createLogger("server");
@@ -16,6 +17,12 @@ const HANDED_OUT = "handed-out";
 
 /** An agent can leave folders that even their owner may not open or empty. */
 async function removeTree(path: string): Promise<void> {
+  if (process.platform === "darwin") {
+    // A program that outlived its session can still change this folder, so only a sandbox may walk through it.
+    if (lstatSync(path, { throwIfNoEntry: false })) await runTool(macTool({ read: [], write: [realpathSync(path)] }, { PATH: "/usr/bin:/bin" }, ["/bin/sh", "-c",
+      '/usr/bin/chflags -R nouchg "$1"; /bin/chmod -RN "$1"; /bin/chmod -R u+rwX "$1"; exec /bin/rm -rf -- "$1"', "sh", realpathSync(path)]), "Could not delete the copy's files.");
+    return;
+  }
   // chmod -R does not follow links below its argument.
   if (lstatSync(path).isDirectory()) await runTool(["chmod", "-R", "u+rwX", "--", path], "Could not delete the copy's files.").catch(() => undefined);
   await rm(path, { recursive: true, force: true });
@@ -127,13 +134,20 @@ export class IsolatedCopies {
     const root = join(this.directory, id);
     const out = await mkdtemp(join(root, ".freeze-"));
     try {
-      await runTool(["/usr/bin/bwrap", "--unshare-all", "--unshare-user", "--disable-userns", "--cap-drop", "ALL", "--new-session", "--die-with-parent", "--clearenv",
+      const command = (base: string, work: string, out: string, bin: string) =>
+        [`${bin}/python3`, "-I", "-S", "-B", "-c", freezeScript, JSON.stringify(COPY_LIMITS), base, work, out, `${bin}/git`];
+      const failure = "Could not read the result from the copy. It may be too large, or contain folders that cannot be read.";
+      if (process.platform === "darwin") {
+        const [from, work, to] = [join(root, base), join(root, "work"), out].map(path => realpathSync(path)) as [string, string, string];
+        await runTool(macTool({ read: [from, work], write: [to] }, { PATH: "/usr/bin:/bin", HOME: to },
+          // In blocks of 512 bytes.
+          ["/bin/sh", "-c", `ulimit -f ${COPY_LIMITS.totalBytes * 4 / 512}; exec "$@"`, "sh", ...command(from, work, to, macDeveloperBin())]), failure, FREEZE_TIMEOUT_MS);
+      } else await runTool(["/usr/bin/bwrap", "--unshare-all", "--unshare-user", "--disable-userns", "--cap-drop", "ALL", "--new-session", "--die-with-parent", "--clearenv",
         "--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64",
         "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--ro-bind", join(root, base), "/base", "--ro-bind", join(root, "work"), "/work",
         "--bind", out, "/out", "--remount-ro", "/", "--chdir", "/",
         "--", "/usr/bin/prlimit", `--fsize=${COPY_LIMITS.totalBytes * 4}`, "--as=2147483648", "--nproc=256", "--",
-        "/usr/bin/python3", "-I", "-S", "-B", "-c", freezeScript, JSON.stringify(COPY_LIMITS)],
-      "Could not read the result from the copy. It may be too large, or contain folders that cannot be read.", FREEZE_TIMEOUT_MS);
+        ...command("/base", "/work", "/out", "/usr/bin")], failure, FREEZE_TIMEOUT_MS);
       const raw: unknown = JSON.parse(this.regularFile(join(out, "change.json"), MAX_HEADER_BYTES).toString("utf8"));
       const header = { ...(raw as object), kind: "result", snapshot: id, base: revision };
       if (!isResultHeader(header)) throw new IsolatedCopyError("The copy produced an invalid result.");

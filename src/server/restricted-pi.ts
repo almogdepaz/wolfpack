@@ -1,5 +1,7 @@
 import { isCopyWork } from "./copy-location.js";
+import { IsolatedCopyError } from "./copy-package.js";
 import { skillListFile } from "./copy-skills.js";
+import { macPi, macShell } from "./mac-copy.js";
 import { createHash } from "node:crypto";
 import { constants, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { chmod, lstat, mkdir, mkdtemp, open, readdir, readFile, realpath, rename, rm } from "node:fs/promises";
@@ -320,7 +322,7 @@ const MAX_BUN_BYTES = 256 * 1024 * 1024;
  * private, content-addressed copy of each instead, so a writable source folder cannot swap the binary
  * between this check and the mount. Optional: an unsafe or missing tool is skipped and Pi warns.
  */
-async function searchTools(owner: bigint, mounts: string[]): Promise<string[]> {
+async function toolCopies(owner: bigint): Promise<[name: string, path: string][]> {
   const source = join(process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent"), "bin");
   // Bun from the server's PATH (the login-shell PATH under the managed service), copied the same way.
   const bun = Bun.which("bun", { PATH: process.env.PATH ?? "" });
@@ -336,7 +338,7 @@ async function searchTools(owner: bigint, mounts: string[]): Promise<string[]> {
   } catch {
     return [];
   }
-  const args: string[] = [];
+  const copies: [string, string][] = [];
   for (const [name, path, limit] of tools) {
     try {
       // Check and read one opened file, never the path twice: a link or a swap after the check is refused.
@@ -354,15 +356,20 @@ async function searchTools(owner: bigint, mounts: string[]): Promise<string[]> {
       const mounted = await lstat(copy, { bigint: true });
       if (!mounted.isFile() || mounted.uid !== owner || (mounted.mode & 0o077n) !== 0n || (mounted.mode & 0o100n) === 0n
         || mounted.size !== BigInt(bytes.length)) continue;
-      args.push("--ro-bind", copy, `/opt/tools/${name}`);
-      mounts.push(`/opt/tools/${name}`);
-      // Bun is `bunx` when called by that name; package scripts use it.
-      if (name === "bun") args.push("--symlink", "bun", "/opt/tools/bunx");
+      copies.push([name, copy]);
     } catch {
       continue;
     }
   }
-  return args;
+  return copies;
+}
+
+async function searchTools(owner: bigint, mounts: string[]): Promise<string[]> {
+  return (await toolCopies(owner)).flatMap(([name, copy]) => {
+    mounts.push(`/opt/tools/${name}`);
+    // Bun is `bunx` when called by that name; package scripts use it.
+    return ["--ro-bind", copy, `/opt/tools/${name}`, ...(name === "bun" ? ["--symlink", "bun", "/opt/tools/bunx"] : [])];
+  });
 }
 
 const SKILL_LIMITS = { files: 2000, skillBytes: 16 * 1024 * 1024, totalBytes: 64 * 1024 * 1024 };
@@ -411,16 +418,16 @@ const skillDigest = (files: { path: string; bytes: Buffer }[]) => {
 /**
  * Skills the operator lists in `$WOLFPACK_DIR/restricted-pi-skills.json` ({"skills": ["/abs/skill-dir", ...]}),
  * or the ones the owner chose for an isolated copy (same format, see copy-skills.ts).
- * Each is copied into a private, content-addressed, read-only store and mounted at /opt/skills/<name>; the rest
+ * Each is copied into a private, content-addressed, read-only store, on Linux mounted at /opt/skills/<name>; the rest
  * of its source tree stays hidden. No list means no skills. A broken list refuses the launch so it is noticed.
  */
-async function restrictedSkills(owner: bigint, mounts: string[], list: string): Promise<{ args: string[]; names: string[] }> {
+async function skillCopies(owner: bigint, list: string): Promise<[name: string, path: string][]> {
   const state = resolveWolfpackDir();
   let text: string;
   try {
     text = await readFile(list, "utf8");
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { args: [], names: [] };
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
     throw new RestrictedPiError("Restricted Pi: the skill list is unreadable.");
   }
   let listed: unknown;
@@ -432,7 +439,7 @@ async function restrictedSkills(owner: bigint, mounts: string[], list: string): 
   await mkdir(store, { recursive: true, mode: 0o700 });
   const dir = await lstat(store, { bigint: true });
   requireSafe(dir.isDirectory() && dir.uid === owner && (dir.mode & 0o077n) === 0n);
-  const args: string[] = [], names: string[] = [];
+  const copies: [string, string][] = [];
   let total = 0;
   for (const [index, entry] of (listed as string[]).entries()) {
     const label = `skill ${index + 1} in the skill list`;
@@ -443,7 +450,7 @@ async function restrictedSkills(owner: bigint, mounts: string[], list: string): 
     const top = await lstat(source, { bigint: true });
     const manifest = await lstat(join(source, "SKILL.md"), { bigint: true }).catch(() => undefined);
     if (!top.isDirectory() || !manifest?.isFile()) throw new RestrictedPiError(`Restricted Pi: ${label} has no SKILL.md.`);
-    if (!SKILL_NAME.test(name) || names.includes(name)) throw new RestrictedPiError(`Restricted Pi: ${label} has an unusable or duplicate folder name.`);
+    if (!SKILL_NAME.test(name) || copies.some(([taken]) => taken === name)) throw new RestrictedPiError(`Restricted Pi: ${label} has an unusable or duplicate folder name.`);
     const files = await skillFiles(source, owner);
     const size = files.reduce((sum, file) => sum + file.bytes.length, 0);
     total += size;
@@ -466,11 +473,9 @@ async function restrictedSkills(owner: bigint, mounts: string[], list: string): 
       }
       await rename(temp, copy);
     }
-    args.push("--ro-bind", copy, `/opt/skills/${name}`);
-    mounts.push(`/opt/skills/${name}`);
-    names.push(name);
+    copies.push([name, copy]);
   }
-  return { args, names };
+  return copies;
 }
 
 /**
@@ -518,7 +523,8 @@ async function command(projectDir: string, binding?: LaunchBinding | typeof SHEL
     await mkdir(incoming, { mode: 0o700 });
     mounts.push("/opt/incoming");
   }
-  const skills = shell ? { args: [], names: [] } : await restrictedSkills(BigInt(process.geteuid!()), mounts, skillListFile(projectDir));
+  const skills = shell ? [] : await skillCopies(BigInt(process.geteuid!()), skillListFile(projectDir));
+  mounts.push(...skills.map(([name]) => `/opt/skills/${name}`));
   // Read-only covers first; masks after them so a socket inside a read-only tree is masked too.
   const coverArgs = covers.flatMap(cover => cover.kind === "ro"
     ? ["--ro-bind", join(projectDir, cover.path), `/project/${cover.path}`]
@@ -533,9 +539,9 @@ async function command(projectDir: string, binding?: LaunchBinding | typeof SHEL
     "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--tmpfs", "/home/pi",
     "--setenv", "HOME", "/home/pi", "--setenv", "PATH", "/opt/tools:/usr/bin:/bin", "--setenv", "LANG", "C.UTF-8",
     "--setenv", "TERM", "xterm-256color", "--setenv", "COLORTERM", "truecolor",
-    ...(piPackageDir && modelSocket ? ["--ro-bind", piPackageDir, "/opt/pi", "--ro-bind", modelSocket, "/run/model.sock"] : []), ...tools, ...skills.args, ...(asks ? ["--ro-bind", incoming, "/opt/incoming"] : []),
+    ...(piPackageDir && modelSocket ? ["--ro-bind", piPackageDir, "/opt/pi", "--ro-bind", modelSocket, "/run/model.sock"] : []), ...tools, ...skills.flatMap(([name, copy]) => ["--ro-bind", copy, `/opt/skills/${name}`]), ...(asks ? ["--ro-bind", incoming, "/opt/incoming"] : []),
     "--bind", projectDir, "/project", ...coverArgs, ...mask, "--remount-ro", "/", "--chdir", "/project",
-    "--", "/usr/bin/python3", "-I", "-S", "-B", "-c", runtime, ...identity, JSON.stringify({ covers, mounts, skills: skills.names, limits: (!shell && binding?.limits) || {}, asks, ...(shell && { shell }) }),
+    "--", "/usr/bin/python3", "-I", "-S", "-B", "-c", runtime, ...identity, JSON.stringify({ covers, mounts, skills: skills.map(([name]) => name), limits: (!shell && binding?.limits) || {}, asks, ...(shell && { shell }) }),
   ];
   await runHelper([...base, "check"], "Restricted Pi sandbox, checkout or model socket unavailable.");
   // Only once every check passed, and before the broker can run Pi: later repositories are the session's own.
@@ -545,17 +551,27 @@ async function command(projectDir: string, binding?: LaunchBinding | typeof SHEL
 }
 
 export async function restrictedPiCommand(projectDir: string, binding?: LaunchBinding, admit?: (baseline: ProjectBaseline) => Promise<void>): Promise<string[]> {
-  return guarded(() => command(projectDir, binding, admit));
+  if (process.platform !== "darwin") return guarded(() => command(projectDir, binding, admit));
+  return guarded(async () => {
+    if (!binding || !isCopyWork(projectDir)) throw new RestrictedPiError("On macOS, sandboxed Pi works only in an isolated copy.");
+    requireSafe("piPackageDir" in binding && binding.projectDir === projectDir);
+    const identity = async (path: string) => { const { dev, ino } = await source(path); return `${dev}:${ino}`; };
+    requireSafe(await identity(projectDir) === binding.projectIdentity && await identity(await realpath(binding.piPackageDir)) === binding.packageIdentity);
+    const owner = BigInt(process.geteuid!());
+    return macPi(projectDir, binding, await toolCopies(owner), (await skillCopies(owner, skillListFile(projectDir))).map(([, path]) => path));
+  });
 }
 
 /** Bash in the sandbox of an isolated copy. */
-export const restrictedShellCommand = (projectDir: string): Promise<string[]> => guarded(() => command(projectDir, SHELL));
+export const restrictedShellCommand = (projectDir: string): Promise<string[]> => guarded(async () => process.platform === "darwin"
+  ? macShell(projectDir, await toolCopies(BigInt(process.geteuid!()))) : command(projectDir, SHELL));
 
 async function guarded(build: () => Promise<string[]>): Promise<string[]> {
   try {
     return await build();
   } catch (error) {
     if (error instanceof RestrictedPiError) throw error;
-    throw new RestrictedPiError("Restricted Pi is unavailable. Check the server configuration and sandbox prerequisites.");
+    if (error instanceof IsolatedCopyError) throw new RestrictedPiError(error.message);
+    throw new RestrictedPiError("Restricted Pi is unavailable. Check the server configuration and sandbox prerequisites.", { cause: error });
   }
 }

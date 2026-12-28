@@ -123,7 +123,7 @@ export class CopyAsks {
     // Also from the start of the next session.
     const current = chosenSkills(workDir) ?? this.skills().filter(candidate => candidate.usual).map(candidate => candidate.name);
     chooseSkills(workDir, [...current, name], this.skills());
-    return { detail: `Read /opt/incoming/skills/${name}/SKILL.md now and follow it.` };
+    return { detail: `Read ${process.platform === "darwin" ? target : `/opt/incoming/skills/${name}`}/SKILL.md now and follow it.` };
   }
 
   private async openPage(workDir: string, { id, name }: Ask): Promise<Partial<Ask>> {

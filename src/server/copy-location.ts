@@ -5,6 +5,9 @@ import { join } from "node:path";
 const FOLDER = ".wolfpack-copies";
 const WORK = new RegExp(`/${FOLDER.replace(".", "\\.")}/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/work$`);
 
+/** Systems with a sandbox for copies: Bubblewrap on Linux, sandbox-exec on macOS. */
+export const canHoldCopies = process.platform === "linux" || process.platform === "darwin";
+
 export const copiesRoot = (devDir: string) => join(devDir, FOLDER);
 
 /** Any path among the copies: an agent wrote it, so the host must not run Git or a normal session there. */

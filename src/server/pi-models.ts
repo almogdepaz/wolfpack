@@ -4,6 +4,7 @@ import { Readable } from "node:stream";
 import { discoverPiPackageDir } from "../chatgpt/approval.js";
 import { createLogger, errMsg } from "../log.js";
 import { IsolatedCopyError } from "./copy-package.js";
+import { macNode } from "./mac-sandbox.js";
 import script from "./pi-model-host.mjs.txt" with { type: "text" };
 import type { PiModelEntry } from "./restricted-pi.js";
 import { LOCAL_TOOLS, need, object, openModelTrial, type ModelDialect, type ModelTurn } from "./restricted-plan.js";
@@ -13,7 +14,6 @@ const log = createLogger("auth");
 export const PI_PROVIDERS = ["anthropic"] as const;
 type PiProvider = typeof PI_PROVIDERS[number];
 const PROVIDER_NAMES: Record<PiProvider, string> = { anthropic: "Anthropic" };
-const NODE = "/usr/bin/node";
 const START_TIMEOUT_MS = 30_000;
 /** Time for the helper to save a login it is renewing. */
 const EXIT_TIMEOUT_MS = 10_000;
@@ -28,7 +28,7 @@ export interface PiModelList { readonly provider: string; readonly name: string;
 const installedPi = () => discoverPiPackageDir(name => Bun.which(name, { PATH: process.env.PATH }));
 
 function start(packageDir: string, ...args: string[]) {
-  return Bun.spawn([NODE, "--input-type=module", "--eval", script, packageDir, ...args], {
+  return Bun.spawn([process.platform === "darwin" ? macNode() : "/usr/bin/node", "--input-type=module", "--eval", script, packageDir, ...args], {
     cwd: "/", stdin: "pipe", stdout: "pipe", stderr: "pipe", env: process.env,
   });
 }

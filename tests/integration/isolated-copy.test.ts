@@ -5,9 +5,10 @@ import { safeRelativePath } from "../../src/server/copy-package";
 import { diffSections, wholeDiff } from "../../public/copy-diff";
 import { IsolatedCopies } from "../../src/server/isolated-copy";
 import { looksSecret, ProjectSnapshots } from "../../src/server/project-snapshot";
+import { sandboxAvailable } from "./sandbox-available";
 
-const linux = test.skipIf(process.platform !== "linux" || !["bwrap", "python3", "git", "prlimit"].every(bin => existsSync(`/usr/bin/${bin}`))
-  || !Bun.spawnSync(["/usr/bin/bwrap", "--unshare-user", "--ro-bind", "/", "/", "/bin/true"]).success);
+/** Where copies run: Linux with bwrap, or macOS with Apple's command line tools. */
+const sandboxed = test.skipIf(!sandboxAvailable);
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 
@@ -43,7 +44,7 @@ async function fixture() {
   return { root, project, at, git, origin, copies, send, apply, copy, work, snapshot };
 }
 
-linux("a copy holds the current commit's history and the uncommitted files that were shown, with no link back", async () => {
+sandboxed("a copy holds the current commit's history and the uncommitted files that were shown, with no link back", async () => {
   const f = await fixture();
   f.git(f.project, "checkout", "-q", "-b", "secret-branch");
   writeFileSync(f.at("unreleased"), "other branch");
@@ -84,7 +85,7 @@ linux("a copy holds the current commit's history and the uncommitted files that 
   expect(() => f.copies.get(id)).toThrow("no longer exists");
 });
 
-linux("nothing is sent that was not shown, and the owner's global ignore file counts", async () => {
+sandboxed("nothing is sent that was not shown, and the owner's global ignore file counts", async () => {
   const f = await fixture();
   const shown = await f.origin.preview(f.project);
   writeFileSync(f.at("later.txt"), "appeared after the list");
@@ -97,7 +98,7 @@ linux("nothing is sent that was not shown, and the owner's global ignore file co
   finally { if (previous === undefined) delete process.env.GIT_CONFIG_GLOBAL; else process.env.GIT_CONFIG_GLOBAL = previous; }
 });
 
-linux("a result applies on top of the uncommitted changes it started from", async () => {
+sandboxed("a result applies on top of the uncommitted changes it started from", async () => {
   const f = await fixture();
   writeFileSync(f.at("src/a.txt"), "my edit\n");
   writeFileSync(f.at("src/mine.txt"), "mine\n");
@@ -111,7 +112,7 @@ linux("a result applies on top of the uncommitted changes it started from", asyn
   expect(readFileSync(f.at("src/a.txt"), "utf8")).toBe("my edit\nagent edit\n");
 });
 
-linux("the project's machine refuses a result that is altered, cut short, or from another copy", async () => {
+sandboxed("the project's machine refuses a result that is altered, cut short, or from another copy", async () => {
   const f = await fixture();
   writeFileSync(join(f.work, "src/a.txt"), "agent\n");
   const { digest } = await f.copies.freeze(f.copy.id);
@@ -138,7 +139,7 @@ test("credential-like names stay behind, ordinary source files do not", () => {
   for (const path of [".env.example", "src/auth.ts", "secrets.ts", "src/credentials/index.ts", "tokenizer.json", "keyboard.ts", "public-key.md"]) expect([path, looksSecret(path)]).toEqual([path, false]);
 });
 
-linux("a result reaches the project only through apply, and carries exactly the reviewed changes", async () => {
+sandboxed("a result reaches the project only through apply, and carries exactly the reviewed changes", async () => {
   const f = await fixture();
   const before = f.snapshot();
   writeFileSync(join(f.work, "src/a.txt"), "one\nTWO\n");
@@ -169,7 +170,7 @@ linux("a result reaches the project only through apply, and carries exactly the 
   expect((await f.copies.freeze(f.copy.id)).digest).not.toBe(result.digest);
 });
 
-linux("apply changes nothing when a touched file moved on, a new file exists or a parent folder is a link", async () => {
+sandboxed("apply changes nothing when a touched file moved on, a new file exists or a parent folder is a link", async () => {
   const f = await fixture();
   writeFileSync(join(f.work, "run.sh"), "#!/bin/sh\necho hi\n");
   writeFileSync(join(f.work, "src/a.txt"), "agent\n");
@@ -197,7 +198,7 @@ linux("apply changes nothing when a touched file moved on, a new file exists or 
   expect(f.apply(digest)).toMatchObject({ applied: 3 });
 });
 
-linux("the agent's Git config, attributes and links cannot run code, leak host files or hide changes", async () => {
+sandboxed("the agent's Git config, attributes and links cannot run code, leak host files or hide changes", async () => {
   const f = await fixture();
   const marker = join(f.root, "ran");
   writeFileSync(join(f.root, "host-secret"), "SECRET-CONTENT");
@@ -234,7 +235,7 @@ test("paths from the sandbox cannot leave the project or reach Git metadata", ()
   }
 });
 
-linux("what the agent hides in nested repositories, submodules, odd names or file/folder swaps is reported and blocks Apply", async () => {
+sandboxed("what the agent hides in nested repositories, submodules, odd names or file/folder swaps is reported and blocks Apply", async () => {
   const f = await fixture();
   const library = await fixture();
   f.git(f.project, "-c", "protocol.file.allow=always", "submodule", "add", "-q", library.project, "module");
@@ -261,7 +262,7 @@ linux("what the agent hides in nested repositories, submodules, odd names or fil
   expect(f.snapshot()).toEqual(before);
 });
 
-linux("a copy is made only from a whole repository", async () => {
+sandboxed("a copy is made only from a whole repository", async () => {
   const f = await fixture();
   await expect(f.origin.preview(f.at("src"))).rejects.toThrow("Choose project instead");
   writeFileSync(f.at("src/a.txt"), "second\n");
@@ -272,7 +273,7 @@ linux("a copy is made only from a whole repository", async () => {
   expect((await f.origin.preview(join(f.root, "linked"))).included).toEqual([]);
 });
 
-linux("a copy can be applied again and again; each review shows only what is new since", async () => {
+sandboxed("a copy can be applied again and again; each review shows only what is new since", async () => {
   const f = await fixture();
   const round = async () => {
     const { digest, changes } = await f.copies.freeze(f.copy.id);
@@ -309,7 +310,7 @@ linux("a copy can be applied again and again; each review shows only what is new
   expect([...new Bun.Glob("**/original/**").scanSync({ cwd: join(f.root, "origin") })]).toEqual([]);
 });
 
-linux("large files, unreadable folders and binary content cannot change without the review saying so", async () => {
+sandboxed("large files, unreadable folders and binary content cannot change without the review saying so", async () => {
   const f = await fixture();
   const size = 17 * 1024 * 1024;
   writeFileSync(f.at("large.bin"), Buffer.alloc(size, 1));
@@ -335,7 +336,7 @@ linux("large files, unreadable folders and binary content cannot change without 
   expect((await f.copies.freeze(id)).changes.map(change => [change.path, change.hidden])).toEqual([["src/a.txt", undefined], ["x.js", true]]);
 });
 
-linux("a flood of unsupported files and a huge diff stay small", async () => {
+sandboxed("a flood of unsupported files and a huge diff stay small", async () => {
   const f = await fixture();
   mkdirSync(join(f.work, "links"));
   for (let index = 0; index < 3000; index++) symlinkSync("/x", join(f.work, "links", `${index}`.padStart(200, "x")));
@@ -348,7 +349,7 @@ linux("a flood of unsupported files and a huge diff stay small", async () => {
   expect([diff.truncated, diff.text.length]).toEqual([true, 2 * 1024 * 1024]);
 });
 
-linux("a copy with folders its owner may not open can still be discarded, and leftovers go at the next start", async () => {
+sandboxed("a copy with folders its owner may not open can still be discarded, and leftovers go at the next start", async () => {
   const f = await fixture();
   mkdirSync(join(f.work, "closed/inner"), { recursive: true });
   mkdirSync(join(f.root, "outside"), { mode: 0o500 });
@@ -365,7 +366,7 @@ linux("a copy with folders its owner may not open can still be discarded, and le
   expect(f.copies.get(kept.id).id).toBe(kept.id);
 });
 
-linux("listing and sending never run commands from Git config, fetch, or follow links out of the project", async () => {
+sandboxed("listing and sending never run commands from Git config, fetch, or follow links out of the project", async () => {
   const f = await fixture();
   const marker = join(f.root, "ran");
   const evil = join(f.root, "evil.sh");
@@ -400,7 +401,7 @@ linux("listing and sending never run commands from Git config, fetch, or follow 
   expect(shown.included).toEqual([]);
 });
 
-linux("the same result accepted twice at once leaves a copy that works, whatever its attributes say", async () => {
+sandboxed("the same result accepted twice at once leaves a copy that works, whatever its attributes say", async () => {
   for (const delay of [0, 2, 5, 10, 20, 40]) {
     const f = await fixture();
     // Git refuses to add a file with this encoding and without its mark.
@@ -417,7 +418,7 @@ linux("the same result accepted twice at once leaves a copy that works, whatever
   }
 }, 30_000);
 
-linux("no character in a file can hide a part of it, or of another file, from the review page", async () => {
+sandboxed("no character in a file can hide a part of it, or of another file, from the review page", async () => {
   const f = await fixture();
   // To a browser each of these ends a line; to Git only the newline does.
   const breaks = ["\r", "\u2028", "\u2029", "\v", "\f", "\u0085"];
@@ -436,7 +437,7 @@ linux("no character in a file can hide a part of it, or of another file, from th
   expect(wholeDiff(text, changes)).toBe(true);
 });
 
-linux("names that Git writes in quotes are found, too", async () => {
+sandboxed("names that Git writes in quotes are found, too", async () => {
   const f = await fixture();
   const names = ['say "hi".txt', "tab\there.txt", "bell\u0007.txt", "del\u007f.txt", "ünï \u2028.txt", "new\nline.txt"];
   for (const name of names) writeFileSync(join(f.work, name), `of ${JSON.stringify(name)}\n`);
@@ -448,7 +449,7 @@ linux("names that Git writes in quotes are found, too", async () => {
   expect(wholeDiff(text, changes)).toBe(true);
 });
 
-linux("a copy discarded while an Apply is being recorded is gone for good", async () => {
+sandboxed("a copy discarded while an Apply is being recorded is gone for good", async () => {
   for (const delay of [0, 1, 3, 6, 10, 15, 25]) {
     const f = await fixture();
     writeFileSync(join(f.work, "src/a.txt"), "changed\n");
@@ -479,7 +480,7 @@ test("a diff that does not add up is never taken for the whole change", () => {
   expect(wholeDiff("diff --git b/a b/a\nnew file mode 100644\nBinary files /dev/null and b/a differ\n", named("a"))).toBe(false);
 });
 
-linux("the review page finds every file's part in the diff that Git really writes", async () => {
+sandboxed("the review page finds every file's part in the diff that Git really writes", async () => {
   const f = await fixture();
   writeFileSync(join(f.work, "src/a.txt"), "changed\n");
   rmSync(join(f.work, "src/old.txt"));

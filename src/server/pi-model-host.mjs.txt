@@ -1,4 +1,4 @@
-// Runs on the host under /usr/bin/node, never in a sandbox: makes model calls with the owner's own Pi library
+// Runs on the host under Node, never in a sandbox: makes model calls with the owner's own Pi library
 // and its saved login. It answers only this process's parent, one JSON object per line. What it is asked was
 // rebuilt from checked fields by pi-models.ts; which provider and model it may use is fixed at start.
 import { createInterface } from "node:readline";

@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join, resolve } from "node:path";
@@ -15,10 +15,10 @@ import { openProjectGit } from "../../src/server/project-git";
 import { restrictedShellCommand } from "../../src/server/restricted-pi";
 import { ProjectSnapshots } from "../../src/server/project-snapshot";
 import { SessionIdentityStore } from "../../src/server/session-identity";
+import { sandboxAvailable } from "./sandbox-available";
 
-const sandbox = process.platform === "linux" && ["bwrap", "python3", "git", "prlimit"].every(bin => existsSync(`/usr/bin/${bin}`))
-  && Bun.spawnSync(["/usr/bin/bwrap", "--unshare-user", "--ro-bind", "/", "/", "/bin/true"]).success;
-const linux = test.skipIf(!sandbox);
+const sandbox = sandboxAvailable;
+const sandboxed = test.skipIf(!sandboxAvailable);
 const broker = ["debug", "release"].map(mode => resolve(import.meta.dir, `../../broker/target/${mode}/wolfpack-broker`)).find(path => existsSync(path));
 const cleanups: (() => unknown)[] = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
@@ -52,12 +52,12 @@ function project(devDir: string, name = "app", files: Record<string, string> = {
 }
 
 function temporary() {
-  const root = mkdtempSync("/tmp/wp-copies-");
+  const root = realpathSync(mkdtempSync("/tmp/wp-copies-"));
   cleanups.push(() => rmSync(root, { recursive: true, force: true }));
   return root;
 }
 
-linux("a project goes to another machine, is changed there and comes back only after approval", async () => {
+sandboxed("a project goes to another machine, is changed there and comes back only after approval", async () => {
   const root = temporary();
   const host = await machine(root, "linux");
   const mac = await machine(root, "mac", { address: async name => { expect(name).toBe("optimusprime"); return host.url; } });
@@ -93,7 +93,7 @@ linux("a project goes to another machine, is changed there and comes back only a
   expect(existsSync(projectDir)).toBe(false);
 });
 
-linux("every kind of change adds up on the review page", async () => {
+sandboxed("every kind of change adds up on the review page", async () => {
   const root = temporary();
   const host = await machine(root, "linux");
   const { dir } = project(host.devDir, "app", { "gone.txt": "1\n2\n", "gone-empty.txt": "", "mode.sh": "x\n", "both.sh": "x\n", "bin.dat": "\0a", "fill.txt": "", "drain.txt": "x\n", "end.txt": "no end" });
@@ -109,7 +109,7 @@ linux("every kind of change adds up on the review page", async () => {
   expect(existsSync(join(dir, "new.txt"))).toBe(false);
 });
 
-linux("a machine that returns something else than what was reviewed changes nothing", async () => {
+sandboxed("a machine that returns something else than what was reviewed changes nothing", async () => {
   const root = temporary();
   const host = await machine(root, "linux");
   let result: Buffer | undefined;
@@ -138,7 +138,7 @@ linux("a machine that returns something else than what was reviewed changes noth
   expect(readFileSync(join(dir, "a.txt"), "utf8")).toBe("reviewed\n");
 });
 
-linux("refusals: bad input, unreachable machines, copies of copies, live sessions and damaged packages", async () => {
+sandboxed("refusals: bad input, unreachable machines, copies of copies, live sessions and damaged packages", async () => {
   const root = temporary();
   const sessions: Record<string, { projectPath: string; restricted?: true }> = {};
   const host = await machine(root, "linux", { backend: { listIdentities: async () => sessions, listSessionFacts: async () => Object.values(sessions).map(identity => ({ alive: true, identity })) }, address: async () => "http://127.0.0.1:1" });
@@ -165,7 +165,7 @@ linux("refusals: bad input, unreachable machines, copies of copies, live session
   expect((await host.call("apply", { id, digest: (await host.call("review", { id })).body.digest })).body).toMatchObject({ applied: 1 });
 });
 
-linux("packages are installed without running any project code, and the project's own files stay out of reach", async () => {
+sandboxed("packages are installed without running any project code, and the project's own files stay out of reach", async () => {
   const root = temporary();
   // A package server for one package, which also records whatever else asks it for something.
   mkdirSync(join(root, "tar/package"), { recursive: true });
@@ -219,7 +219,7 @@ linux("packages are installed without running any project code, and the project'
   expect(await installDependencies(dir)).toBe("failed");
 });
 
-test.skipIf(!sandbox || !broker || !existsSync("/usr/bin/node"))("restricted Pi works in a copy with Git of its own, and nothing else may open the copy", async () => {
+test.skipIf(!sandbox || !broker || process.platform !== "linux" || !existsSync("/usr/bin/node"))("restricted Pi works in a copy with Git of its own, and nothing else may open the copy", async () => {
   const root = temporary();
   // The backend needs the copy's folder first.
   let live: BrokerBackend | undefined;
@@ -323,7 +323,7 @@ setInterval(() => {}, 1000);`);
   expect(existsSync(projectDir)).toBe(false);
 }, 30_000);
 
-test.skipIf(!sandbox || !broker)("a session ended at any moment of its start leaves nothing running", async () => {
+test.skipIf(!sandbox || !broker || process.platform !== "linux")("a session ended at any moment of its start leaves nothing running", async () => {
   const root = temporary();
   const work = join(root, "dev/.wolfpack-copies", crypto.randomUUID(), "work");
   mkdirSync(work, { recursive: true });
@@ -359,7 +359,7 @@ test.skipIf(!sandbox || !broker)("a session ended at any moment of its start lea
   try { await until(() => running().length === 0); } finally { for (const pid of related()) process.kill(Number(pid), "SIGKILL"); }
 }, 30_000);
 
-linux("a model of the owner's Pi starts only from this host's own page, for one existing copy", async () => {
+sandboxed("a model of the owner's Pi starts only from this host's own page, for one existing copy", async () => {
   const root = temporary();
   const created: unknown[][] = [];
   const list = [{ provider: "anthropic", name: "Anthropic", cost: "costs money", models: [{ id: "claude-test", name: "Claude Test" }] }];
@@ -389,7 +389,7 @@ linux("a model of the owner's Pi starts only from this host's own page, for one 
   expect((await start(wanted, host.url))[1].error).toContain("turned off");
 });
 
-linux("copies are off until the owner turns them on in Settings; turning them off keeps what exists", async () => {
+sandboxed("copies are off until the owner turns them on in Settings; turning them off keeps what exists", async () => {
   const root = temporary();
   const saved = process.env.WOLFPACK_SETTINGS_PATH;
   process.env.WOLFPACK_SETTINGS_PATH = join(root, "settings.json");
@@ -416,7 +416,7 @@ linux("copies are off until the owner turns them on in Settings; turning them of
   expect((await host.call("discard", { id })).body).toEqual({ ok: true });
 });
 
-linux("when the copy does not hear about an Apply, later reviews never make it unusable", async () => {
+sandboxed("when the copy does not hear about an Apply, later reviews never make it unusable", async () => {
   const root = temporary();
   const host = await machine(root, "linux");
   let deaf = false;
@@ -444,7 +444,7 @@ linux("when the copy does not hear about an Apply, later reviews never make it u
   expect(readFileSync(join(dir, "a.txt"), "utf8")).toBe("later 5\n");
 });
 
-linux("a copy whose confirmation was lost, or whose packages failed, can still be applied", async () => {
+sandboxed("a copy whose confirmation was lost, or whose packages failed, can still be applied", async () => {
   const root = temporary();
   const host = await machine(root, "linux", { install: async () => { throw Error("installer broke"); } });
   let lose: Response | undefined;
@@ -476,7 +476,7 @@ test("building the routes touches nothing in the server context", () => {
   expect(Object.keys(createCopyRoutes(untouchable as never)).length).toBeGreaterThan(5);
 });
 
-linux("a long turn in a copy ends with one notice that opens the review; short turns and live projects give none", async () => {
+sandboxed("a long turn in a copy ends with one notice that opens the review; short turns and live projects give none", async () => {
   const root = temporary();
   const host = await machine(root, "linux");
   const { dir } = project(host.devDir);

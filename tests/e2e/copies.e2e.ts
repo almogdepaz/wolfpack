@@ -665,7 +665,7 @@ test("Settings turns isolated copies on and off for this machine", async ({ page
   await expect(page.getByRole("link", { name: "Turn them on in Settings" })).toHaveAttribute("href", "/#settings-copies");
   supported = false;
   await page.goto(`${server.baseUrl}/#settings-copies`);
-  await expect(page.locator("#isolated-copies-status")).toHaveText("Needs a Linux machine.");
+  await expect(page.locator("#isolated-copies-status")).toHaveText("Needs Linux or macOS.");
   // The guide and its section exist in this repository.
   const [file, section] = (await page.getByRole("link", { name: "When to use one" }).getAttribute("href"))!.split("/blob/main/")[1]!.split("#");
   expect(readFileSync(file!, "utf8")).toContain(`## ${section!.replaceAll("-", " ")}\n`);

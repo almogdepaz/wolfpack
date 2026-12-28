@@ -1,6 +1,6 @@
 # Embedded as data in the server binary. On the host, `scan` reads metadata before launch and `sweep`
 # only renames HEAD of repositories created since; everything else runs only after bwrap isolation.
-import errno, json, os, pty, re, select, shutil, signal, socket, socketserver, stat, subprocess, sys, termios, threading, time, tty
+import errno, json, os, pty, re, select, shlex, shutil, signal, socket, socketserver, stat, subprocess, sys, termios, threading, time, tty
 
 MODEL_SOCKET = '/run/model.sock'
 PARENT = 3  # Read end of the launcher's pipe; readable only once the launcher has ended.
@@ -273,13 +273,14 @@ def pi_settings(limits):
 # Provider-neutral: the same relay serves ChatGPT plan sessions and configured local models.
 ASK_NOTE = (
     'You have no network. When you need a package that is not installed, one public web page, or a skill the owner mentioned, ask for it: '
-    '`python3 /home/pi/ask-owner package NAME[@VERSION] [--dev] [--in WORKSPACE_FOLDER] --why "one sentence"`, '
-    '`python3 /home/pi/ask-owner page https://FULL_ADDRESS --why "one sentence"` or '
-    '`python3 /home/pi/ask-owner skill NAME --why "one sentence"`. The owner decides, which can take many minutes: '
+    '`python3 ASK_OWNER package NAME[@VERSION] [--dev] [--in WORKSPACE_FOLDER] --why "one sentence"`, '
+    '`python3 ASK_OWNER page https://FULL_ADDRESS --why "one sentence"` or '
+    '`python3 ASK_OWNER skill NAME --why "one sentence"`. The owner decides, which can take many minutes: '
     'run it with a timeout of 86400 seconds and wait. It installs what was allowed and prints the result. '
     'Ask only for what the task needs, one thing at a time, and never repeat a refused request.')
 
 # Runs as an ordinary command in the sandbox. It holds no authority: the host shows the request to the owner.
+# A first line sets SOCKET, INCOMING, PROJECT, PAGES and COPY for the system it runs on.
 ASK = r'''
 import html.parser, http.client, json, os, re, socket, subprocess, sys, time
 
@@ -287,7 +288,7 @@ import html.parser, http.client, json, os, re, socket, subprocess, sys, time
 def host(body):
     connection = http.client.HTTPConnection('localhost', timeout=30)
     connection.sock = socket.socket(socket.AF_UNIX)
-    connection.sock.connect('/run/model.sock')
+    connection.sock.connect(SOCKET)
     connection.request('POST', '/v1/asks', json.dumps(body), {'content-type': 'application/json'})
     response = connection.getresponse()
     reply = json.loads(response.read())
@@ -349,10 +350,10 @@ while ask['state'] in ('waiting', 'working'):
     ask = host({'poll': ask['id']})
 if ask['state'] != 'done':
     sys.exit(ask.get('detail', 'Not done.'))
-source = '/opt/incoming/' + ask['id']
+source = INCOMING + '/' + ask['id']
 if ask['kind'] == 'package':
-    subprocess.run(['cp', '-a', '--remove-destination', source + '/tree/.', '/project/'], check=True)
-    path = os.path.join('/project', ask.get('folder', ''), 'package.json')
+    subprocess.run([*COPY, source + '/tree/.', PROJECT + '/'], check=True)
+    path = os.path.join(PROJECT, ask.get('folder', ''), 'package.json')
     manifest = {}
     if os.path.exists(path):
         with open(path) as f:
@@ -369,8 +370,8 @@ if ask['kind'] == 'page':
         parser = Text()
         parser.feed(text)
         text = re.sub(r'\n\s*\n+', '\n\n', ''.join(parser.out)).strip() + '\n'
-    os.makedirs('/tmp/pages', exist_ok=True)
-    path = '/tmp/pages/' + ask['id'][:8] + '.txt'
+    os.makedirs(PAGES, exist_ok=True)
+    path = PAGES + '/' + ask['id'][:8] + '.txt'
     with open(path, 'w') as f:
         f.write(text)
     host({'taken': ask['id']})
@@ -493,7 +494,60 @@ def terminal(program, argv, start=lambda: None):
         os.close(master)
 
 
+def pi_setup(home, base_url, model, api, limits, skills, path, ask):
+    """Writes Pi's private configuration in the session's home. Returns the arguments that keep Pi to it."""
+    provider = {'api': api, 'baseUrl': base_url, 'apiKey': 'local-placeholder', 'models': [pi_model(model, limits)]}
+    agent = os.path.join(home, '.pi/agent')
+    os.makedirs(agent)
+    if api == 'openai-responses':
+        # Pi needs both flags to place local function schemas in additional_tools.
+        provider['compat'] = {'supportsMidConvoSystemMessages': True, 'supportsAdditionalTools': True,
+                              'supportsToolSearch': False, 'supportsMaxOutputTokens': False,
+                              'supportsMidConvoEffort': False, 'promptCacheKeyMode': 'disabled',
+                              'supportsLongCacheRetention': False}
+        with open(os.path.join(agent, 'settings.json'), 'x') as f:
+            json.dump({'retry': {'enabled': False, 'provider': {'maxRetries': 0}}, **pi_settings(limits)}, f)
+    with open(os.path.join(agent, 'models.json'), 'x') as f:
+        json.dump({'providers': {'restricted': provider}}, f)
+    # Tell the model what is missing, so it does not spend requests trying tools or installs.
+    missing = [tool for tool in COMMON_TOOLS if not shutil.which(tool, path=path)]
+    notes = [sandbox_note(missing)] if missing else []
+    if ask:
+        with open(os.path.join(home, 'ask-owner'), 'x') as f:
+            f.write(f"{', '.join(ask)} = {', '.join(map(repr, ask.values()))}\n{ASK}")
+        notes.append(ASK_NOTE.replace('ASK_OWNER', shlex.quote(os.path.join(home, 'ask-owner'))))
+    return [*(['--append-system-prompt', ' '.join(notes)] if notes else []), '--offline', '--no-session', '--no-approve',
+            '--no-extensions', '--no-mcp', '--no-skills', '--no-themes', '--no-context-files', '--no-prompt-templates',
+            *[arg for skill in skills for arg in ('--skill', skill)], '--provider', 'restricted', '--model', model]
+
+
+# macOS has no private loopback, so Pi gets no port at all: connections to this name go to the model socket.
+MAC_HOST = 'wolfpack.invalid'
+MAC_CONNECT = """const net = require('node:net');
+const { connect } = net;
+net.connect = net.createConnection = (...args) => args[0]?.host === %s || args[0]?.hostname === %s ? connect({ path: %s }) : connect(...args);
+require('node:module').syncBuiltinESMExports();
+"""
+
+
+def mac_pi(spec):
+    """macOS, inside the sandbox (see mac-sandbox.ts): sets Pi up and becomes it. Must run on Python 3.9."""
+    os.umask(0o077)
+    home = os.environ['HOME']
+    connect = os.path.join(home, 'connect.cjs')
+    with open(connect, 'x') as f:
+        f.write(MAC_CONNECT % tuple(map(json.dumps, (MAC_HOST, MAC_HOST, spec['socket']))))
+    argv = pi_setup(home, f'http://{MAC_HOST}/v1', spec['model'], spec['api'], spec['limits'], spec['skills'], os.environ['PATH'],
+                    spec.get('incoming') and {'SOCKET': spec['socket'], 'INCOMING': spec['incoming'], 'PROJECT': os.getcwd(),
+                                              'PAGES': os.path.join(home, 'tmp/pages'), 'COPY': ['/usr/bin/ditto']})
+    for name in (signal.SIGPIPE, signal.SIGXFSZ):
+        signal.signal(name, signal.SIG_DFL)
+    os.execv(spec['node'], [spec['node'], '--require', connect, os.path.join(spec['package'], 'dist/bundle/cli.js'), *argv])
+
+
 if __name__ == '__main__':
+    if sys.argv[1] == 'mac-pi':
+        mac_pi(json.loads(sys.argv[2]))
     if sys.argv[1] == 'scan':
         scan(sys.argv[2])
         sys.exit(0)
@@ -525,33 +579,10 @@ if __name__ == '__main__':
     server = socketserver.ThreadingTCPServer(('127.0.0.1', 0), Bridge)
     server.daemon_threads = True  # In-flight requests must never outlive Pi.
     model, api = sys.argv[6:8]
-    limits = json.loads(sys.argv[4]).get('limits', {})
-    provider = {'api': api, 'baseUrl': f'http://127.0.0.1:{server.server_address[1]}/v1',
-                'apiKey': 'local-placeholder', 'models': [pi_model(model, limits)]}
-    os.makedirs('/home/pi/.pi/agent')
-    if api == 'openai-responses':
-        # Pi needs both flags to place local function schemas in additional_tools.
-        provider['compat'] = {'supportsMidConvoSystemMessages': True, 'supportsAdditionalTools': True,
-                              'supportsToolSearch': False, 'supportsMaxOutputTokens': False,
-                              'supportsMidConvoEffort': False, 'promptCacheKeyMode': 'disabled',
-                              'supportsLongCacheRetention': False}
-        with open('/home/pi/.pi/agent/settings.json', 'x') as f:
-            json.dump({'retry': {'enabled': False, 'provider': {'maxRetries': 0}}, **pi_settings(limits)}, f)
-    with open('/home/pi/.pi/agent/models.json', 'x') as f:
-        json.dump({'providers': {'restricted': provider}}, f)
-
+    spec = json.loads(sys.argv[4])
     # Only skills the host copied and mounted read-only; discovered skills stay off.
-    skills = [arg for name in json.loads(sys.argv[4]).get('skills', []) for arg in ('--skill', f'/opt/skills/{name}')]
-    # Tell the model what is missing, so it does not spend requests trying tools or installs.
-    missing = [tool for tool in COMMON_TOOLS if not shutil.which(tool, path='/opt/tools:/usr/bin:/bin')]
-    asks = json.loads(sys.argv[4]).get('asks')
-    if asks:
-        with open('/home/pi/ask-owner', 'x') as f:
-            f.write(ASK)
-    notes = ([sandbox_note(missing)] if missing else []) + ([ASK_NOTE] if asks else [])
-    note = ['--append-system-prompt', ' '.join(notes)] if notes else []
+    argv = pi_setup('/home/pi', f'http://127.0.0.1:{server.server_address[1]}/v1', model, api, spec.get('limits', {}),
+                    [f'/opt/skills/{name}' for name in spec.get('skills', [])], '/opt/tools:/usr/bin:/bin',
+                    spec.get('asks') and {'SOCKET': MODEL_SOCKET, 'INCOMING': '/opt/incoming', 'PROJECT': '/project', 'PAGES': '/tmp/pages', 'COPY': ['cp', '-a', '--remove-destination']})
     # After the fork: the child must not inherit the server thread.
-    sys.exit(terminal(NODE, [NODE, CLI, *note, '--offline', '--no-session', '--no-approve', '--no-extensions', '--no-mcp',
-                             '--no-skills', '--no-themes', '--no-context-files', '--no-prompt-templates', *skills,
-                             '--provider', 'restricted', '--model', model],
-                      lambda: threading.Thread(target=server.serve_forever, daemon=True).start()))
+    sys.exit(terminal(NODE, [NODE, CLI, *argv], lambda: threading.Thread(target=server.serve_forever, daemon=True).start()))

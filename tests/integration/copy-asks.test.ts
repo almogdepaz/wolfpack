@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { CopyAsks, inbox, type Ask } from "../../src/server/copy-asks";
 import { stageManifests } from "../../src/server/copy-dependencies";
@@ -9,15 +9,16 @@ import { askNotice } from "../../src/server/copy-notice";
 import { chosenSkills, type Skill } from "../../src/server/copy-skills";
 import { IsolatedCopies } from "../../src/server/isolated-copy";
 import { ProjectSnapshots } from "../../src/server/project-snapshot";
+import { sandboxAvailable } from "./sandbox-available";
+import { macPath } from "../../src/server/mac-sandbox";
 
-const linux = test.skipIf(process.platform !== "linux" || !["bwrap", "python3", "git"].every(bin => existsSync(`/usr/bin/${bin}`))
-  || !Bun.spawnSync(["/usr/bin/bwrap", "--unshare-user", "--ro-bind", "/", "/", "/bin/true"]).success);
+const sandboxed = test.skipIf(!sandboxAvailable);
 const cleanups: (() => unknown)[] = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
 const DAY = 86_400_000;
 
 async function fixture(files: Record<string, string> = {}, skills: Skill[] = []) {
-  const root = mkdtempSync("/tmp/wp-asks-");
+  const root = realpathSync(mkdtempSync("/tmp/wp-asks-"));
   cleanups.push(() => rmSync(root, { recursive: true, force: true }));
   const requests: string[] = [];
   const tarballs = new Map<string, Buffer>();
@@ -47,7 +48,7 @@ async function fixture(files: Record<string, string> = {}, skills: Skill[] = [])
   const project = join(root, "dev/app");
   mkdirSync(project, { recursive: true });
   for (const [path, content] of Object.entries({ "package.json": '{ "name": "app" }\n', ".gitignore": "node_modules\n", ".npmrc": `registry=${registry.url.origin}/\n`, ...files })) writeFileSync(join(project, path), content);
-  for (const args of [["init", "-q"], ["add", "-A", "-f"], ["-c", "user.name=t", "-c", "user.email=t@x.invalid", "commit", "-qm", "b"]]) Bun.spawnSync(["git", ...args], { cwd: project });
+  for (const args of [["init", "-q"], ["add", "-A", "-f"], ["-c", "user.name=t", "-c", "user.email=t@x.invalid", "commit", "-qm", "b"]]) Bun.spawnSync(["git", ...args], { cwd: project, env: { PATH: process.env.PATH!, HOME: root } });
   const origin = new ProjectSnapshots(join(root, "origin"));
   const copies = new IsolatedCopies(copiesRoot(join(root, "dev")));
   const { id } = await copies.create((await origin.create(project, (await origin.preview(project)).fingerprint)).file);
@@ -59,7 +60,7 @@ async function fixture(files: Record<string, string> = {}, skills: Skill[] = [])
 }
 const packageAsk = (name: string, more = {}) => ({ kind: "package", name, reason: "needed\n for  tests", ...more });
 
-linux("an allowed package arrives in the read-only inbox, at an exact version that is a few days old", async () => {
+sandboxed("an allowed package arrives in the read-only inbox, at an exact version that is a few days old", async () => {
   const f = await fixture();
   // The agent's own edits must not widen what the owner allows, or redirect it.
   writeFileSync(join(f.work, "package.json"), '{ "dependencies": { "extra": "1.0.0" }, "scripts": { "postinstall": "x" } }');
@@ -86,7 +87,7 @@ linux("an allowed package arrives in the read-only inbox, at an exact version th
   expect(["dep", "extra"].map(name => existsSync(join(inbox(f.work), second.id, "tree/node_modules", name)))).toEqual([true, true]);
 });
 
-linux("refused, too new, unknown and malformed requests bring nothing in", async () => {
+sandboxed("refused, too new, unknown and malformed requests bring nothing in", async () => {
   const f = await fixture();
   const refused = f.asks.receive(f.work, packageAsk("dep"));
   expect(await f.asks.answer(f.work, refused.id, false)).toMatchObject({ state: "refused" });
@@ -101,7 +102,7 @@ linux("refused, too new, unknown and malformed requests bring nothing in", async
   expect(() => f.asks.receive(f.work, { kind: "web", name: "x", reason: "y" })).toThrow("Only packages, skills and web pages");
 });
 
-linux("an npm project gets the package and an updated package-lock.json", async () => {
+sandboxed("an npm project gets the package and an updated package-lock.json", async () => {
   const f = await fixture({ "package.json": '{ "name": "app", "version": "1.0.0", "dependencies": { "dep": "^1.0.0" } }\n' });
   // The lock pins the older version; adding something else must not move it.
   const locked = (name: string) => ({ version: "1.0.0", resolved: `REGISTRY/${name}-1.0.0.tgz` });
@@ -115,14 +116,14 @@ linux("an npm project gets the package and an updated package-lock.json", async 
   const tree = join(inbox(f.work), id, "tree");
   expect(["dep", "extra"].map(name => JSON.parse(readFileSync(join(tree, "node_modules", name, "package.json"), "utf8")).version)).toEqual(["1.0.0", "1.1.0"]);
   expect(existsSync(join(tree, "bun.lock"))).toBe(false);
-  if (existsSync("/usr/bin/npm")) {
+  if (process.platform === "darwin" ? Bun.which("npm", { PATH: macPath() }) : existsSync("/usr/bin/npm")) {
     const { packages } = JSON.parse(readFileSync(join(tree, "package-lock.json"), "utf8"));
     expect([packages["node_modules/dep"].version, packages["node_modules/extra"].version]).toEqual(["1.0.0", "1.1.0"]);
     expect(answer.detail).toBe("extra 1.1.0 is installed.");
   } else expect(answer.detail).toContain("package-lock.json could not be updated");
 }, 60_000);
 
-linux("in a workspace the package goes to the folder that was named, and unknown folders are refused", async () => {
+sandboxed("in a workspace the package goes to the folder that was named, and unknown folders are refused", async () => {
   const f = await fixture({ "package.json": '{ "name": "app", "workspaces": ["lib"] }\n' });
   mkdirSync(join(f.work, "../base/lib"));
   writeFileSync(join(f.work, "../base/lib/package.json"), '{ "name": "lib", "version": "1.0.0" }\n');
@@ -135,7 +136,7 @@ linux("in a workspace the package goes to the folder that was named, and unknown
   expect(Bun.spawnSync([process.execPath, "-e", "console.log(require('dep'))"], { cwd: join(inbox(f.work), id, "tree/lib") }).stdout.toString()).toBe("dep 1.1.0\n");
 });
 
-linux("a dependency that is a project folder is refused, and npm settings never reach the installer", async () => {
+sandboxed("a dependency that is a project folder is refused, and npm settings never reach the installer", async () => {
   const f = await fixture({ "bun.lock": '{ "packages": { "x": ["x@file:v/x"] } }' });
   const { id } = f.asks.receive(f.work, packageAsk("dep"));
   expect((await f.asks.answer(f.work, id, true)).detail).toContain("folder in the project");
@@ -160,7 +161,7 @@ test("only public https addresses can be asked for, and the owner sees the exact
   for (const address of ["93.184.215.14", "1.1.1.1", "2606:4700::1111"]) expect([address, isPublicAddress(address)]).toEqual([address, true]);
 });
 
-linux("a page whose name points inside is never contacted; an allowed one arrives in the inbox", async () => {
+sandboxed("a page whose name points inside is never contacted; an allowed one arrives in the inbox", async () => {
   const f = await fixture();
   let contacted = false;
   const listener = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { open() { contacted = true; }, data() {} } });
@@ -174,8 +175,8 @@ linux("a page whose name points inside is never contacted; an allowed one arrive
   expect(readFileSync(join(inbox(f.work), id, "page"), "utf8")).toBe("hello");
 });
 
-linux("an allowed skill arrives as plain files and stays for the next session", async () => {
-  const root = mkdtempSync("/tmp/wp-skill-");
+sandboxed("an allowed skill arrives as plain files and stays for the next session", async () => {
+  const root = realpathSync(mkdtempSync("/tmp/wp-skill-"));
   cleanups.push(() => rmSync(root, { recursive: true, force: true }));
   const path = join(root, "docs");
   mkdirSync(join(path, "ref"), { recursive: true });
@@ -187,20 +188,20 @@ linux("an allowed skill arrives as plain files and stays for the next session", 
   const f = await fixture({}, [{ name: "docs", description: "", path, usual: false }, usual]);
   expect(() => f.asks.receive(f.work, { kind: "skill", name: "other", reason: "x" })).toThrow("no skill with that name");
   const { id } = f.asks.receive(f.work, { kind: "skill", name: "docs", reason: "x" });
-  expect((await f.asks.answer(f.work, id, true)).detail).toContain("/opt/incoming/skills/docs/SKILL.md");
+  expect((await f.asks.answer(f.work, id, true)).detail).toContain(process.platform === "darwin" ? join(inbox(f.work), "skills/docs/SKILL.md") : "/opt/incoming/skills/docs/SKILL.md");
   expect([...new Bun.Glob("**/*").scanSync({ cwd: inbox(f.work) })].sort()).toEqual(["skills/docs/SKILL.md", "skills/docs/ref/a.md"]);
   expect(chosenSkills(f.work)).toEqual(["usual", "docs"]);
 });
 
-linux("the helper in the sandbox asks, waits, installs what was allowed and leaves clean files", async () => {
-  const root = mkdtempSync("/tmp/wp-helper-");
+test.skipIf(!sandboxAvailable || process.platform !== "linux")("the helper in the sandbox asks, waits, installs what was allowed and leaves clean files", async () => {
+  const root = realpathSync(mkdtempSync("/tmp/wp-helper-"));
   cleanups.push(() => rmSync(root, { recursive: true, force: true }));
   for (const dir of ["project", "incoming/a1/tree/node_modules/dep"]) mkdirSync(join(root, dir), { recursive: true });
   writeFileSync(join(root, "incoming/a1/tree/node_modules/dep/i.js"), "x");
   writeFileSync(join(root, "incoming/a1/page"), "<html><style>no</style><h1>Title</h1><p>One &amp; <a href='https://x.y/'>two</a></p><script>no()</script><pre>a\n  b</pre></html>");
   writeFileSync(join(root, "project/package.json"), '{\n  "name": "ünï",\n  "scripts": { "a": "b" }\n}\n');
   const runtime = join(import.meta.dir, "../../src/server/restricted-pi-runtime.py.txt");
-  writeFileSync(join(root, "ask-owner"), Bun.spawnSync(["/usr/bin/python3", "-ISBc", `import runpy; print(runpy.run_path(${JSON.stringify(runtime)}, run_name="x")["ASK"])`]).stdout);
+  writeFileSync(join(root, "ask-owner"), Bun.spawnSync(["/usr/bin/python3", "-ISBc", `import runpy; print(runpy.run_path(${JSON.stringify(runtime)}, run_name="x")["ASK"])`]).stdout.toString().replace(/^/, "SOCKET, INCOMING, PROJECT, PAGES, COPY = '/run/model.sock', '/opt/incoming', '/project', '/tmp/pages', ['cp', '-a', '--remove-destination']\n"));
   const bodies: any[] = [];
   let state = "waiting";
   const host = Bun.serve({ unix: join(root, "model.sock"), async fetch(request) {

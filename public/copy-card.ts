@@ -127,7 +127,7 @@ export function offerCopies({ supported = false, enabled = false }: { supported?
   if (!toggle) return;
   toggle.disabled = !supported;
   toggle.checked = enabled;
-  if (!supported) toggleStatus!.textContent = "Needs a Linux machine.";
+  if (!supported) toggleStatus!.textContent = "Needs Linux or macOS.";
 }
 
 toggle?.addEventListener("change", async () => {

@@ -13,7 +13,7 @@ import { createLogger, errMsg } from "../log.js";
 import { canonicalTailnetOrigin, classifyMachineHandshakeForOrigin } from "../tailnet-machine-contract.js";
 import type { ServerContext } from "./context.js";
 import { installDependencies } from "./copy-dependencies.js";
-import { copiesRoot, isInsideCopies } from "./copy-location.js";
+import { canHoldCopies, copiesRoot, isInsideCopies } from "./copy-location.js";
 import { availableSkills, chooseSkills, chosenSkills } from "./copy-skills.js";
 import { COPY_LIMITS, IsolatedCopyError, MACHINE_NAME, sha256, START } from "./copy-package.js";
 import { DEV_DIR } from "./dev-dir.js";
@@ -127,7 +127,7 @@ export function createCopyRoutes(ctx: Pick<ServerContext, "devDir"> & Partial<Pi
   let receiving = false;
 
   const receive = async (write: (file: string) => Promise<void>) => {
-    if (process.platform !== "linux") throw new IsolatedCopyError("Isolated copies run only on a Linux machine.");
+    if (!canHoldCopies) throw new IsolatedCopyError("Isolated copies run only on Linux and macOS.");
     requireEnabled();
     if (receiving) throw new IsolatedCopyError("Another copy is being prepared on this machine. Try again shortly.");
     receiving = true;
@@ -273,7 +273,7 @@ export function createCopyRoutes(ctx: Pick<ServerContext, "devDir"> & Partial<Pi
     "GET /api/copies": guarded(async (_req, res) => {
       const copies = hosted();
       const sessions = Object.values(await ctx.backend?.listIdentities?.() ?? {});
-      const supported = process.platform === "linux";
+      const supported = canHoldCopies;
       const working = new Set((ctx.backend?.restrictedPlanAccess?.() ?? []).flatMap(access => access.working ? [access.sessionId] : []));
       json(res, { supported, enabled: supported && enabled(), copies: copies.list().map(({ id, project, from, createdAt }) => {
         const folder = copies.workDir(id);
@@ -327,7 +327,7 @@ export function createCopyRoutes(ctx: Pick<ServerContext, "devDir"> & Partial<Pi
     /** A shell in the same sandbox as Pi, but without model access and requests. */
     "POST /api/copies/shell": command(["id", "name"], async (body, res) => json(res, await openSession(body, AGENT_KIND.SHELL.id))),
     /** Models of the Pi installed here, for the providers it is signed in to. ChatGPT is separate, see chatgpt-settings.ts. */
-    "GET /api/copies/models": guarded(async (_req, res) => json(res, { providers: enabled() && process.platform === "linux" ? await models() : [] })),
+    "GET /api/copies/models": guarded(async (_req, res) => json(res, { providers: enabled() && canHoldCopies ? await models() : [] })),
     /** The owner's click is the approval for this copy, provider and model; other sites' pages cannot make it. */
     "POST /api/copies/pi": async (req, res) => {
       if (!browserOrigin(req)) return json(res, { error: "Open Wolfpack directly on this host." }, 403);

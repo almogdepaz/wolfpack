@@ -2,7 +2,7 @@
 
 Run a coding agent on the machine you use every day, without giving it that machine. Pi or a shell gets a private copy of one project. It cannot reach your home folder, other projects, logins or network. Your project changes only when you review the result and apply it.
 
-No second computer or virtual machine is needed. This is experimental, off by default, and runs only on a Linux host.
+No second computer or virtual machine is needed. This is experimental, off by default, and runs on Linux and macOS. See [macOS](#macos) for its limits there.
 
 ## when to use one
 
@@ -28,8 +28,8 @@ Two copies of one project do not know about each other. If both change the same 
 
 ## turn it on
 
-1. Meet [step 1 of the operator setup](session-control.md#operator-setup) on the Linux host. The other steps there are not needed.
-2. For Pi, sign in to a model on that host: [connect ChatGPT](session-control.md#connect-chatgpt-in-settings-experimental-linux-host), or sign in to Anthropic with `/login` in `pi`. A shell needs neither.
+1. On Linux, meet [step 1 of the operator setup](session-control.md#operator-setup); the other steps there are not needed. On macOS, install Apple's command line tools (`xcode-select --install`), and Node 22.19 or newer for Pi.
+2. For Pi, sign in to a model on that host: [connect ChatGPT](session-control.md#connect-chatgpt-in-settings-experimental-linux-host), or sign in to Anthropic with `/login` in `pi`. ChatGPT works only on a Linux host so far. A shell needs neither.
 3. On that host, turn on **Settings → Isolated copies**.
 4. Select **New session**, pick a project and tap **pi** or **shell**, as for any session. **Isolated** is on for each new session.
 
@@ -70,16 +70,25 @@ Pi asks and waits. You see the request with its reason, and **Allow** or **Refus
 ## what it protects, and what it does not
 
 - Your project, home, other projects, credentials and network are out of reach of Pi and the shell while it works. What Pi reads is sent to the model provider you chose: OpenAI or Anthropic.
-- This is not a virtual machine. It relies on the Linux kernel of the host.
+- This is not a virtual machine. It relies on the host's own system to enforce the limits.
 - **After Apply the files are real** and can run on your machine. The review is the safeguard.
 - The original of every changed file is saved under `$WOLFPACK_DIR/copy-origin/<copy>/applies/<n>/original/` until you discard the copy. If Apply is interrupted while you also move, lock or edit files, it can end partly undone; the message, or the next review of the copy, names the files to check.
 - **Do not open a copy's folder yourself**, for example in a shell with a Git prompt or in an editor. Its Git settings belong to Pi and could run commands as you. Wolfpack itself never runs Git there.
 - The package installer has network access and can send simple read requests to services on this machine.
 - Conversations do not survive a server restart; the copy does. Start Pi again in the same copy.
 
+## macOS
+
+The limits come from the system's own `sandbox-exec`, which Apple marks as deprecated; a later macOS may change it.
+
+- **Nothing in a copy can open or reach a network port**, not even one of its own on `localhost`. Tests and development servers that need one fail. macOS cannot tell a copy's own port from those of your other programs.
+- Tools from Homebrew and Apple's command line tools work, and `bun`. Other tools in your home folder, for example from `nvm` or `rustup`, are not visible.
+- There is no `/tmp`. Programs that follow `TMPDIR` work.
+- A program that keeps running after its session ended keeps the same limits. It can still change that copy, but never what you already reviewed.
+
 ## projects on another machine
 
-The copy always runs on the Linux host. The machine with the project needs the same Wolfpack version. It alone knows the project's folder: it sends the copy, fetches the approved result and applies it. So far this is tested only with test servers on one Linux machine, not between two real machines or with a project on macOS.
+The copy runs on the machine whose page you use. The machine with the project needs the same Wolfpack version. It alone knows the project's folder: it sends the copy, fetches the approved result and applies it. So far this is tested only with test servers on one Linux machine, not between two real machines or with a project on macOS.
 
 ## not supported
 

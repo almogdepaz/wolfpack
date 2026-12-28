@@ -1,6 +1,7 @@
-import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createLogger, errMsg } from "../log.js";
+import { macPath, macTool } from "./mac-sandbox.js";
 import { IsolatedCopyError, requireRealParents, runTool, safeRelativePath } from "./copy-package.js";
 
 const log = createLogger("server");
@@ -66,7 +67,7 @@ export async function installDependencies(workDir: string): Promise<DependencySt
     mkdirSync(stage, { recursive: true, mode: 0o700 });
     const { lockfile, folders } = stageManifests([workDir], stage);
     if (!lockfile) return "none";
-    await runInstaller(stage, "", ["/opt/bun", "install", "--config=/dev/null", "--frozen-lockfile", "--ignore-scripts", "--backend=copyfile", "--no-progress"], "Could not install the copy's packages.");
+    await runInstaller(stage, "", ["bun", "install", "--config=/dev/null", "--frozen-lockfile", "--ignore-scripts", "--backend=copyfile", "--no-progress"], "Could not install the copy's packages.");
     for (const folder of folders) {
       const path = join(folder, "node_modules");
       if (!existsSync(join(stage, path))) continue;
@@ -83,13 +84,13 @@ export async function installDependencies(workDir: string): Promise<DependencySt
 
 /** Adds one package in `folder` of a stage. Returns whether the project's own lockfile has it too. */
 export async function addPackage(stage: string, folder: string, spec: string, dev: boolean, lockfile: string | undefined): Promise<boolean> {
-  await runInstaller(stage, folder, ["/opt/bun", "add", "--config=/dev/null", "--ignore-scripts", "--backend=copyfile", "--no-progress", "--exact", `--minimum-release-age=${MIN_AGE_DAYS * 86_400}`, ...(dev ? ["--dev"] : []), "--", spec],
+  await runInstaller(stage, folder, ["bun", "add", "--config=/dev/null", "--ignore-scripts", "--backend=copyfile", "--no-progress", "--exact", `--minimum-release-age=${MIN_AGE_DAYS * 86_400}`, ...(dev ? ["--dev"] : []), "--", spec],
     `The package could not be added. It may not exist, or be newer than ${MIN_AGE_DAYS} days.`);
   if (!lockfile || lockfile === "bun.lock") return true;
-  if (lockfile !== "package-lock.json" || !existsSync("/usr/bin/npm")) return false;
+  if (lockfile !== "package-lock.json" || !npm()) return false;
   try {
     const before = new Date(Date.now() - MIN_AGE_DAYS * 86_400_000).toISOString();
-    await runInstaller(stage, "", ["/usr/bin/npm", "install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund", "--no-update-notifier", `--before=${before}`], "npm could not update package-lock.json.");
+    await runInstaller(stage, "", ["npm", "install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund", "--no-update-notifier", `--before=${before}`], "npm could not update package-lock.json.");
     return true;
   } catch (error) {
     log.info("package-lock.json was not updated", { error: errMsg(error), stderr: String((error as Error).cause ?? "") });
@@ -97,9 +98,22 @@ export async function addPackage(stage: string, folder: string, spec: string, de
   }
 }
 
+const npm = () => process.platform === "darwin" ? Bun.which("npm", { PATH: macPath() }) : existsSync("/usr/bin/npm") ? "/usr/bin/npm" : null;
+
 async function runInstaller(stage: string, folder: string, command: string[], failure: string): Promise<void> {
   const bun = Bun.which("bun", { PATH: process.env.PATH });
   if (!bun) throw new IsolatedCopyError("Bun is not installed on this machine.");
+  const [program, ...args] = command;
+  if (process.platform === "darwin") {
+    const [project, binary] = [realpathSync(stage), realpathSync(bun)];
+    // No cache is shared between copies here either.
+    const temp = mkdtempSync(join(dirname(project), ".stage-"));
+    try {
+      await runTool(macTool({ read: [binary], write: [project, temp], network: true }, { HOME: temp, TMPDIR: temp, PATH: macPath(), BUN_INSTALL_CACHE_DIR: join(temp, "cache") },
+        ["/bin/sh", "-c", 'cd "$1" && shift && exec "$@"', "sh", join(project, folder), program === "npm" ? npm()! : binary, ...args]), failure, INSTALL_TIMEOUT_MS);
+    } finally { rmSync(temp, { recursive: true, force: true }); }
+    return;
+  }
   const optional = ["/etc/ssl", "/etc/ca-certificates", "/etc/resolv.conf", "/etc/hosts", "/etc/nsswitch.conf"].filter(path => existsSync(path));
   // resolv.conf is often a link into /run, which the sandbox lacks: bind the file it names.
   const etc = optional.flatMap(path => ["--ro-bind", realpathSync(path), path]);
@@ -108,5 +122,5 @@ async function runInstaller(stage: string, folder: string, command: string[], fa
     "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--ro-bind", realpathSync(bun), "/opt/bun", "--bind", stage, "/project",
     // No cache is shared between copies: one project could poison it for the next.
     "--setenv", "HOME", "/tmp", "--setenv", "PATH", "/opt:/usr/bin:/bin", "--setenv", "BUN_INSTALL_CACHE_DIR", "/tmp/cache", "--remount-ro", "/", "--chdir", join("/project", folder),
-    "--", ...command], failure, INSTALL_TIMEOUT_MS);
+    "--", program === "npm" ? npm()! : "/opt/bun", ...args], failure, INSTALL_TIMEOUT_MS);
 }
