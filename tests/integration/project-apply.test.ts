@@ -177,6 +177,35 @@ test("an edit made between a crash and the next start stays, and the owner is to
   expect(f.apply().describe(checks)).toContain("a.txt (has your latest edit)");
 });
 
+test("a file that Apply added and the owner then saved is named, and the note keeps up over several recoveries", () => {
+  const f = fixture();
+  const record = join(f.directory, "apply.json");
+  const crash = new Error("crash");
+  let links = 0;
+  const steps = { rename: renameSync, unlink: () => { throw crash; }, link: (from: string, to: string) => { linkSync(from, to); if (++links === 3) throw crash; } } as ApplySteps;
+  expect(() => f.apply(steps).run("digest", CHANGES, CONTENTS)).toThrow();
+  // The crash came after the last link, before anything was undone.
+  writeFileSync(record, JSON.stringify({ ...JSON.parse(readFileSync(record, "utf8")), state: "applying", checks: undefined, pending: CHANGES.map((_, index) => index) }));
+  const stage = f.project;
+  mkdirSync(join(stage, "new/deep"), { recursive: true });
+  rmSync(join(stage, "new/deep/d.txt"), { force: true });
+  save(stage, "new/deep/d.txt", "d new, edited");
+  chmodSync(join(stage, "dir"), 0o500);
+  try {
+    const first = f.apply().settle();
+    expect(first).toContainEqual({ path: "new/deep/d.txt", why: "yours" });
+    expect(first).toContainEqual({ path: "dir/b.txt", why: "unreachable" });
+    // Not final yet, but already worth saying.
+    expect(f.apply().record()).toMatchObject({ state: "applying" });
+    expect(f.apply().record()!.checks).toHaveLength(2);
+  } finally { chmodSync(join(stage, "dir"), 0o700); }
+  expect(f.apply().settle()).toEqual([]);
+  // What could be restored since is no longer listed; the rest is not forgotten.
+  expect(f.apply().record()).toMatchObject({ state: "undone", checks: [{ path: "new/deep/d.txt", why: "yours" }] });
+  expect(readFileSync(join(stage, "dir/b.txt"), "utf8")).toBe("b old");
+  expect(readFileSync(join(stage, "new/deep/d.txt"), "utf8")).toBe("d new, edited");
+});
+
 test("killed at any step, the next start restores everything or finishes; killed again while undoing, too", () => {
   const script = (project: string, directory: string, action: string, at: number) => Bun.spawnSync([process.execPath, "-e", `
     import { linkSync, renameSync, unlinkSync } from "node:fs";
@@ -207,7 +236,7 @@ test("whatever the owner decides after a conflict stays, also Pi's own version",
   const f = fixture();
   // After a.txt and dir/b.txt are in place, the owner edits the new a.txt and creates the file to be added.
   const hook = interrupted(5, () => { writeFileSync(join(f.project, "a.txt"), "a new, edited"); save(f.project, "new/deep/d.txt", "mine"); });
-  expect(() => f.apply(hook.steps).run("digest", CHANGES, CONTENTS)).toThrow(`Apply stopped: new/deep/d.txt changed just now. Everything else was put back. Please check: a.txt (has your latest edit). Your original files are saved in ${join(f.directory, "original")}.`);
+  expect(() => f.apply(hook.steps).run("digest", CHANGES, CONTENTS)).toThrow(`Apply stopped: new/deep/d.txt changed just now. Everything else was put back. Please check: a.txt (has your latest edit), new/deep/d.txt (has your latest edit). Your original files are saved in ${join(f.directory, "original")}.`);
   expect(tree(f.project)).toEqual({ ...START, "a.txt": "a new, edited", "new/deep/d.txt": "mine" });
   writeFileSync(join(f.project, "a.txt"), "a new");
   expect(f.apply().settle()).toEqual([]);

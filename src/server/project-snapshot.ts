@@ -129,7 +129,7 @@ export class ProjectSnapshots {
   note(id: string): string | undefined {
     const last = this.applies(this.get(id).id).at(-1);
     const record = last?.record();
-    return record?.state === "undone" && record.checks?.length ? `Your last Apply was undone. ${last!.describe(record.checks)}` : undefined;
+    return record && record.state !== "applied" && record.checks?.length ? `Your last Apply was undone. ${last!.describe(record.checks)}` : undefined;
   }
 
   /** Writes the approved result into the project: every file, or none. Runs no Git, hooks or project code. */

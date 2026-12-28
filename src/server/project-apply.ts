@@ -163,7 +163,9 @@ export class ProjectApply {
     });
     if (record.state !== "applied") for (const folder of [...record.folders].reverse()) this.removeEmpty(folder);
     this.sync(record);
-    writePrivateJsonFile(this.recordFile, { ...record, pending, ...(checks.length && record.state !== "applied" && { checks }), ...(record.state === "applying" && !pending.length && { state: "undone" as const }) } satisfies ApplyRecord);
+    // Earlier findings stay, except files that were only out of reach: this pass has looked at them again.
+    const known = [...(record.checks ?? []).filter(({ path, why }) => why !== "unreachable" && !checks.some(check => check.path === path)), ...checks];
+    writePrivateJsonFile(this.recordFile, { ...record, pending, checks: record.state !== "applied" && known.length ? known : undefined, ...(record.state === "applying" && !pending.length && { state: "undone" as const }) } satisfies ApplyRecord);
     if (checks.length) log.warn("an Apply left files to check", { projectDir: this.projectDir, state: record.state, originals: this.originals, checks: checks.slice(0, 100) });
     return checks;
   }
@@ -261,7 +263,8 @@ export class ProjectApply {
       yours = true;
     }
     rmSync(staged, { force: true });
-    if (yours) return "yours";
+    // Nothing was there before, so what is there now came after Apply's own file, perhaps from it.
+    if (yours || (before === null && after !== undefined && find(target))) return "yours";
     // Its folder was moved away, and took what Apply had put there along.
     if (lost && !(before !== null && holds(target, before, beforeMode))) return "missing";
     return before !== null && !find(target) ? "missing" : undefined;

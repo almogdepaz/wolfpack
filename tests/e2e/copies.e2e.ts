@@ -192,7 +192,13 @@ test("code cannot hide behind other line breaks, and a diff that does not add up
   // What a crash during the last Apply left for the owner is said here, too.
   diff = whole;
   note = "Your last Apply was undone. Please check: a.ts (has your latest edit).";
+  // Its machine may answer late or never; the review does not wait for it.
+  const answer = Promise.withResolvers<void>();
+  await page.route("**/api/copies/note", async route => { await answer.promise; await route.fulfill({ json: { note } }); });
   await page.reload();
+  await expect(apply).toBeVisible();
+  await expect(page.locator("#page")).not.toContainText(note);
+  answer.resolve();
   await expect(page.locator("#page")).toContainText(note);
   await expect(apply).toBeVisible();
 });

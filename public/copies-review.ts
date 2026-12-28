@@ -55,15 +55,15 @@ export async function showReview(page: HTMLElement, id: string): Promise<void> {
   const top = el("div");
   const request = el("div");
   let askShown = "";
+  /** What the last Apply left for the owner to look at. */
+  const lastApply = el("p", { className: "warn" });
   const content = el("div", {}, el("p", { className: "soft", textContent: "Loading the changes…" }));
   const note = el("p", { role: "status" });
   const actions = el("div", { className: "row" });
   const bar = el("div", { className: "bar", hidden: true }, note, actions);
-  page.replaceChildren(top, state, request, content, bar);
+  page.replaceChildren(top, state, request, lastApply, content, bar);
   let copy: Copy | undefined;
   let shown: Review | undefined;
-  /** What the last Apply left for the owner to look at. */
-  let lastApply: string | undefined;
   let applying = false;
   let newer = false;
 
@@ -132,7 +132,6 @@ export async function showReview(page: HTMLElement, id: string): Promise<void> {
     const first = changes.filter(change => change.runsAutomatically || change.hidden);
     const views = [...first, ...changes.filter(change => !first.includes(change))].map(change => fileView(change, section(change.path)));
     content.replaceChildren(
-      ...(lastApply ? [el("p", { className: "warn", textContent: lastApply })] : []),
       el("p", {}, changes.length ? `${files(changes.length)} changed. Your project changes only when you apply.` : appliedBefore ? "Nothing new since your last Apply." : "No changes yet."),
       ...(first.length ? [el("p", { className: "warn", textContent: `Read the first ${first.length === 1 ? "one" : first.length} carefully: marked files can run by themselves, instruct your tools, or have content that is not shown.` })] : []),
       ...(unsupported.length ? [el("p", { className: "warn", textContent: `This result cannot be applied. It has links, special or very large files, nested repositories, or a file replaced by a folder: ${unsupported.map(visible).join(", ")}` })] : []),
@@ -145,13 +144,13 @@ export async function showReview(page: HTMLElement, id: string): Promise<void> {
   async function load(): Promise<void> {
     const reply = await call<unknown>("/copies/review", { id }, "", 2 * MINUTES);
     if (!isReview(reply)) throw new Error("The answer was incomplete. Try again.");
-    // From the project's machine. An older Wolfpack there does not know this question.
-    lastApply = await call<{ note?: string }>("/copies/note", { id }, copy?.from ?? "").then(answer => answer.note, () => undefined);
     shown = reply;
     newer = false;
     note.textContent = "";
     draw();
     drawActions();
+    // From the project's machine, which may be asleep, or have an older Wolfpack that does not know this question.
+    void call<{ note?: string }>("/copies/note", { id }, copy?.from ?? "").then(answer => { lastApply.textContent = answer.note ?? ""; }, () => undefined);
   }
 
   async function follow(): Promise<void> {

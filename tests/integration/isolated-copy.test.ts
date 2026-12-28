@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { chmodSync, renameSync, truncateSync, utimesSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { safeRelativePath } from "../../src/server/copy-package";
 import { diffSections, wholeDiff } from "../../public/copy-diff";
@@ -435,6 +435,32 @@ linux("no character in a file can hide a part of it, or of another file, from th
   }
   expect(wholeDiff(text, changes)).toBe(true);
 });
+
+linux("names that Git writes in quotes are found, too", async () => {
+  const f = await fixture();
+  const names = ['say "hi".txt', "tab\there.txt", "bell\u0007.txt", "del\u007f.txt", "ünï \u2028.txt", "new\nline.txt"];
+  for (const name of names) writeFileSync(join(f.work, name), `of ${JSON.stringify(name)}\n`);
+  writeFileSync(join(f.work, "src/a.txt"), "changed\n");
+  const { changes, digest } = await f.copies.freeze(f.copy.id);
+  const { text } = f.copies.diff(f.copy.id, digest);
+  expect(changes.map(change => change.path).sort()).toEqual([...names, "src/a.txt"].sort());
+  for (const name of names) expect(diffSections(text, false)(name)).toContain(`+of ${JSON.stringify(name)}\n`);
+  expect(wholeDiff(text, changes)).toBe(true);
+});
+
+linux("a copy discarded while an Apply is being recorded is gone for good", async () => {
+  for (const delay of [0, 1, 3, 6, 10, 15, 25]) {
+    const f = await fixture();
+    writeFileSync(join(f.work, "src/a.txt"), "changed\n");
+    const { digest } = await f.copies.freeze(f.copy.id);
+    const folder = join(f.work, "../..");
+    const recording = new IsolatedCopies(folder).accept(f.copy.id, digest).catch(() => undefined);
+    await Bun.sleep(delay);
+    await new IsolatedCopies(folder).discard(f.copy.id);
+    await recording;
+    expect([f.copies.list(), readdirSync(folder)]).toEqual([[], []]);
+  }
+}, 30_000);
 
 test("a diff that does not add up is never taken for the whole change", () => {
   const file = (name: string, body: string) => `diff --git b/${name} b/${name}\nnew file mode 100644\n--- /dev/null\n+++ b/${name}\n${body}`;

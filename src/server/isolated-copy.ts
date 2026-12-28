@@ -48,8 +48,8 @@ function isCopy(value: unknown): value is IsolatedCopy {
  * agent may change freely, and `base`, which it never sees. The host never runs Git on `work`, whose
  * config is hostile; an offline sandbox reads it and returns plain data.
  */
-/** The last `accept` of each copy, by folder. */
-const accepting = new Map<string, Promise<unknown>>();
+/** The last change of each copy, by folder. */
+const changing = new Map<string, Promise<unknown>>();
 
 export class IsolatedCopies {
   constructor(private readonly directory: string) {}
@@ -108,9 +108,11 @@ export class IsolatedCopies {
 
   /** Renamed first: if deleting fails, the copy is gone from the list and `cleanUp` retries. */
   async discard(id: string): Promise<void> {
-    const gone = join(this.directory, `.discard-${this.get(id).id}`);
-    renameSync(join(this.directory, id), gone);
-    await removeTree(gone);
+    await this.inTurn(id, async () => {
+      const gone = join(this.directory, `.discard-${this.get(id).id}`);
+      renameSync(join(this.directory, id), gone);
+      await removeTree(gone);
+    });
   }
 
   /** Removes what a crash or a failed discard left. Only for server start. */
@@ -166,13 +168,17 @@ export class IsolatedCopies {
    * built beside the old one and takes effect with one write, so a crash leaves one or the other.
    */
   async accept(id: string, digest: string): Promise<void> {
-    // Apply can be confirmed from two tabs, and each request has its own instance of this class.
+    // Apply can be confirmed from two tabs.
+    await this.inTurn(id, () => this.acceptNext(id, digest));
+  }
+
+  /** One change of a copy's own folder at a time; each request has its own instance of this class. */
+  private async inTurn(id: string, change: () => Promise<void>): Promise<void> {
     const folder = join(this.directory, id);
-    const before = accepting.get(folder) ?? Promise.resolve();
-    const mine = before.then(() => this.acceptNext(id, digest));
+    const mine = (changing.get(folder) ?? Promise.resolve()).then(change);
     const settled = mine.catch(() => undefined);
-    accepting.set(folder, settled);
-    try { await mine; } finally { if (accepting.get(folder) === settled) accepting.delete(folder); }
+    changing.set(folder, settled);
+    try { await mine; } finally { if (changing.get(folder) === settled) changing.delete(folder); }
   }
 
   private async acceptNext(id: string, digest: string): Promise<void> {

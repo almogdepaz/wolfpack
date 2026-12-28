@@ -1,6 +1,11 @@
 /** Git ends lines with a newline only. In a RegExp `^` also follows a carriage return and U+2028, which a file can contain. */
 const split = (diff: string) => diff.split(/(?<=\n)(?=diff --git )/).filter(Boolean);
 
+const SHORT: Record<string, string> = { '"': '\\"', "\\": "\\\\", "\x07": "\\a", "\b": "\\b", "\t": "\\t", "\n": "\\n", "\v": "\\v", "\f": "\\f", "\r": "\\r" };
+/** A side's name as Git writes it: names with quotes or control characters go in quotes, other bytes as they are. */
+const written = (name: string) => /["\\\x00-\x1f\x7f]/.test(name)
+  ? `"${name.replace(/["\\\x00-\x1f\x7f]/g, character => SHORT[character] ?? `\\${character.charCodeAt(0).toString(8).padStart(3, "0")}`)}"` : name;
+
 /**
  * One section per file, by path. Git names both sides after the one that exists: `a/x a/x` for a deleted
  * file and `b/x b/x` for an added one. The last section of a cut diff is itself cut, so it is left out.
@@ -10,7 +15,7 @@ export function diffSections(diff: string, truncated: boolean): (path: string) =
   const sections = new Map((truncated ? parts.slice(0, -1) : parts).map(section => [section.slice(0, section.indexOf("\n")), section]));
   return path => ["a b", "b b", "a a"].map(sides => {
     const [left, right] = sides.split(" ");
-    return sections.get(`diff --git ${left}/${path} ${right}/${path}`);
+    return sections.get(`diff --git ${written(`${left}/${path}`)} ${written(`${right}/${path}`)}`);
   }).find(Boolean);
 }
 
