@@ -739,6 +739,12 @@ test("Pi can use a model of the owner's own Pi, after saying what it costs", asy
   await page.getByRole("button", { name: "Start Pi" }).click();
   await expect(page.locator("#new-status")).toContainText("stop here");
   expect(calls.find(call => call.action === "copies/pi")).toEqual({ action: "copies/pi", id, provider: "anthropic", model: "claude/opus", name: "try-claude" });
+  // The model that Pi itself starts with is chosen for the first start here, in a browser that remembers none.
+  await page.evaluate(() => localStorage.clear());
+  await page.route("**/api/copies/models", route => route.fulfill({ json: { providers: [{ provider: "openai", name: "OpenAI", cost: "costs plan", usual: "gpt-b", models: ["gpt-a", "gpt-b"].map(name => ({ id: name, name })) }] } }));
+  await page.reload();
+  await expect(choice).toHaveValue("openai/gpt-b");
+  await expect(page.locator("#cost")).toHaveText("costs plan");
   // No ChatGPT approval is made for it.
   expect(calls.some(call => call.action === "chatgpt" && "confirm" in call)).toBe(false);
 });

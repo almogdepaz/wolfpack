@@ -1,4 +1,6 @@
-import { realpathSync, statSync, type BigIntStats } from "node:fs";
+import { readFileSync, realpathSync, statSync, type BigIntStats } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { Readable } from "node:stream";
 import { discoverPiPackageDir } from "../chatgpt/approval.js";
@@ -22,7 +24,7 @@ const LIST_CACHE_MS = 60_000;
 const MAX_LINE = 32 * 1024 * 1024;
 const LEVELS = ["minimal", "low", "medium", "high", "xhigh", "max"];
 
-export interface PiModelList { readonly provider: string; readonly name: string; readonly cost: string; readonly models: readonly { readonly id: string; readonly name: string }[] }
+export interface PiModelList { readonly provider: string; readonly name: string; readonly cost: string; /** The model Pi itself starts with. */ readonly usual?: string; readonly models: readonly { readonly id: string; readonly name: string }[] }
 
 /** Overridden by tests; the real one is the Pi on the owner's PATH. */
 const installedPi = () => discoverPiPackageDir(name => Bun.which(name, { PATH: process.env.PATH }));
@@ -41,9 +43,9 @@ async function stderrOf(helper: Helper): Promise<string> {
 
 let cached: { at: number; list: Promise<PiModelList[]> } | undefined;
 /** Models of the providers that Pi is signed in to on this machine. Sends nothing to a provider but a login renewal. */
-export function piModels(packageDir: () => string = installedPi): Promise<PiModelList[]> {
+export function piModels(packageDir: () => string = installedPi, settingsFile = join(process.env.PI_CODING_AGENT_DIR ?? join(homedir(), ".pi/agent"), "settings.json")): Promise<PiModelList[]> {
   if (packageDir === installedPi && cached && Date.now() - cached.at < LIST_CACHE_MS) return cached.list;
-  const list = listModels(packageDir);
+  const list = listModels(packageDir, settingsFile);
   if (packageDir === installedPi) {
     cached = { at: Date.now(), list };
     list.catch(() => { cached = undefined; });
@@ -51,7 +53,11 @@ export function piModels(packageDir: () => string = installedPi): Promise<PiMode
   return list;
 }
 
-async function listModels(packageDir: () => string): Promise<PiModelList[]> {
+function piDefault(settingsFile: string): { defaultProvider?: unknown; defaultModel?: unknown } {
+  try { return (JSON.parse(readFileSync(settingsFile, "utf8")) ?? {}) as object; } catch { return {}; }
+}
+
+async function listModels(packageDir: () => string, settingsFile: string): Promise<PiModelList[]> {
   const helper = start(packageDir(), "list", ...PI_PROVIDERS);
   const timer = setTimeout(() => helper.kill("SIGKILL"), START_TIMEOUT_MS);
   try {
@@ -59,7 +65,9 @@ async function listModels(packageDir: () => string): Promise<PiModelList[]> {
     const [text, reason, code] = await Promise.all([new Response(helper.stdout).text(), stderrOf(helper), helper.exited]);
     if (code !== 0) throw new Error(`helper exited with ${code}: ${reason}`);
     const { providers } = JSON.parse(text) as { providers: { provider: PiProvider; subscription: boolean; models: (PiModelEntry & { id: string })[] }[] };
+    const { defaultProvider, defaultModel } = piDefault(settingsFile);
     return providers.map(({ provider, subscription, models }) => ({
+      ...(provider === defaultProvider && models.some(({ id }) => id === defaultModel) && { usual: defaultModel as string }),
       provider, name: PROVIDER_NAMES[provider], cost: costOf(provider, subscription),
       // A dated name is the same model as the one without a date.
       models: models.filter(({ id }) => !/-(\d{8}|\d{4}-\d\d-\d\d)$/.test(id)).map(({ id, name }) => ({ id, name })),
@@ -67,10 +75,11 @@ async function listModels(packageDir: () => string): Promise<PiModelList[]> {
   } finally { clearTimeout(timer); }
 }
 
-function costOf(provider: PiProvider, subscription: boolean): string {
+export function costOf(provider: PiProvider, subscription: boolean): string {
   const name = PROVIDER_NAMES[provider];
   // Pi's own warning for this sign-in: use outside Anthropic's apps is not covered by the plan.
   if (provider === "anthropic" && subscription) return "What Pi reads is sent to Anthropic. With your Claude sign-in this is billed per token as extra usage, not covered by your plan.";
+  if (provider === "openai" && subscription) return "What Pi reads is sent to OpenAI and counts toward your ChatGPT plan.";
   return `What Pi reads is sent to ${name} and billed to the account Pi uses there.`;
 }
 
@@ -169,6 +178,7 @@ export function piTurn(raw: Record<string, unknown>, model: string, provider: Pi
 /** What Pi may say about a provider's failure: what to do, never the provider's own text. */
 function advice(provider: PiProvider, error: string): string {
   const name = PROVIDER_NAMES[provider];
+  if (/not supported when using|model_not_found|not_in_accessible_catalog/i.test(error)) return "This model is not available to Pi's login on this machine. Start Pi in this copy again with another model.";
   if (/\b401\b|authentication|invalid.*(token|key)|No API key|expired/i.test(error)) return `${name} did not accept Pi's login on this machine. Run pi there, use /login, then start Pi again.`;
   if (/credit|billing|extra usage|quota|\b402\b/i.test(error)) return `${name} refused because of billing or usage limits. Check the account's usage settings.`;
   // Pi compacts the conversation when it reads this.

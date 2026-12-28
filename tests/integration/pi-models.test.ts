@@ -3,7 +3,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync,
 import { join, resolve } from "node:path";
 import { BrokerClient } from "../../src/broker/client";
 import { BrokerBackend } from "../../src/server/broker-backend";
-import { openPiModelTrial, piModels, piTurn } from "../../src/server/pi-models";
+import { costOf, openPiModelTrial, piModels, piTurn } from "../../src/server/pi-models";
 import { SessionIdentityStore } from "../../src/server/session-identity";
 
 // The helper needs the same system Node as the sandbox.
@@ -98,6 +98,16 @@ node("lists the models of providers Pi is signed in to, with what they cost, and
   const { packageDir } = await fixture();
   const list = await piModels(() => packageDir);
   expect(list).toEqual([{ provider: "anthropic", name: "Anthropic", cost: "What Pi reads is sent to Anthropic. With your Claude sign-in this is billed per token as extra usage, not covered by your plan.", models: [{ id: model, name: "Claude Test" }] }]);
+  expect(costOf("openai", true)).toBe("What Pi reads is sent to OpenAI and counts toward your ChatGPT plan.");
+  expect(costOf("openai", false)).toContain("billed to the account");
+});
+
+node("the model that Pi itself starts with is marked, if it can be used here", async () => {
+  const { root, packageDir } = await fixture();
+  const file = join(root, "settings.json");
+  const usual = async (settings: string) => { writeFileSync(file, settings); return (await piModels(() => packageDir, file))[0]!.usual; };
+  expect(await usual(JSON.stringify({ defaultProvider: "anthropic", defaultModel: model }))).toBe(model);
+  for (const other of [JSON.stringify({ defaultProvider: "openai", defaultModel: model }), JSON.stringify({ defaultProvider: "anthropic", defaultModel: "gone" }), "[]", "broken"]) expect(await usual(other)).toBeUndefined();
 });
 
 node("a turn reaches the model through the owner's Pi and comes back in Pi's own protocol", async () => {
@@ -160,7 +170,7 @@ node("failures say what to do, never what the provider said; an undeclared tool 
   const f = await active();
   const reply = async (text: string) => (await f.events([system, user(text)])).at(-1);
   for (const [error, advice] of [["401 authentication_error", "use /login"], ["400 credit balance is too low", "billing or usage limits"], ["429 rate_limit_error", "rate limit reached"],
-    ["529 overloaded_error", "overloaded or unavailable"], ["prompt is too long: 9 tokens", "prompt is too long"], ["odd", "server log on the host has the reason"]] as const) {
+    ["529 overloaded_error", "overloaded or unavailable"], ["prompt is too long: 9 tokens", "prompt is too long"], ["400 The 'm' model is not supported when using Codex with a ChatGPT account.", "not available to Pi's login"], ["odd", "server log on the host has the reason"]] as const) {
     const event = await reply(`fail ${error}`);
     expect(event).toMatchObject({ type: "error", reason: "error" });
     expect(event.errorMessage).toContain(advice);

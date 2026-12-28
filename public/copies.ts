@@ -203,7 +203,7 @@ function showSkills(chosen?: readonly string[]): void {
 
 model.addEventListener("change", ready);
 
-interface PiModels { providers: { provider: string; name: string; cost: string; models: { id: string; name: string }[] }[] }
+interface PiModels { providers: { provider: string; name: string; cost: string; usual?: string; models: { id: string; name: string }[] }[] }
 async function loadModels(): Promise<void> {
   const problems: Node[] = [];
   const [chatgpt, pi] = await Promise.all([
@@ -223,8 +223,9 @@ async function loadModels(): Promise<void> {
     ...group("ChatGPT plan", CHATGPT, chatgpt.map(id => ({ id, name: id }))),
     ...pi.flatMap(({ provider, name, models }) => group(name, provider, models)),
     el("option", { value: SHELL, textContent: "Shell, no agent" }));
-  // What was tapped or used last, if it still exists.
-  const last = params.get("with") === SHELL ? SHELL : remembered().pi?.choice;
+  // What was tapped or used last, or else what Pi itself starts with, if it still exists.
+  const own = pi.find(({ usual }) => usual);
+  const last = params.get("with") === SHELL ? SHELL : remembered().pi?.choice ?? (own && `${own.provider}/${own.usual}`);
   if (last && [...model.options].some(option => option.value === last)) model.value = last;
   model.after(...problems);
   ready();
