@@ -4,7 +4,8 @@
  * All clients (mobile + desktop) use the unified /ws/pty path with ghostty-web
  * WASM rendering.
  */
-import { test, expect } from "@playwright/test";
+import { expect } from "@playwright/test";
+import { test } from "./all-sessions";
 import { startTestServer, type TestServer } from "./helpers.ts";
 
 let srv: TestServer;

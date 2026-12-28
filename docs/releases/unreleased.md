@@ -1,5 +1,9 @@
 # unreleased
 
+## projects are the default home
+
+The Inbox now opens on [Projects](../first-session.md#projects-and-all-sessions): one place for each folder, with its requests, work, results, terminals and Plan. The previous dashboard is unchanged under **All sessions**, and Wolfpack remembers that choice on each device. No API or stored session data changes.
+
 ## control API compatibility
 
 `POST /api/continuations/v1/escalate` (`continuation_escalate`) now requires a JSON `question` for each fresh operation. CLI callers must supply `--question "<choice>"`. Ask a question the human can answer using the decision's actions. Use visible, single-line text of at most 280 Unicode code points, without control characters or explicit bidi controls.

@@ -59,6 +59,21 @@ Subsessions follow the same rule. A family row counts its members by state, for 
 
 Choose **Recent changes** (the clock on a phone) for a timeline of the latest status and output times Wolfpack observed. It is not a complete event log. A gap between timestamps does not show how long an agent worked or waited.
 
+### projects and All sessions
+
+The Inbox opens on **Projects**. A project is one exact folder on one machine. Subsessions stay with the project of the session that started them, also when they run in another worktree. The same folder name on two machines stays two projects.
+
+- **Overview** shows the open request first, then work in progress and results. If nothing needs you, it says so.
+- **Terminals** shows a read-only screen of the selected session. Pin up to three more to keep them beside it for this visit. These are snapshots, not live terminals. **Open terminal** and **Open as grid** attach to the real ones.
+- **Activity** lists the latest changes that Wolfpack observed in this project.
+- The Plan of the project is beside its review on a wide screen, and in a **Plan** tab on a smaller one.
+- Looking through projects, tabs and screens never marks an update as seen. Select a request or result in a list, or **Mark as seen** in its review, to do that.
+- On a phone, the first screen lists requests, projects and up to five latest results. Open a project for more results. Use Back to return to your place.
+- In a terminal, tap or click the exposed terminal to close the session drawer, review or Full Plan and return focus. This does not answer a question or dismiss a confirmation. A green dot in the drawer means the session is working, not that it is selected.
+- Single-key shortcuts are off until you turn them on under **Shortcuts** on a desktop. They never act while you type.
+
+**All sessions** is the complete list by machine, with its filters and groups. Wolfpack remembers your choice on this device. **All projects** leads back. Search always uses the complete list.
+
 ## 7. optional: reopen from your phone
 
 If setup verified remote access, open the verified Tailnet URL or scan setup's verified QR code on a trusted phone. Find the same session in the Inbox. If the row shows **Open**, use it to reopen the terminal directly.

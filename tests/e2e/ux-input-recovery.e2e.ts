@@ -1,4 +1,5 @@
-import { test, expect } from '@playwright/test';
+import { expect } from '@playwright/test';
+import { test } from './all-sessions';
 import { mockLayoutWidget } from './widget-fixture.ts';
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';

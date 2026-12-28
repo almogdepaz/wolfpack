@@ -1,5 +1,6 @@
 import { writeFile } from "node:fs/promises";
-import { test, expect, type Page, type WebSocketRoute } from "@playwright/test";
+import { expect, type Page, type WebSocketRoute } from "@playwright/test";
+import { test } from "./all-sessions";
 import { startTestServer, type TestServer } from "./helpers.ts";
 
 let srv: TestServer;

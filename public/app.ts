@@ -1238,7 +1238,7 @@ function fillTemplate(id: string, values: Readonly<Record<string, unknown>>): st
   return document.getElementById(id)!.innerHTML.replace(/\{(\w+)\}/g, (_match, key: string) => escAttr(values[key]));
 }
 
-async function importBundle<T>(name: "plan" | "inbox"): Promise<T> {
+async function importBundle<T>(name: "plan" | "inbox" | "workspace"): Promise<T> {
   const src = document.querySelector<HTMLMetaElement>(`meta[name="wolfpack-${name}-src"]`)?.content;
   if (!src || !new RegExp(`^/${name}\\.bundle\\.js\\?v=[a-f0-9]{16}$`).test(src)) throw new Error(`Missing ${name} bundle`);
   return import(src);
@@ -1256,7 +1256,7 @@ document.addEventListener("click", async event => {
   if (!invoker || planOpen) return;
   event.stopPropagation();
   planOpen = true;
-  const surface = invoker.closest("#inbox-dialog, #inbox-detail, #inbox-plan, #session-list, #sidebar-session-list, #drawer-list");
+  const surface = invoker.closest("#inbox-dialog, #inbox-detail, #inbox-plan, #workspace, #session-list, #sidebar-session-list, #drawer-list");
   const { machine, sessionId, continuationRecords } = invoker.dataset;
   // WebKit pointer clicks don't focus buttons. The terminal bar deliberately keeps terminal focus.
   const bar = surface?.id === "inbox-plan";
@@ -1301,7 +1301,8 @@ document.addEventListener("click", async event => {
   } finally {
     refreshOpenPlan = undefined;
     planOpen = false;
-    restore?.();
+    // A backdrop press already returned focus to the terminal.
+    if (!document.activeElement?.closest("#workspace-terminal-region")) restore?.();
   }
 });
 
@@ -1594,7 +1595,7 @@ function applyMobileViewNavigation(viewName: string): void {
     back.onclick = backToSessions;
     gear.style.display = "none";
     title.style.display = "none";
-    loadSessionSwitcher();
+    renderDrawerList();
     chip.style.display = "flex";
     headerCenter.style.transform = "";
     const machineLabel = document.getElementById("header-machine-label");
@@ -3550,7 +3551,7 @@ async function createSessionWithAgent(cmd: string) {
       showTerminalLoading(sessionName || project);
       setState({ currentSession: session, currentMachine: machine });
       // Refresh session list in background so it doesn't block terminal init
-      loadSessions(true).then(() => { loadSessionSwitcher(); renderSidebar(); });
+      loadSessions(true).then(() => { renderDrawerList(); renderSidebar(); });
       if (isGridActive()) {
         // Grid is active — add new session to grid instead of single-terminal
         addToGrid(session, machine);
@@ -4427,6 +4428,11 @@ async function killSession(name, e, machineUrl) {
 
 // ── Session drawer ──
 
+const drawer = document.getElementById("session-drawer");
+const backdrop = document.getElementById("drawer-backdrop");
+const chip = document.getElementById("session-chip");
+let lastDrawerHtml = "";
+
 function renderDrawerList() {
   const groups = state.lastSessionGroups;
   const list = document.getElementById("drawer-list");
@@ -4440,13 +4446,15 @@ function renderDrawerList() {
     html += `<div class="sidebar-empty">No active sessions</div>`;
   }
 
+  const chipLabel = document.getElementById("chip-label");
+  if (chipLabel) chipLabel.textContent = state.currentSession || "";
+  // Compare the source, not normalized DOM markup. Keep live touch and focus targets on a no-op refresh.
+  if (lastDrawerHtml === html) return;
   const restoreOrganizationFocus = list.contains(document.activeElement) ? captureSessionActionFocus(document.activeElement) : undefined;
   const focused = list.contains(document.activeElement) && document.activeElement instanceof HTMLElement
     ? Object.entries(document.activeElement.dataset) : null;
-  const chipLabel = document.getElementById("chip-label");
-  if (chipLabel) chipLabel.textContent = state.currentSession || "";
-  if (list.innerHTML === html) return;
   list.innerHTML = html;
+  lastDrawerHtml = html;
   if (restoreOrganizationFocus) restoreOrganizationFocus();
   else if (focused) {
     const target = [...list.querySelectorAll<HTMLElement>("button")].find(item =>
@@ -4463,6 +4471,7 @@ function renderDrawerList() {
 
 function drawerItemHtml(row: DelegationSessionRow<DelegationSessionLike>, machineUrl: string) {
   const session = row.session;
+  const ui = sessionChooserUi(session, machineUrl);
   const val = machineUrl ? machineUrl + "|" + session.name : session.name;
   const isCurrent = session.name === state.currentSession && machineUrl === state.currentMachine;
   const hierarchyClass = row.role === "child"
@@ -4472,16 +4481,12 @@ function drawerItemHtml(row: DelegationSessionRow<DelegationSessionLike>, machin
       : row.childSummary ? " drawer-parent-item" : "";
   return `<div class="drawer-item-row" role="listitem">
     <button type="button" class="drawer-item${hierarchyClass}${isCurrent ? " current" : ""}" data-val="${escAttr(val)}"${isCurrent ? ' aria-current="page"' : ""}>
-      <span class="dot ${isCurrent ? "active" : "inactive"}" title="${isCurrent ? "current session" : "other session"}"></span>
-      ${harnessIconHtml(session.identity?.agentKind)}<span class="drawer-item-name">${esc(session.name)}${stoppingSessions.has(stoppingSessionKey(machineUrl, sessionIdentityId(session))) ? " · Stopping…" : ""}</span>
+      <span class="dot ${ui.dot}" title="${ui.title}"></span>
+      ${harnessIconHtml(session.identity?.agentKind)}<span class="drawer-item-name">${esc(session.name)}${ui.badge === "stopping" ? " · Stopping…" : ""}</span>
     </button>
     ${sidebarDelegationToggleHtml(row)}
     ${organizationHtml(session, machineUrl)}
   </div>`;
-}
-
-function loadSessionSwitcher() {
-  renderDrawerList();
 }
 
 var lastToggleT = 0;
@@ -4494,27 +4499,27 @@ function toggleDrawer() {
   else openDrawer();
 }
 
-function openDrawer() {
+function openDrawer(dragDuration?: number) {
   if (isDesktop()) return; // sidebar handles session switching on desktop
   if (state.drawerOpen) return;
   state.drawerOpen = true;
   renderDrawerList();
   syncSessionRefreshTimer(true);
-  const drawer = document.getElementById("session-drawer");
-  const backdrop = document.getElementById("drawer-backdrop");
-  const chip = document.getElementById("session-chip");
-  // remove transition for instant position, then add for animation
-  drawer.classList.remove("animating");
   drawer.removeAttribute("inert");
   drawer.setAttribute("aria-hidden", "false");
-  drawer.style.transform = "translate3d(0, -100%, 0)";
-  backdrop.classList.add("visible");
-  backdrop.style.opacity = "0";
-  drawer.offsetHeight; // force reflow
-  drawer.classList.add("animating");
-  drawer.classList.add("open");
+  if (dragDuration === undefined) {
+    drawer.classList.remove("animating");
+    drawer.style.transform = "translate3d(0, -100%, 0)";
+    backdrop.classList.add("visible");
+    backdrop.style.opacity = "0";
+    drawer.offsetHeight; // force reflow
+  }
+  // A drag already positioned both elements. Finish from there, even after a full pull.
+  drawer.style.pointerEvents = "";
+  drawer.style.transitionDuration = dragDuration === undefined ? "" : `${dragDuration}s`;
+  drawer.classList.add("animating", "open");
   drawer.style.transform = "";
-  backdrop.style.transition = "opacity 0.25s ease";
+  backdrop.style.transition = `opacity ${dragDuration ?? 0.25}s ease`;
   backdrop.style.opacity = "1";
   chip.classList.add("open");
   chip.setAttribute("aria-expanded", "true");
@@ -4525,15 +4530,16 @@ function openDrawer() {
 function closeDrawer(instant?: boolean): void {
   if (!state.drawerOpen) return;
   state.drawerOpen = false;
+  drawer.style.transitionDuration = "";
   syncSessionRefreshTimer();
-  const drawer = document.getElementById("session-drawer");
-  const backdrop = document.getElementById("drawer-backdrop");
-  const chip = document.getElementById("session-chip");
   chip.classList.remove("open");
   chip.setAttribute("aria-expanded", "false");
   drawer.setAttribute("aria-hidden", "true");
   drawer.setAttribute("inert", "");
   const cleanup = () => {
+    // A full swipe can finish without transitionend. Never clean up a subsequent open.
+    drawer.removeEventListener("transitionend", cleanup);
+    if (state.drawerOpen) return;
     backdrop.classList.remove("visible");
     backdrop.style.opacity = "";
     backdrop.style.transition = "";
@@ -4550,15 +4556,13 @@ function closeDrawer(instant?: boolean): void {
   drawer.style.transform = "translate3d(0, -100%, 0)";
   backdrop.style.transition = "opacity 0.25s ease";
   backdrop.style.opacity = "0";
-  drawer.addEventListener("transitionend", cleanup, { once: true });
+  drawer.addEventListener("transitionend", cleanup);
   setTimeout(cleanup, 300);
 }
 
 // Drag gesture for drawer — header (open) + drawer itself (close)
 (function initDrawerDrag() {
   const hdr = document.querySelector("header");
-  const drawer = document.getElementById("session-drawer");
-  const backdrop = document.getElementById("drawer-backdrop");
   const TAP_SLOP_PX = 15;
   let startY = 0, startX = 0, startTime = 0, dragging = false, maxDrag = 0;
   let touchTarget = null;
@@ -4615,8 +4619,7 @@ function closeDrawer(instant?: boolean): void {
           disclosure.click();
           return;
         }
-        const chip = document.getElementById("session-chip");
-        if (chip && chip.contains(touchTarget)) { toggleDrawer(); return; }
+        if (chip.contains(touchTarget)) { toggleDrawer(); return; }
         const item = touchTarget.closest(".drawer-item");
         if (item && state.drawerOpen) { item.click(); return; }
       }
@@ -4633,19 +4636,7 @@ function closeDrawer(instant?: boolean): void {
       if (dy > threshold || (velocity > 300 && dy > 10)) {
         const baseDur = 0.22;
         const speedFactor = Math.min(velocity / 1500, 1);
-        const dur = Math.max(0.1, baseDur * (1 - speedFactor * 0.6));
-        drawer.style.transition = `transform ${dur.toFixed(2)}s cubic-bezier(0.2, 0.9, 0.3, 1)`;
-        drawer.style.transform = "translate3d(0, 0, 0)";
-        backdrop.style.transition = `opacity ${dur.toFixed(2)}s ease`;
-        backdrop.style.opacity = "1";
-        state.drawerOpen = true;
-        document.getElementById("session-chip").classList.add("open");
-        haptic(5);
-        drawer.addEventListener("transitionend", () => {
-          drawer.style.transition = "";
-          drawer.style.pointerEvents = "";
-          drawer.classList.add("open");
-        }, { once: true });
+        openDrawer(Math.max(0.1, baseDur * (1 - speedFactor * 0.6)));
       } else {
         drawer.style.transition = "transform 0.2s cubic-bezier(0.2, 0.9, 0.3, 1)";
         drawer.style.transform = "translate3d(0, -100%, 0)";
@@ -4729,7 +4720,7 @@ async function switchSession(val) {
   document.dispatchEvent(new Event("wolfpack-extension-scope-change"));
   recordRecent(machineUrl, name);
   restoreDraft();
-  loadSessionSwitcher();
+  renderDrawerList();
   // Update machine label in header (showView sets it, but drawer bypasses showView)
   const hml = document.getElementById("header-machine-label");
   if (getWorkspaceMachines().length > 0) {
@@ -5251,6 +5242,8 @@ document.addEventListener("keydown", (e) => {
 
   // Cmd+ArrowUp / Cmd+ArrowDown — previous/next rendered session card.
   if (cardNavigationShortcut && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+    // Projects has its own selection, not the hidden dashboard order.
+    if (state.currentView === "sessions" && !document.getElementById("session-list").getClientRects().length) return;
     e.preventDefault();
     e.stopPropagation();
     const renderedTargets = renderedSessionNavigationTargets();
@@ -6226,7 +6219,7 @@ function bindHtmlEventListeners(): void {
   });
 
   // Drawer / overlays
-  on("drawer-backdrop", "click", () => closeDrawer());
+  backdrop.addEventListener("click", () => closeDrawer());
 
   // Expanded toolbar
   on("expanded-settings-btn", "click", () => showSettings());
@@ -6388,12 +6381,14 @@ importBundle<typeof import("./inbox")>("inbox").then(module => {
     snapshot: (id, machine, signal) => requestSnapshot(id, machine, signal, false),
     inspect: (target, invoker) => sessionInspector.open(target, invoker),
     open: openSession,
+    toggleGrid,
     acknowledge: acknowledgeRuntimeState,
     refresh: loadSessions,
   });
 }).catch(error => {
   console.error("Could not load the Inbox", error);
   inbox = null; // Ordinary terminal actions remain available if the enhancement failed.
+  delete document.documentElement.dataset.home;
 }).finally(renderSessionListFromState);
 
 /** Explicit terminal navigation must also select its dock tab; geometry alone cannot reveal it. */

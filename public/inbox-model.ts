@@ -15,6 +15,8 @@ export interface InboxGroup {
   readonly machine: { readonly url?: string; readonly name: string };
   readonly sessions: readonly InboxSession[];
   readonly online: boolean;
+  readonly pending?: boolean;
+  readonly failure?: string;
 }
 
 /** Names are reusable; only the machine and session UUID identify a target. */
@@ -132,6 +134,18 @@ export interface ObservedChange extends InboxTarget {
 function timestamp(value: unknown): number | null {
   const parsed = typeof value === "string" ? Date.parse(value) : NaN;
   return Number.isFinite(parsed) ? parsed : null;
+}
+
+const CLOCK_SKEW_MS = 60_000;
+
+export function ageText(time: number): string {
+  const elapsed = Date.now() - time;
+  // Machine clocks can differ. Do not turn a future time into an age.
+  if (elapsed < -CLOCK_SKEW_MS) return `at ${new Date(time).toLocaleString()}`;
+  const minutes = Math.floor(elapsed / 60_000);
+  if (minutes < 1) return "just now";
+  if (minutes < 60) return `${minutes}m ago`;
+  return minutes < 1_440 ? `${Math.floor(minutes / 60)}h ago` : `${Math.floor(minutes / 1_440)}d ago`;
 }
 
 export function hasFreshStatus(session: InboxSession): boolean {

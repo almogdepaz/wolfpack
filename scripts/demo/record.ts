@@ -181,6 +181,10 @@ async function openStage(browser: Browser, options: StageOptions): Promise<Stage
     server: peer,
   });
   if (options.cursor ?? !options.mobile) await context.addInitScript(CURSOR_SCRIPT);
+  // These scenes show the complete session list, not the default Projects view.
+  await context.addInitScript(() => {
+    try { localStorage.setItem("wolfpack-home", "sessions"); } catch { /* about:blank has no storage. */ }
+  });
   await options.prepare?.(context);
   const page = await context.newPage();
   await page.goto(`${home.baseUrl}/`);

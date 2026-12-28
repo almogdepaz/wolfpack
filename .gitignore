@@ -37,6 +37,8 @@ public/plan.bundle.js
 public/ghostty-vt.wasm
 public/inbox.bundle.js
 public/inbox.css
+public/workspace.bundle.js
+public/workspace.css
 dist/
 .cache/
 broker/native/ghostty-vt/

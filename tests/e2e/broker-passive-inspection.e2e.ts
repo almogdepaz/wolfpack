@@ -3,6 +3,7 @@
  * joining the PTY viewer lifecycle or changing the controller's geometry.
  */
 import { test, expect, type BrowserContext } from "@playwright/test";
+import { chooseAllSessions } from "./all-sessions";
 import { mkdtempSync, mkdirSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -139,6 +140,8 @@ test("passive inspect is exact-ID, bounded, and leaves the active browser in con
     broker = await connectBroker(server!.socketPath);
     controllerContext = await browser.newContext({ viewport: { width: 1280, height: 720 } });
     inspectorContext = await browser.newContext({ viewport: { width: 375, height: 667 }, isMobile: true, hasTouch: true });
+    await chooseAllSessions(controllerContext);
+    await chooseAllSessions(inspectorContext);
     const controller = await controllerContext.newPage();
     const inspector = await inspectorContext.newPage();
     let inspectorPtyConnections = 0;
@@ -229,6 +232,8 @@ test("inspector modal blocks desktop shortcuts and restores focus on Escape", as
   const ownerContext = await browser.newContext({ viewport: { width: 1280, height: 720 } });
   const context = await browser.newContext({ viewport: { width: 1280, height: 720 } });
   try {
+    await chooseAllSessions(ownerContext);
+    await chooseAllSessions(context);
     const owner = await ownerContext.newPage();
     await owner.goto(server!.baseUrl);
     await openSessionFromUi(owner, sessionName);

@@ -1,4 +1,5 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
+import { test } from "./all-sessions";
 
 import { API_REQUEST_TIMEOUT_MS } from "../../public/fetch-timeout.ts";
 import { openProjectPickerFromUi, startTestServer, type TestServer } from "./helpers.ts";

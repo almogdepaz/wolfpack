@@ -1,4 +1,5 @@
-import { test, expect } from "@playwright/test";
+import { expect } from "@playwright/test";
+import { test } from "./all-sessions";
 import { startTestServer, type TestServer } from "./helpers";
 
 let server: TestServer;

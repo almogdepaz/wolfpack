@@ -3,7 +3,8 @@
  *
  * Uses mobile viewport which routes through /ws/pty unified terminal path.
  */
-import { test, expect, type JSHandle, type Page, type WebSocketRoute } from "@playwright/test";
+import { expect, type JSHandle, type Page, type WebSocketRoute } from "@playwright/test";
+import { test } from "./all-sessions";
 import { openSessionFromUi, openSettingsFromUi, startTestServer, terminalTail, type TestServer } from "./helpers.ts";
 import { CLOSE_CODE_PREFILL_TIMEOUT, WS_CLOSE_REASONS } from "../../src/ws-constants.ts";
 

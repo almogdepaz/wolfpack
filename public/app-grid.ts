@@ -1427,7 +1427,7 @@ export function isSessionInGrid(session, machine) {
   return sessions.some(gs => gs.session === session && (gs.machine || "") === (machine || ""));
 }
 
-export function toggleGrid(session, machine, event) {
+export function toggleGrid(session, machine, event?) {
   if (event) { event.stopPropagation(); event.preventDefault(); }
   if (state.activeDelegationRoot && !state.focusedDelegationSession) {
     const match = state.delegationGridSessions.find(gs => gs.session === session && (gs.machine || "") === (machine || ""));

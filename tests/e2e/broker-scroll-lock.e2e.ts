@@ -34,7 +34,8 @@
  * Requires: wolfpack-broker binary (guarded by skipIfNoBroker).
  * Desktop-only: trackpad/wheel scroll path; mobile uses touch (different code path).
  */
-import { test, expect } from "@playwright/test";
+import { expect } from "@playwright/test";
+import { test } from "./all-sessions";
 import { mkdtempSync, mkdirSync, rmSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";

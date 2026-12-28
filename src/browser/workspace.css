@@ -1,0 +1,195 @@
+/* Projects: the default home view. Loaded after inbox.css. The root attributes are set before the first paint. */
+
+#workspace, #ws-side[hidden], #ws-plan[hidden], #inbox-projects[hidden], #inbox-project[hidden], .ws-loading { display: none; }
+#inbox-projects { min-height: 36px; padding: 0 12px; border: 1px solid var(--hairline-strong); border-radius: 9px; background: var(--surface-2); color: var(--text-1); font: 500 13px var(--font-ui); cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 7px; }
+#inbox-projects:hover { background: var(--surface-3); }
+#inbox-bar #inbox-project:not([hidden]) { max-width: 200px; overflow: hidden; text-overflow: ellipsis; border-color: transparent; background: none; color: var(--text-1); }
+#inbox-bar #inbox-project::before { content: "‹ "; color: var(--text-3); }
+
+[data-home] #session-dashboard-controls, [data-home] #dashboard-search-status, [data-home] #inbox-layout, [data-home] #inbox-projects, [data-home] #inbox-recent, [data-home] .session-heading { display: none; }
+[data-home] #workspace { display: contents; }
+[data-page="list"] #ws-main, [data-page="list"] #ws-side { display: none; }
+[data-page="list"] #session-dashboard-controls { display: flex; }
+[data-page="list"] #inbox-layout { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+[data-page="list"] #dashboard-search-status:not(:empty) { display: block; }
+#workspace[data-view="loading"] .ws-loading { display: block; }
+
+/* ── Shared text and controls ── */
+#ws-main, #ws-rail, #ws-side { min-width: 0; min-height: 0; color: var(--text-2); font: 400 14px/1.45 var(--font-ui); }
+/* No specificity: the review keeps its own controls, and every rule below can override this. */
+:where(#workspace) button:where(:not(#inbox-detail *, .continuation-badge)) { border: 0; border-radius: 8px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+:where(#workspace) button:where(:disabled) { opacity: .45; cursor: default; }
+:where(#workspace) ul { margin: 0; padding: 0; list-style: none; }
+:where(#workspace h1, #workspace h2, #workspace p) { margin: 0; }
+:where(#workspace) b { color: var(--attn); font-weight: 600; }
+:where(#workspace) small { font-size: 13px; }
+#workspace h1 { color: var(--text-1); font: 600 18px/1.3 var(--font-ui); letter-spacing: -.01em; outline: none; overflow-wrap: anywhere; }
+#workspace h2:not([data-k]) { color: var(--text-3); font: 500 13px/1.4 var(--font-ui); }
+.ws-action { flex: none; min-height: 34px; padding: 0 12px; border-radius: 8px; background: var(--surface-2); color: var(--text-1); font-weight: 500; font-size: 13px; }
+.ws-action:hover { background: var(--surface-3); }
+.ws-note, .ws-place { color: var(--text-3); font-size: 13px; }
+.ws-place { font-weight: 400; }
+.ws-calm { color: var(--text-1); font-size: 16px; }
+.ws-calm + .ws-action { margin-top: 14px; }
+.ws-dot { flex: none; box-sizing: border-box; width: 9px; height: 9px; border: 1.5px solid; border-radius: 50%; color: var(--text-5); }
+.ws-dot[data-state="need"], .ws-dot[data-state="held"] { color: var(--attn); }
+.ws-dot[data-state="work"] { color: var(--accent); }
+.ws-dot[data-state="fail"] { color: var(--danger); }
+.ws-dot[data-state="result"] { color: var(--text-3); }
+.ws-dot[data-state]:not([data-state="held"], [data-state="quiet"]) { background: currentColor; }
+.ws-chevron { flex: none; width: 7px; height: 7px; margin: 0 4px 0 2px; border: solid var(--text-3); border-width: 1.5px 1.5px 0 0; transform: rotate(45deg); }
+[aria-expanded="true"] > .ws-chevron { transform: rotate(135deg); }
+.ws-fold { display: flex; align-items: center; gap: 10px; min-height: 32px; padding: 0 10px; border-radius: 7px; color: var(--text-3); font-size: 13px; }
+.ws-row:hover, .ws-fold:hover, .ws-project:hover, .ws-session:hover, .ws-inbox:hover, .ws-chip:hover, .ws-links button:hover { background: var(--surface-2); }
+.ws-machines li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 10px; }
+.ws-machines small { display: block; color: var(--text-3); }
+.ws-machines button { flex: none; min-height: 34px; padding: 0 10px; border-radius: 8px; background: var(--surface-2); font-size: 13px; }
+
+/* ── Projects ── */
+#ws-rail { display: flex; flex-direction: column; border-right: 1px solid var(--hairline); background: rgba(0, 0, 0, .18); }
+#ws-nav { flex: 1; min-height: 0; overflow: auto; padding: 10px; }
+#ws-nav > h2 { padding: 16px 10px 4px; }
+.ws-inbox, .ws-project { display: block; width: 100%; padding: 7px 10px; border-radius: 8px; }
+.ws-inbox > span, .ws-project > span { display: block; color: var(--text-1); font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ws-inbox > small, .ws-project > small { display: block; color: var(--text-3); }
+.ws-inbox[aria-current], .ws-project[aria-current] { background: var(--surface-3); }
+.ws-projects > li { margin-bottom: 4px; }
+.ws-tree { padding: 3px 0 0; }
+.ws-session { display: flex; align-items: center; gap: 9px; width: 100%; min-height: 30px; padding: 0 10px 0 14px; border-radius: 7px; font-size: 13px; }
+.ws-session > span:not(.visually-hidden) { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ws-session[aria-current] { background: var(--accent-tint); color: var(--text-1); }
+#ws-rail .ws-fold { width: 100%; padding-left: 16px; min-height: 28px; }
+#ws-rail .ws-rows { margin: 0; padding-left: 14px; }
+.ws-links { flex: none; display: grid; grid-template-columns: 1fr 1fr; padding: 8px 10px; border-top: 1px solid var(--hairline); }
+.ws-links button { min-height: 32px; padding: 0 10px; border-radius: 7px; color: var(--text-3); font-size: 13px; }
+
+/* ── Project ── */
+#ws-main { display: grid; grid-template: "title tabs action" auto "place place place" auto "scroll scroll scroll" minmax(0, 1fr) / auto minmax(0, 1fr) auto; column-gap: 26px; }
+#ws-head { display: contents; }
+#ws-head h1 { grid-area: title; align-self: center; padding-left: 32px; }
+#ws-head p { grid-area: place; padding: 0 32px 4px; overflow: hidden; color: var(--text-3); font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
+#ws-head .ws-action { grid-area: action; align-self: center; margin-right: 32px; }
+#ws-tabs { grid-area: tabs; display: flex; gap: 20px; }
+#ws-tabs button { min-height: 52px; border-bottom: 2px solid transparent; border-radius: 0; color: var(--text-3); white-space: nowrap; }
+#ws-tabs button:hover { color: var(--text-1); }
+#ws-tabs button[aria-current] { border-color: var(--text-1); color: var(--text-1); font-weight: 550; }
+#ws-scroll { grid-area: scroll; overflow: auto; padding: 18px 32px 64px; }
+#ws-scroll > * { max-width: 700px; }
+.ws-title { margin-bottom: 18px; }
+#workspace .ws-title h1 { font-size: 24px; letter-spacing: -.017em; }
+#ws-scroll :is(#ws-before, #ws-after) > h2 { margin: 26px 0 4px; }
+#ws-scroll #ws-before > :first-child { margin-top: 0; }
+.ws-rows { margin: 0 -12px; }
+.ws-row { display: flex; align-items: flex-start; gap: 11px; width: 100%; padding: 9px 12px; border-radius: 9px; }
+.ws-row > .ws-dot { margin-top: 6px; }
+.ws-row > .ws-chevron { align-self: center; }
+.ws-child .ws-row { padding-left: 34px; }
+.ws-text { flex: 1; min-width: 0; }
+.ws-text > * { display: block; overflow-wrap: anywhere; }
+.ws-text strong { color: var(--text-1); font-weight: 550; }
+.ws-text > :not(strong) { color: var(--text-3); font-size: 13px; }
+.ws-line { overflow: hidden; color: var(--text-2) !important; text-overflow: ellipsis; white-space: nowrap; }
+.ws-line:empty { display: none; }
+#workspace time { flex: none; color: var(--text-3); font-size: 13px; font-variant-numeric: tabular-nums; }
+.ws-event > time { width: 58px; }
+#ws-scroll .ws-fold { margin: 14px 0 2px -12px; }
+
+/* The review is the same surface as beside the session list. Here it is part of the page. */
+#ws-pane #inbox-detail:not([hidden]) { display: flex; flex-direction: column; width: auto; margin: 0 0 22px; border: 0; border-radius: 0; background: none; overflow: visible; }
+#ws-before:has(.ws-row) + * + #ws-pane #inbox-detail:not([hidden]) { margin-top: 8px; padding-top: 12px; border-top: 1px solid var(--hairline); }
+#ws-pane .brief-head { min-height: 0; padding: 0; border: 0; background: none; box-shadow: none; }
+#ws-pane .brief-close { border: 0; background: none; color: var(--text-3); }
+#ws-pane .brief-body { padding: 0; overflow: visible; }
+#ws-pane h2 { font-size: 22px; line-height: 1.3; letter-spacing: -.016em; }
+#ws-pane .brief-foot { padding: 14px 0 0; border: 0; }
+#ws-pane .brief-next { border: 0; background: none; margin: 0 -12px; width: calc(100% + 24px); }
+#ws-pane .brief-stop { display: block; margin-top: 20px; padding: 0; border: 0; background: none; color: var(--danger); font: 500 13px var(--font-ui); cursor: pointer; }
+#ws-pane .brief-next:hover { background: var(--surface-2); }
+
+/* ── Plan context ── */
+#ws-side { width: 336px; overflow: auto; padding: 14px 22px 32px; border-left: 1px solid var(--hairline); background: var(--surface-1); }
+.ws-plan > div:first-child { display: grid; gap: 4px; margin-bottom: 14px; }
+.ws-plan > div:first-child p { color: var(--text-3); font-size: 13px; }
+#workspace .ws-plan > div:first-child h2 { color: var(--text-1); font: 600 15px/1.35 var(--font-ui); overflow-wrap: anywhere; }
+#workspace .ws-plan .continuation-badge { justify-self: start; min-height: 32px; margin: 4px 0 0; padding: 0 12px; border-radius: 8px; background: var(--surface-2); color: var(--text-1); font-size: 13px; }
+.ws-plan .continuation-record { padding: 0; border: 0; background: none; }
+.ws-plan .continuation-steps { max-height: none; }
+
+/* ── Terminals ── */
+[data-page="project"] #ws-before:has(.ws-cells) { max-width: none; }
+.ws-strip { display: flex; align-items: flex-start; gap: 12px; margin: 0 -10px 12px; }
+.ws-strip > div { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: 2px; }
+.ws-chip { display: flex; align-items: center; gap: 8px; min-height: 34px; padding: 0 10px; border-radius: 8px; font-size: 13px; }
+.ws-chip[aria-current] { background: var(--surface-3); color: var(--text-1); }
+.ws-cells { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.ws-cells[data-count="1"] { grid-template-columns: minmax(0, 1fr); }
+.ws-cell { min-width: 0; border: 1px solid var(--hairline); border-radius: 12px; background: var(--bg-terminal); }
+.ws-cell-head { display: flex; align-items: center; gap: 4px; padding: 8px 8px 0 14px; }
+.ws-cell-head > div { flex: 1; min-width: 0; }
+.ws-cell strong, .ws-cell small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ws-cell strong { color: var(--text-1); font-weight: 550; }
+.ws-cell small { color: var(--text-3); }
+.ws-cell-head button { flex: none; min-height: 32px; padding: 0 9px; border-radius: 7px; color: var(--text-1); font-size: 13px; }
+.ws-cell-head button:hover { background: var(--surface-3); }
+.ws-cell > .ws-note { padding: 0 14px; }
+.ws-cell pre { height: max(220px, calc(50dvh - 150px)); margin: 6px 0 0; padding: 8px 14px 14px; overflow: auto; color: var(--text-1); font: 12px/1.5 var(--font-mono); white-space: pre; touch-action: pan-x pan-y; }
+.ws-cells[data-count="1"] pre { height: max(260px, calc(100dvh - 300px)); }
+
+/* ── Shortcuts ── */
+#ws-keys dl { margin: 14px 0; }
+#ws-keys dl > div { display: grid; grid-template-columns: 84px 1fr; gap: 10px; padding: 5px 0; }
+#ws-keys dd { margin: 0; color: var(--text-2); }
+#ws-keys kbd { padding: 2px 6px; border-radius: 5px; background: var(--surface-3); color: var(--text-1); font: 500 12px var(--font-mono); }
+
+@media (min-width: 769px) {
+  [data-home] #sessions-view { display: grid !important; grid-template: auto auto auto auto minmax(0, 1fr) / 264px minmax(0, 1fr) auto; }
+  [data-home] #sessions-view > * { grid-column: 1 / -1; }
+  [data-home] #ws-rail { grid-area: 3 / 1 / 6 / 2; }
+  [data-home] #ws-main { grid-area: 3 / 2 / 6 / 3; }
+  [data-home] #ws-side { grid-area: 3 / 3 / 6 / 4; }
+  [data-page="list"] #session-dashboard-controls { grid-area: 3 / 2 / 4 / 4; }
+  [data-page="list"] #dashboard-search-status { grid-area: 4 / 2 / 5 / 4; }
+  [data-page="list"] #inbox-layout { grid-area: 5 / 2 / 6 / 4; }
+}
+@media (max-width: 768px) {
+  #ws-rail, #ws-keys:not([open]) { display: none; }
+  #inbox-projects { width: 44px; min-height: 44px; margin: -4px -12px -4px 0; padding: 0; border: 0; background: none; }
+  #inbox-projects span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  #ws-main { flex: 1; grid-template: "title action" auto "place place" auto "scroll scroll" minmax(0, 1fr) "tabs tabs" auto / minmax(0, 1fr) auto; column-gap: 8px; font-size: 15px; }
+  #workspace small, #workspace .ws-text > :not(strong), #workspace time, #workspace .ws-place, #workspace .ws-note { font-size: 14px; }
+  #ws-head h1 { padding: 8px 0 0 20px; }
+  #ws-head p { padding: 0 20px 8px; }
+  #ws-head .ws-action { min-height: 44px; margin: 4px 20px 0 0; }
+  #ws-scroll { padding: 8px 20px 32px; overscroll-behavior: contain; }
+  .ws-row { min-height: 56px; padding: 11px 12px; }
+  .ws-fold, .ws-chip, .ws-cell-head button, .ws-machines button { min-height: 44px; font-size: 14px; }
+  .ws-title { min-height: 44px; padding-right: 52px; }
+  #ws-scroll .ws-links { margin: 24px -12px 0; padding: 12px 0 0; }
+  .ws-links button { min-height: 48px; padding: 0 12px; color: var(--text-2); font-size: 15px; }
+  /* Search stays the one existing control. It sits beside the heading. */
+  [data-page="home"] #session-dashboard-controls { position: absolute; z-index: 6; top: 6px; right: 14px; display: block; padding: 0; }
+  [data-page="home"] #dashboard-session-filter { display: none; }
+  [data-page="list"] .mobile-session-search { margin-left: auto; }
+  [data-home] .mobile-session-search summary { width: 44px; height: 44px; background: none; }
+  [data-page="home"] .mobile-session-search > label { top: 60px; }
+  #session-dashboard-controls:has([open]) ~ #workspace .ws-title { margin-bottom: 68px; }
+  [data-page="list"] #inbox-layout { flex: 1; }
+  /* A project replaces the app tabs with its own, in the same reach of the thumb. */
+  [data-page="project"] body:has(#sessions-view.visible) #mobile-tab-bar { display: none; }
+  #ws-tabs { gap: 0; padding-bottom: env(safe-area-inset-bottom); border-top: 1px solid var(--hairline); background: var(--glass-bg); }
+  #ws-tabs:empty { display: none; }
+  #ws-tabs button { flex: 1 1 auto; min-width: 0; min-height: 56px; padding: 0 4px; border: 0; border-top: 2px solid transparent; font-size: 13px; text-align: center; }
+  #ws-tabs button[aria-current] { color: var(--accent); border-color: var(--accent); }
+  #ws-tabs .ws-back { color: var(--text-1); }
+  .ws-back::before { content: "‹ "; }
+  .ws-cells { grid-template-columns: minmax(0, 1fr); }
+  #workspace .ws-cell pre { height: min(46dvh, 380px); }
+  .ws-strip > div { flex-wrap: nowrap; overflow-x: auto; touch-action: pan-x pan-y; }
+  .ws-chip { flex: none; }
+  #ws-pane .brief-actions > * { flex: 1 1 auto; }
+}
+@media (max-width: 360px) {
+  #ws-head h1, #ws-head p { padding-left: 14px; }
+  #ws-scroll { padding-inline: 14px; }
+  #ws-tabs button { padding: 0 1px; font-size: 12px; }
+}

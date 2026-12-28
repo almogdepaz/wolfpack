@@ -1,4 +1,5 @@
-import { expect, test, type WebSocketRoute } from "@playwright/test";
+import { expect, type WebSocketRoute } from "@playwright/test";
+import { test } from "./all-sessions";
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { parsePerfSoakSeconds } from "../../scripts/terminal-load-perf.ts";

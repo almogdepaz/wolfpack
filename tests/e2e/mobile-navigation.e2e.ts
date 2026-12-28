@@ -1,5 +1,6 @@
 import { writeFileSync } from 'node:fs';
-import { expect, test } from '@playwright/test';
+import { expect } from '@playwright/test';
+import { test } from './all-sessions';
 import { startTestServer, type TestServer } from './helpers.ts';
 
 let server: TestServer;

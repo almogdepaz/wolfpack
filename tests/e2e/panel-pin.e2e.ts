@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { expect, test, type Page } from '@playwright/test';
+import { expect, type Page } from '@playwright/test';
+import { chooseAllSessions, test } from './all-sessions';
 import { start, skipIfNoBroker, type BrokerTestOwnership, type BrokerTestServer } from './broker-helpers';
 import { createOwnedTestServerHome, removeOwnedTestServerHome, type OwnedTestServerHome } from './test-server-home';
 import { mockLayoutWidget } from './widget-fixture';
@@ -320,6 +321,7 @@ test('failed mixed-area activation preserves the pinned body, preferences and na
 test('native two-widget touch activation pins the chosen member and selected touch collapses the area', async ({ browser }, info) => {
   const context = await browser.newContext({ hasTouch: true, viewport: { width: 1280, height: 720 } });
   try {
+    await chooseAllSessions(context);
     const page = await context.newPage();
     let sockets = 0;
     page.on('websocket', socket => { if (socket.url().includes('/ws/pty')) sockets++; });

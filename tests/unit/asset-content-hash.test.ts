@@ -15,10 +15,10 @@ describe("actual embedded browser asset budgets", () => {
       expect(gzipSync(bytes, { level: 9 }).byteLength).toBeLessThanOrEqual(gzip);
     });
   }
-  test("only the budgeted shell and Inbox stylesheets ship", () => {
+  test("only the budgeted shell, Inbox and workspace stylesheets ship", () => {
     const styles = [...assets.keys()].filter(file => file.endsWith(".css"));
-    expect(styles).toEqual(["inbox.css", "styles.css"]);
-    for (const file of [...styles, "inbox.bundle.js"]) {
+    expect(styles).toEqual(["inbox.css", "styles.css", "workspace.css"]);
+    for (const file of [...styles, "inbox.bundle.js", "workspace.bundle.js"]) {
       expect(BUNDLE_BUDGETS.some(([path]) => path === `public/${file}`)).toBeTrue();
     }
   });

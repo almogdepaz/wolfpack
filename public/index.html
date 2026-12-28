@@ -38,7 +38,9 @@
     <title>Wolfpack — AI agent terminal dashboard</title>
     <link rel="stylesheet" href="/styles.css?v=__WOLFPACK_ASSET_VERSION__" />
     <link rel="stylesheet" href="/inbox.css?v=__WOLFPACK_ASSET_VERSION__" />
+    <link rel="stylesheet" href="/workspace.css?v=__WOLFPACK_ASSET_VERSION__" />
     <meta name="wolfpack-inbox-src" content="/inbox.bundle.js?v=__WOLFPACK_ASSET_VERSION__" />
+    <meta name="wolfpack-workspace-src" content="/workspace.bundle.js?v=__WOLFPACK_ASSET_VERSION__" />
     <meta name="wolfpack-plan-src" content="/plan.bundle.js?v=__WOLFPACK_ASSET_VERSION__" />
     <meta name="wolfpack-wasm-src" content="/ghostty-vt.wasm?v=__WOLFPACK_ASSET_VERSION__" />
     <meta name="wolfpack-ghostty-src" content="/ghostty-web.bundle.js?v=__WOLFPACK_ASSET_VERSION__" />
@@ -157,6 +159,7 @@
       </div>
       <div id="session-dashboard-controls" class="session-chooser-controls">
         <div class="session-heading"><h1 class="visually-hidden">Inbox</h1><p id="session-summary"></p></div>
+        <button id="inbox-projects" type="button" title="All projects" hidden><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h7l2 2h9v11H3z"/></svg><span>All projects</span></button>
         <button id="inbox-recent" type="button" title="Recent changes" hidden><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><span>Recent changes</span></button>
         <div id="dashboard-session-filter">
           <div class="seg session-card-view-filter" role="group" aria-label="Session view" aria-description="Select a status to filter. Press the selected status again to show all sessions.">
@@ -169,6 +172,45 @@
         <details class="mobile-session-search"><summary aria-label="Search sessions"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="6"/><path d="m15 15 5 5"/></svg></summary><label class="session-search"><input type="search" id="mobile-search" aria-label="Search sessions" placeholder="Search sessions"></label></details>
       </div>
       <div id="dashboard-search-status" class="session-search-status" role="status"></div>
+      <div id="workspace" data-view="loading">
+        <nav id="ws-rail" aria-label="Projects">
+          <div id="ws-nav"></div>
+          <div class="ws-links">
+            <button type="button" data-action="new-session">New session…</button>
+            <button type="button" data-act="sessions" data-k="ws:sessions">All sessions</button>
+            <button type="button" data-act="changes" data-k="ws:changes">Recent changes</button>
+            <button type="button" data-act="keys" data-k="ws:keys" aria-haspopup="dialog">Shortcuts</button>
+          </div>
+        </nav>
+        <section id="ws-main" aria-label="Workspace">
+          <div id="ws-head"></div>
+          <nav id="ws-tabs" aria-label="Project views"></nav>
+          <div id="ws-scroll">
+            <p class="ws-calm ws-loading">Loading projects…</p>
+            <div id="ws-before"></div>
+            <div id="ws-plan" class="ws-plan" hidden></div>
+            <div id="ws-pane"></div>
+            <div id="ws-after"></div>
+          </div>
+        </section>
+        <aside id="ws-side" class="ws-plan" aria-label="Plan" hidden></aside>
+      </div>
+      <dialog id="ws-keys" class="app-dialog" aria-labelledby="ws-keys-title">
+        <h2 id="ws-keys-title">Shortcuts</h2>
+        <label class="settings-toggle"><input type="checkbox" autocomplete="off"> Use single-key shortcuts in projects</label>
+        <dl>
+          <div><dt><kbd>J</kbd> <kbd>K</kbd></dt><dd>Look at the next or previous session. This marks nothing as seen.</dd></div>
+          <div><dt><kbd>N</kbd></dt><dd>Review the next request</dd></div>
+          <div><dt><kbd>O</kbd></dt><dd>Open the terminal of the selected session</dd></div>
+          <div><dt><kbd>P</kbd></dt><dd>Pin or unpin the selected terminal</dd></div>
+          <div><dt><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd></dt><dd>Overview, Terminals, Activity</dd></div>
+          <div><dt><kbd>I</kbd></dt><dd>Inbox</dd></div>
+          <div><dt><kbd>/</kbd></dt><dd>Search sessions</dd></div>
+          <div><dt><kbd>?</kbd></dt><dd>This list</dd></div>
+        </dl>
+        <p>Text fields, dialogs and terminals always keep their own keys.</p>
+        <form method="dialog" class="app-dialog-actions"><button>Close</button></form>
+      </dialog>
       <div id="inbox-layout">
         <div id="session-list" class="list"></div>
         <aside id="inbox-detail" aria-label="Session details" hidden></aside>
@@ -476,6 +518,7 @@
     <div id="terminal-view" class="view" role="region" aria-label="Terminal" aria-hidden="true" inert>
       <div id="inbox-bar" role="group" aria-label="Attention">
         <button id="inbox-home" type="button">Inbox <b></b></button>
+        <button id="inbox-project" type="button" title="Back to this project" hidden></button>
         <span id="inbox-now"></span>
         <span id="inbox-plan"></span>
         <button id="inbox-review" type="button" hidden>Review</button>

@@ -15,7 +15,8 @@
  *
  * Acceptance: chain A→B→A works end-to-end against the broker backend.
  */
-import { test, expect } from "@playwright/test";
+import { expect } from "@playwright/test";
+import { test } from "./all-sessions";
 import { mkdtempSync, mkdirSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";

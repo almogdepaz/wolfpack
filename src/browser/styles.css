@@ -2188,13 +2188,6 @@ body:not(:has(#terminal-view.visible)) #workspace-restore,#workspace-restore[hid
   border-radius: 50%;
   flex-shrink: 0;
 }
-.drawer-item .dot.active {
-  background: var(--accent);
-  box-shadow: 0 0 6px var(--accent-dim);
-}
-.drawer-item .dot.inactive {
-  background: var(--text-faint);
-}
 .drawer-item-name {
   font-family: var(--font-mono);
   font-size: 13px;

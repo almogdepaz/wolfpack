@@ -23,6 +23,7 @@
     "terminal-loading-ui.ts",
     "terminal-pool.ts",
     "terminal-resize-lifecycle.ts",
+    "workspace.ts",
     "types-globals.d.ts"
   ]
 }

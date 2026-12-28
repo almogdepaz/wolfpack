@@ -26,7 +26,8 @@
  *  9. Assert prefill preamble contains \x1b[2J + \x1b[3J (renderSnapshotToAnsi
  *     always emits these to prevent leftover client-side terminal state).
  */
-import { test, expect, type WebSocketRoute } from "@playwright/test";
+import { expect, type WebSocketRoute } from "@playwright/test";
+import { test } from "./all-sessions";
 import { mkdtempSync, mkdirSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";

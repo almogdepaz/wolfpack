@@ -1,4 +1,5 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
+import { test } from "./all-sessions";
 import AxeBuilder from "@axe-core/playwright";
 import { startTestServer, type TestServer } from "./helpers";
 let server: TestServer;

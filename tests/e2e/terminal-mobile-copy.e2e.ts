@@ -1,4 +1,5 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
+import { test } from "./all-sessions";
 import { openSessionFromUi, startTestServer, type TestServer } from "./helpers.ts";
 
 let server: TestServer;
