@@ -1163,6 +1163,8 @@ test("outside machine drop cancels a previously valid preview", async ({ page },
   const peerHandle = mainGroup(page).locator(".machine-name-handle");
   const localGroup = page.locator('#session-list .machine-group[data-machine=""]');
   await expect(localGroup).toBeVisible();
+  // The peer's arrival repaints the list and detaches the group measured below.
+  await expect(peerHandle).toBeVisible();
   const localBox = await localGroup.boundingBox();
   expect(localBox).not.toBeNull();
   await peerHandle.hover();
@@ -1275,6 +1277,8 @@ test("machine names expose drag-only reordering and Escape cancels a pending dra
   const handle = group.locator(".machine-name-handle");
   const localGroup = page.locator('#session-list .machine-group[data-machine=""]');
   await expect(localGroup).toBeVisible();
+  // The peer's arrival repaints the list and detaches the group measured below.
+  await expect(handle).toBeVisible();
   const localBox = await localGroup.boundingBox();
   expect(localBox).not.toBeNull();
   await expect(group.locator(".machine-order-options, [data-machine-menu-offset]")).toHaveCount(0);

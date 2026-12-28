@@ -267,6 +267,21 @@ describe("standalone autonomy skill", () => {
     expect(readdirSync(home).sort()).toEqual(["alternate", "provider-bin"]);
   });
 
+  test.each([["claude", ".claude"], ["codex", ".agents"]] as const)("installs the %s skill below a linked home", (autonomySkill, directory) => {
+    const root = mkdtempSync(join(tmpdir(), "wolfpack-setup-flow-"));
+    temporaryHomes.push(root);
+    const home = join(root, "home");
+    mkdirSync(join(root, "volume"));
+    symlinkSync(join(root, "volume"), home);
+    const result = runSetupFlow(home, {
+      setupOptions: { autonomySkill },
+      claude: { interactive: true, answers: { "Wolfpack's autonomy skill": "y" } },
+    });
+    expectSuccessfulSetup(result);
+    const skill = "skills/wolfpack-autonomy/SKILL.md";
+    expect(readFileSync(join(home, directory, skill))).toEqual(readFileSync(skill));
+  });
+
   test("refuses unattended setup without writing", () => {
     const home = mkdtempSync(join(tmpdir(), "wolfpack-setup-flow-"));
     temporaryHomes.push(home);

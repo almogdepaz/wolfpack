@@ -1,4 +1,6 @@
 const DRAFT_MAX_MS = 60_000;
+/** Kitty keyboard reports for a released text key, such as ESC [ 97 ; 1 : 3 u. The press already arrived as text. */
+const KEY_RELEASES = /\x1b\[\d+(?::\d*){0,2};\d+:3u/g;
 type SubmissionListener = (sessionId: string, startedAt: number) => void;
 
 /**
@@ -35,6 +37,11 @@ export function createViewerInput(now = Date.now) {
     discardDraft(sessionId);
     let frame: string;
     try { frame = decoder.decode(data); } catch { return; } // Binary mouse events need not be UTF-8.
+    frame = frame.replace(KEY_RELEASES, "");
+    if (!frame) {
+      if (draft) drafts.set(sessionId, draft);
+      return;
+    }
     // A split escape can end in printable bytes. Ignore its line rather than
     // mistaking the suffix for text. A bracketed paste can span many lines.
     if (draft?.kind === "paste" || frame.includes("\x1b[200~")) {

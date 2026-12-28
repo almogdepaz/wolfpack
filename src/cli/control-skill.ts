@@ -3,7 +3,7 @@ import {
   closeSync, constants, fstatSync, lstatSync, mkdirSync, mkdtempSync, opendirSync, openSync,
   readSync, renameSync, rmSync, rmdirSync, writeFileSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { createLogger } from "../log.js";
 import { WOLFPACK_AUTONOMY_SKILL_FILES, WOLFPACK_PI_CONTROL_SKILL_FILES } from "./pi-skill.js";
 
@@ -88,7 +88,9 @@ export function inspectSkill(agentDirectory: string, kind: SkillKind): ControlSk
   try {
     const parents = [agentDirectory, dirname(path)];
     // The Pi autonomy destination also has a .pi directory above the agent root.
-    if (kind === "autonomy") parents.unshift(dirname(agentDirectory));
+    // Other roots sit in the home or a chosen directory, which can be a link.
+    const above = dirname(agentDirectory);
+    if (kind === "autonomy" && basename(above) === ".pi") parents.unshift(above);
     for (const parent of parents) {
       const stat = lstatSync(parent, { throwIfNoEntry: false });
       if (stat?.isSymbolicLink()) return "linked";

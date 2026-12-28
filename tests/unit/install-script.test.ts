@@ -298,6 +298,13 @@ async function runWithControllingTty(
   return { status, stdout, stderr };
 }
 
+/** Fresh setup asks about autonomy before login startup. Each question needs its own answer line. */
+function expectAutonomyDeclined(home: string, stdout: string): void {
+  expect(stdout).toContain("Enable autonomous follow-through by default? [y/N]");
+  const settings = JSON.parse(readFileSync(join(home, ".wolfpack", "bridge-settings.json"), "utf-8"));
+  expect(settings).not.toHaveProperty("autonomousDefault");
+}
+
 function expectClosedManagerPath(
   managerBin: string,
   environment: NodeJS.ProcessEnv,
@@ -574,10 +581,11 @@ esac
     const environment = prepareSetupPair(fixtureRoot, server, broker);
 
     const result = await runWithControllingTty(fixtureRoot,
-      [process.execPath, join(packageBin, "run.cjs"), "setup", ...setupArgs], environment, `\n${port}\nskip\n${_case === "declined" ? "n" : ""}\n`);
+      [process.execPath, join(packageBin, "run.cjs"), "setup", ...setupArgs], environment, `\n${port}\nskip\nn\n${_case === "declined" ? "n" : ""}\n`);
 
     expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
     expect(String(result.stdout)).toContain("phone and remote access remain unavailable");
+    expectAutonomyDeclined(join(fixtureRoot, "home"), String(result.stdout));
     const stableServer = join(stableBin, "wolfpack");
     if (installsPair) {
       expect(readFileSync(stableServer)).toEqual(readFileSync(server));
@@ -839,10 +847,11 @@ describe("install.sh release binary staging", () => {
         INSTALL_TEST_SERVER_ASSET: server,
         INSTALL_TEST_BROKER_ASSET: broker,
         WOLFPACK_SYMLINK_DIR: fixture.systemBin,
-      }, `\n${port}\nskip\n${activates ? "" : "n"}\n`);
+      }, `\n${port}\nskip\nn\n${activates ? "" : "n"}\n`);
 
     expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
     expect(String(result.stdout)).toContain("Setup complete — next steps:");
+    expectAutonomyDeclined(fixture.home, String(result.stdout));
     expect(String(result.stdout)).toContain(`Local: http://localhost:${port}/`);
     expect(String(result.stdout)).toContain("Open the local URL on this computer; Tailscale is not required for local access.");
     expect(String(result.stdout)).not.toContain("Scan");
