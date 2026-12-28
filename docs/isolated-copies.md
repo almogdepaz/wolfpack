@@ -29,7 +29,7 @@ Two copies of one project do not know about each other. If both change the same 
 ## turn it on
 
 1. On Linux, meet [step 1 of the operator setup](session-control.md#operator-setup); the other steps there are not needed. On macOS, install Apple's command line tools (`xcode-select --install`), and Node 22.19 or newer for Pi.
-2. For Pi, sign in to a model on that host: [connect ChatGPT](session-control.md#connect-chatgpt-in-settings-experimental-linux-host), or sign in to Anthropic with `/login` in `pi`. ChatGPT works only on a Linux host so far. A shell needs neither.
+2. For Pi, sign in to a model on that host: [connect ChatGPT](session-control.md#connect-chatgpt-in-settings-experimental-linux-host), or sign `pi` in to Anthropic (`/login`) or OpenAI. ChatGPT works only on a Linux host so far. A shell needs neither.
 3. On that host, turn on **Settings → Isolated copies**.
 4. Select **New session**, pick a project and tap **pi** or **shell**, as for any session. **Isolated** is on for each new session.
 
@@ -44,7 +44,7 @@ Turn **Isolated** off to start one normal session. Agents that cannot run isolat
 **Start with**, on the model page, lists what can run in the copy:
 
 - **Pi with a ChatGPT plan model**, after [connecting ChatGPT](session-control.md#connect-chatgpt-in-settings-experimental-linux-host).
-- **Pi with a Claude model**, if `pi` on this machine is signed in to Anthropic (`/login`). Wolfpack asks your installed Pi to make each request on the host; the login never enters the sandbox. **With a Claude account sign-in, Anthropic bills this per token as extra usage, not from your plan.** An API key is billed as usual. Images are not sent.
+- **Pi with a Claude or OpenAI model**, if `pi` on this machine is signed in to Anthropic (`/login`) or has an OpenAI key. Wolfpack asks your installed Pi to make each request on the host; the login never enters the sandbox. **With a Claude account sign-in, Anthropic bills this per token as extra usage, not from your plan.** An Anthropic or OpenAI API key is billed as usual. Images are not sent.
 - **A shell**, without any agent or model. **New shell** also opens one beside Pi in an existing copy. It has the same limits as Pi and cannot ask for packages or pages.
 
 You can work in as many copies at once as you like, with one Pi per copy. Each session has its own request guard, so several together can use a plan or an account faster. The link in the header says how many are waiting for you, and **Settings → ChatGPT** can stop the model access of each one.

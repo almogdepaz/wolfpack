@@ -11,9 +11,9 @@ import { LOCAL_TOOLS, need, object, openModelTrial, type ModelDialect, type Mode
 
 const log = createLogger("auth");
 /** Pi providers offered to isolated copies. The bridge is the same for all; each is tried before it is listed here. */
-export const PI_PROVIDERS = ["anthropic"] as const;
+export const PI_PROVIDERS = ["anthropic", "openai"] as const;
 type PiProvider = typeof PI_PROVIDERS[number];
-const PROVIDER_NAMES: Record<PiProvider, string> = { anthropic: "Anthropic" };
+const PROVIDER_NAMES: Record<PiProvider, string> = { anthropic: "Anthropic", openai: "OpenAI" };
 const START_TIMEOUT_MS = 30_000;
 /** Time for the helper to save a login it is renewing. */
 const EXIT_TIMEOUT_MS = 10_000;
@@ -62,7 +62,7 @@ async function listModels(packageDir: () => string): Promise<PiModelList[]> {
     return providers.map(({ provider, subscription, models }) => ({
       provider, name: PROVIDER_NAMES[provider], cost: costOf(provider, subscription),
       // A dated name is the same model as the one without a date.
-      models: models.filter(({ id }) => !/-\d{8}$/.test(id)).map(({ id, name }) => ({ id, name })),
+      models: models.filter(({ id }) => !/-(\d{8}|\d{4}-\d\d-\d\d)$/.test(id)).map(({ id, name }) => ({ id, name })),
     }));
   } finally { clearTimeout(timer); }
 }
@@ -91,12 +91,31 @@ function texts(value: unknown, at: string): { type: string; text: string }[] {
   });
 }
 
-function assistantPart(part: unknown, at: string, tools: ReadonlySet<string>): Record<string, unknown> {
+/**
+ * For OpenAI, Pi's library parses this text and puts it into the request as it is. Written by the sandbox, it could be
+ * any other item, for example an image whose address OpenAI then fetches: a way out for data. So rebuild it.
+ */
+function openAiReasoning(signature: string, at: string): string {
+  const refuse = (condition: unknown) => need(condition, `${at} is not a reasoning record`);
+  let item: unknown;
+  try { item = JSON.parse(signature); } catch { /* refused below */ }
+  if (!object(item) || item.type !== "reasoning" || typeof item.id !== "string") return refuse(false) as never;
+  const { id, summary = [], encrypted_content } = item;
+  refuse(encrypted_content == null || typeof encrypted_content === "string");
+  if (!Array.isArray(summary)) return refuse(false) as never;
+  return JSON.stringify({ type: "reasoning", id, summary: summary.map((part: unknown) => {
+    if (!object(part) || part.type !== "summary_text" || typeof part.text !== "string") return refuse(false) as never;
+    return { type: "summary_text", text: part.text };
+  }), ...(encrypted_content !== undefined && { encrypted_content }) });
+}
+
+function assistantPart(part: unknown, at: string, tools: ReadonlySet<string>, provider: PiProvider): Record<string, unknown> {
   need(object(part), `${at} is not an object`);
   if (part.type === "text") return { type: "text", text: string(part.text, `${at}.text`) };
   if (part.type === "thinking") {
+    const signature = part.thinkingSignature === undefined ? undefined : string(part.thinkingSignature, `${at}.thinkingSignature`);
     return { type: "thinking", thinking: string(part.thinking, `${at}.thinking`),
-      ...(part.thinkingSignature !== undefined && { thinkingSignature: string(part.thinkingSignature, `${at}.thinkingSignature`) }),
+      ...(signature !== undefined && { thinkingSignature: provider === "openai" && signature ? openAiReasoning(signature, `${at}.thinkingSignature`) : signature }),
       ...(part.redacted === true && { redacted: true }) };
   }
   need(part.type === "toolCall", `${at} has an unsupported type`);
@@ -107,7 +126,7 @@ function assistantPart(part: unknown, at: string, tools: ReadonlySet<string>): R
 }
 
 /** Pi's `pi-messages` request, rebuilt from known fields. The sandbox chooses no address, header, model or option but the thinking level. */
-export function piTurn(raw: Record<string, unknown>, model: string): PiTurn {
+export function piTurn(raw: Record<string, unknown>, model: string, provider: PiProvider): PiTurn {
   need(raw.model === model, "request.model is not the approved model");
   need(object(raw.context) && Array.isArray(raw.context.messages) && raw.context.messages.length, "request.context.messages is not a non-empty list");
   const options = object(raw.options) ? raw.options : {};
@@ -137,7 +156,7 @@ export function piTurn(raw: Record<string, unknown>, model: string): PiTurn {
       case "assistant":
         need(Array.isArray(message.content), `${at}.content is not a list`);
         need(["stop", "length", "toolUse", "error", "aborted"].includes(message.stopReason as string), `${at}.stopReason is not supported`);
-        return { role: "assistant", content: message.content.map((part: unknown, place) => assistantPart(part, `${at}.content[${place}]`, tools)), stopReason: message.stopReason, timestamp };
+        return { role: "assistant", content: message.content.map((part: unknown, place) => assistantPart(part, `${at}.content[${place}]`, tools, provider)), stopReason: message.stopReason, timestamp };
       case "toolResult":
         return { role: "toolResult", toolCallId: string(message.toolCallId, `${at}.toolCallId`), toolName: string(message.toolName, `${at}.toolName`),
           content: texts(message.content, `${at}.content`), isError: message.isError === true, timestamp };
@@ -227,7 +246,7 @@ export async function openPiModelTrial({ projectDir, provider, model, signal, pa
   const dialect: ModelDialect<PiTurn> = {
     path: "/v1/messages",
     history: raw => object(raw.context) ? raw.context.messages : undefined,
-    parse: raw => piTurn(raw, model),
+    parse: raw => piTurn(raw, model, known),
     run: ({ messages, reasoning }, turnSignal, emit) => new Promise<void>((resolve, reject) => {
       if (gone) return reject(new HelperGone());
       const turn = ++last;
