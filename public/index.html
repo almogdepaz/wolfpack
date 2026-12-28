@@ -291,6 +291,14 @@
           aria-describedby="session-name-error" placeholder="session name...">
         <div class="session-name-error" id="session-name-error"></div>
         <div class="session-name-error" id="agent-create-error" role="alert"></div>
+        <div id="isolated-option" hidden>
+          <label>
+            <input type="checkbox" id="session-isolated" autocomplete="off" aria-labelledby="isolated-label" aria-describedby="isolated-help">
+            <span><strong id="isolated-label">Isolated</strong> <span id="isolated-help"></span></span>
+          </label>
+          <a id="isolated-more" href="/copies.html">Model and skills</a>
+          <div id="isolated-status" role="status"></div>
+        </div>
         <label id="autonomous-option" hidden>
           <input type="checkbox" id="session-autonomous" autocomplete="off"
             aria-labelledby="autonomous-label" aria-describedby="autonomous-help">
@@ -407,14 +415,14 @@
         <div class="settings-section" id="settings-copies">
           <div class="settings-label">Isolated copies (experimental)</div>
           <label class="settings-toggle">
-            <input type="checkbox" id="setting-isolated-copies" aria-describedby="isolated-copies-help isolated-copies-status" disabled> Offer isolated copies for new sessions
+            <input type="checkbox" id="setting-isolated-copies" aria-describedby="isolated-copies-help isolated-copies-status" disabled> Start new Pi and shell sessions isolated
           </label>
-          <p class="settings-description" id="isolated-copies-help">Pi or a shell works in a private copy on this machine. Your project changes only when you apply the result. <a href="/copies.html">Existing copies</a> stay when you turn this off. <a id="copies-guide" href="https://github.com/almogdepaz/wolfpack/blob/main/docs/isolated-copies.md#when-to-use-one" target="_blank" rel="noopener noreferrer">When to use one</a></p>
+          <p class="settings-description" id="isolated-copies-help">They work in a private copy and cannot reach the rest of this machine. Your project changes only when you apply the result. You can turn this off for a single session. <a href="/copies.html">Existing copies</a> stay when you turn this off. <a id="copies-guide" href="https://github.com/almogdepaz/wolfpack/blob/main/docs/isolated-copies.md#when-to-use-one" target="_blank" rel="noopener noreferrer">When to use one</a></p>
           <div id="isolated-copies-status" role="status" class="settings-description"></div>
         </div>
         <fieldset class="settings-section" id="settings-chatgpt" aria-labelledby="chatgpt-title">
           <div class="settings-label" id="chatgpt-title">ChatGPT · Isolated copies</div>
-          <p class="settings-description">Connect to <strong id="chatgpt-host"></strong>. Then choose <strong>Isolated copy</strong> when you start a new session.</p>
+          <p class="settings-description">Connect to <strong id="chatgpt-host"></strong>. Then start Pi with <strong>Isolated</strong> on.</p>
           <div id="chatgpt-start">
             <label>Profile name <input id="chatgpt-profile" class="agent-add-input" value="personal" required pattern="[a-z][a-z0-9_\-]{0,31}" title="Start with a lowercase letter. Use lowercase letters, numbers, underscores or hyphens." maxlength="32" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
             <button class="add-cmd-btn" value="begin">Continue with ChatGPT</button>

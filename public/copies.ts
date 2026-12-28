@@ -1,9 +1,8 @@
 import { chatgptRequest } from "./chatgpt-request";
 import { showReview } from "./copies-review";
 import { listSkills, skillPicker } from "./copy-skills";
-import { call, discardCopy, el, findMachines, LONG_MS, machines, message, sessionPath, visible, type Copy } from "./copies-shared";
-
-interface Preview { commit: string; included: string[]; leftOut: { path: string; reason: "secret" | "unsupported" | "large" }[]; fingerprint: string }
+import { CHATGPT, createCopy, failedPackages, providerOf, remember, remembered, rememberLeftOut, SHELL, startIn, target, type Preview } from "./copy-start";
+import { call, discardCopy, el, findMachines, machines, message, sessionPath, visible, type Copy } from "./copies-shared";
 
 const REASONS = { secret: "looks like a secret", unsupported: "link or special file", large: "larger than 16 MB" };
 
@@ -12,15 +11,9 @@ const machine = field<HTMLSelectElement>("machine");
 const project = field<HTMLSelectElement>("project");
 const model = field<HTMLSelectElement>("model");
 const start = field<HTMLButtonElement>("start");
-/** The "Start with" choice that starts no agent. */
-const SHELL = "shell";
 const cost = field("cost");
-const CHATGPT = "chatgpt";
 /** What each provider does with the project's data and who pays, in the host's words. */
 const costs = new Map([[CHATGPT, "What Pi reads is sent to ChatGPT and counts toward your plan."]]);
-/** Choices are "provider/model"; a model's own name can contain slashes. */
-const providerOf = (choice: string) => choice.slice(0, choice.indexOf("/"));
-const modelOf = (choice: string) => choice.slice(choice.indexOf("/") + 1);
 const nameInput = field<HTMLInputElement>("name");
 const status = field("new-status");
 let preview: Preview | undefined;
@@ -56,8 +49,6 @@ function showProject(): void {
   document.title = field("title").textContent = params.has("project") && name ? `Isolated copy of ${visible(name)}${machine.value ? ` from ${machine.value}` : ""}` : "New isolated copy";
 }
 let picked = { project: params.get("projectDir") || params.get("project") || "" };
-/** A browsed folder is a full path; any other project is a name. */
-const target = (value: string) => value.startsWith("/") ? { projectDir: value } : { project: value };
 /** Never picks something else silently: the owner chooses again. */
 function chooseAgain(select: HTMLSelectElement, text: string): void {
   select.prepend(el("option", { value: "", textContent: "Choose…", disabled: true, selected: true }));
@@ -110,30 +101,10 @@ async function loadPreview(): Promise<void> {
 }
 
 /** Undefined until the owner changes the shown choice. */
-let skills: string[] | undefined;
-const saveSkills = (id: string, names: readonly string[]) => call("/copies/skills", { id, names: names.join(",") });
+let skills: readonly string[] | undefined = existing === null ? remembered().skills : undefined;
 
 /** Opens a new sandboxed shell in an existing copy. */
-async function openShell(id: string, name?: string): Promise<void> {
-  const shell = await call<{ session: string; sessionId: string }>("/copies/shell", { id, ...(name && { name }) });
-  location.assign(sessionPath(shell.session, shell.sessionId));
-}
-
-/** Starts restricted Pi in an existing copy and opens its terminal. */
-async function openPi(copy: Pick<Copy, "id" | "project">, account: { choice: string; profile: string | undefined }, sessionName?: string): Promise<void> {
-  const provider = providerOf(account.choice), name = modelOf(account.choice);
-  if (provider !== CHATGPT) {
-    const pi = await call<{ session: string; sessionId: string }>("/copies/pi", { id: copy.id, provider, model: name, ...(sessionName && { name: sessionName }) });
-    return location.assign(sessionPath(pi.session, pi.sessionId));
-  }
-  const { id } = await chatgptRequest({ action: "launch", copy: copy.id, confirm: true, model: name, profile: account.profile });
-  const { projectDir } = await call<{ projectDir: string }>("/copies/folder", { id: copy.id });
-  const label = copy.project.replace(/[^A-Za-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "project";
-  const created = await call<{ session: string; sessionId: string }>("/create", {
-    projectDir, cmd: "pi", restricted: true, chatgptApproval: id, sessionName: sessionName || `${label}-copy-${copy.id.slice(0, 4)}`,
-  });
-  location.assign(sessionPath(created.session, created.sessionId));
-}
+const openShell = async (copy: Copy) => { location.assign(await startIn(copy, { choice: SHELL })); };
 
 field("new").addEventListener("submit", event => {
   event.preventDefault();
@@ -142,6 +113,9 @@ field("new").addEventListener("submit", event => {
   // What the owner saw when pressing Start; the form can change while the copy is made.
   const [name, source, account, chosen, sessionName, wanted] = [project.value, machine.value, { choice: model.value, profile }, skills, nameInput.value.trim(), choice];
   const say = (text: string, className = "soft") => Object.assign(status, { className, textContent: text });
+  // The new session page uses this from now on, and does not show these files again.
+  remember({ ...(account.choice !== SHELL && { pi: account }), ...(chosen && { skills: chosen }) });
+  if (shown) rememberLeftOut(shown, name, source);
   busy = true;
   ready();
   void (async () => {
@@ -150,13 +124,11 @@ field("new").addEventListener("submit", event => {
       if (!copy) {
         say("Copying the project and installing its packages…");
         const here = field("host").dataset.name;
-        const { id, dependencies } = await call<{ id: string; dependencies: string }>("/copies/create", { ...target(name), fingerprint: shown!.fingerprint, ...(source && here && { machine: here }) }, source, LONG_MS);
+        const { id, dependencies } = await createCopy(name, shown!.fingerprint, source, here);
         copy = { id, project: name.split("/").at(-1)! };
-        say(dependencies === "failed" ? "The packages could not be installed; starting without them…" : "Starting…");
+        say(dependencies === "failed" ? failedPackages : "Starting…");
       } else say("Starting…");
-      if (account.choice === SHELL) return await openShell(copy.id, sessionName);
-      if (chosen) await saveSkills(copy.id, chosen);
-      await openPi(copy, account, sessionName);
+      location.assign(await startIn(copy, account, sessionName, chosen));
     } catch (error) {
       say(copy && !existing ? `The copy was made, but the session did not start: ${message(error)}` : message(error), "warn");
       // Another choice meanwhile has its own files to show. Start again uses the copy that was made, not a second one.
@@ -187,7 +159,7 @@ function copyCard(copy: Copy, offers: boolean): HTMLElement {
       copy.session ? el("a", { className: "button", href: sessionPath(copy.session.name, copy.session.id), textContent: "Open Pi" })
         : offers ? el("a", { className: "button", href: `/copies.html?start=${copy.id}`, textContent: "Start Pi" }) : "",
       ...(copy.shells ?? []).map(shell => el("a", { className: "button", href: sessionPath(shell.name, shell.id), textContent: copy.shells!.length > 1 ? `Open ${visible(shell.name)}` : "Open shell" })),
-      ...(copy.shells || !offers ? [] : [button("New shell", () => openShell(copy.id))]),
+      ...(copy.shells || !offers ? [] : [button("New shell", () => openShell(copy))]),
       button("Discard", async () => { if (await discardCopy(copy)) await loadCopies(); })),
     note);
 }
@@ -210,7 +182,7 @@ async function loadCopies(): Promise<void> {
         ...(copies.length ? [] : [el("p", { className: "soft", textContent: "No copies." })]));
     }
     field("new").hidden = !enabled;
-    if (existing === null) return showSkills();
+    if (existing === null) return showSkills(skills);
     const copy = copies.find(candidate => candidate.id === existing);
     if (!copy) throw new Error("This copy no longer exists.");
     document.title = field("title").textContent = `Continue in the copy of ${visible(copy.project)}`;
@@ -251,6 +223,9 @@ async function loadModels(): Promise<void> {
     ...group("ChatGPT plan", CHATGPT, chatgpt.map(id => ({ id, name: id }))),
     ...pi.flatMap(({ provider, name, models }) => group(name, provider, models)),
     el("option", { value: SHELL, textContent: "Shell, no agent" }));
+  // What was tapped or used last, if it still exists.
+  const last = params.get("with") === SHELL ? SHELL : remembered().pi?.choice;
+  if (last && [...model.options].some(option => option.value === last)) model.value = last;
   model.after(...problems);
   ready();
 }

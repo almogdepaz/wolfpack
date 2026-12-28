@@ -909,8 +909,8 @@ test("project picker offers no Pi that edits live files in the sandbox", async (
   await page.goto(srv.baseUrl);
   await openProjectPickerFromUi(page);
   await page.locator("#project-list .card", { hasText: "alpha" }).click();
-  // The two kinds of Pi are next to each other.
-  await expect(page.locator("#agent-list .card-name")).toHaveText(["shell", "pi", "Isolated copy", "codex"]);
+  await expect(page.locator("#agent-list .card-name")).toHaveText(["shell", "pi", "codex"]);
+  await expect(page.getByRole("checkbox", { name: "Isolated" })).toBeChecked();
   await expect(page.locator("#agent-view")).not.toContainText(/Restricted|Host/);
 });
 
@@ -1067,11 +1067,10 @@ test("desktop new-session pickers use arrow navigation only after it starts", as
   await page.keyboard.press("Enter");
 
   const agentCards = page.locator("#agent-list .card");
-  await expect(agentCards).toHaveText(["shell", "pi", /Isolated copy/]);
+  await expect(agentCards).toHaveText(["shell", "pi"]);
   await expect(page.locator("#agent-list .card.keyboard-selected")).toHaveCount(0);
   await expect(page.locator("#initial-task-input")).toHaveCount(0);
-  await page.keyboard.press("ArrowUp");
-  await expect(agentCards.nth(2)).toHaveClass(/keyboard-selected/);
+  await page.getByRole("checkbox", { name: "Isolated" }).uncheck();
   await page.keyboard.press("ArrowUp");
   await expect(agentCards.nth(1)).toHaveClass(/keyboard-selected/);
   await page.keyboard.press("Enter");

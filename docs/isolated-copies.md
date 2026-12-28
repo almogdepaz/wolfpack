@@ -31,13 +31,17 @@ Two copies of one project do not know about each other. If both change the same 
 1. Meet [step 1 of the operator setup](session-control.md#operator-setup) on the Linux host. The other steps there are not needed.
 2. For Pi, sign in to a model on that host: [connect ChatGPT](session-control.md#connect-chatgpt-in-settings-experimental-linux-host), or sign in to Anthropic with `/login` in `pi`. A shell needs neither.
 3. On that host, turn on **Settings → Isolated copies**.
-4. Select **New session**, pick a project, then choose **Isolated copy**. Your project, machine and session name come along.
+4. Select **New session**, pick a project and tap **pi** or **shell**, as for any session. **Isolated** is on for each new session.
 
-That page is only about the copy you are starting. **All copies** (`/copies.html`) lists the existing ones, to review, continue or discard. If you turn the setting off, you can still review, apply and discard existing copies, but nothing new starts.
+The first time you start Pi, a page asks for its model and skills. After that one tap starts it with the same choice; **Model and skills** changes it. The page also opens when a file is left out that you have not been told about, and for a project on another machine.
+
+Turn **Isolated** off to start one normal session. Agents that cannot run isolated yet, such as Claude Code and Codex, say so and start only then. A project you are just creating has nothing to copy, so its first session is not isolated; the page says that too.
+
+**All copies** (`/copies.html`) lists the existing ones, to review, continue or discard. If you turn the setting off, you can still review, apply and discard existing copies, but nothing new starts.
 
 ## what can run in it
 
-**Start with** lists what can run in the copy:
+**Start with**, on the model page, lists what can run in the copy:
 
 - **Pi with a ChatGPT plan model**, after [connecting ChatGPT](session-control.md#connect-chatgpt-in-settings-experimental-linux-host).
 - **Pi with a Claude model**, if `pi` on this machine is signed in to Anthropic (`/login`). Wolfpack asks your installed Pi to make each request on the host; the login never enters the sandbox. **With a Claude account sign-in, Anthropic bills this per token as extra usage, not from your plan.** An API key is billed as usual. Images are not sent.

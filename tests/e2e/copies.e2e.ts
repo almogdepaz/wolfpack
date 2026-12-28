@@ -429,7 +429,7 @@ test("late answers cannot change the choice on screen, and a launch uses what wa
 });
 
 /** The terminal app and the copies page on one server, with this project picked in the picker. */
-async function pickerRoutes(page: Page, { copies = true, name = "app-2" } = {}): Promise<Record<string, unknown>[]> {
+async function pickerRoutes(page: Page, { copies = true, name = "app-2", leftOut = [] as object[] } = {}): Promise<Record<string, unknown>[]> {
   const calls: Record<string, unknown>[] = [];
   await page.route(/\/api\/(next-session-name|projects|directories|copies|chatgpt|create|machine|discover)/, async route => {
     const request = route.request();
@@ -446,8 +446,9 @@ async function pickerRoutes(page: Page, { copies = true, name = "app-2" } = {}):
       case "directories": return reply({ current: "/srv/work/my app", home: "/srv", parent: "/srv/work", directories: [], truncated: false });
       case "machine": return reply({ machine: { origin: "https://optimusprime.example.ts.net" } });
       case "discover": return reply({ peers: [{ hostname: "sgt", url: "https://sgt.example.ts.net" }] });
-      case "copies/preview": return reply({ commit: "c", fingerprint: "f", included: [], leftOut: [] });
+      case "copies/preview": return reply({ commit: "c", fingerprint: "f", included: [], leftOut });
       case "copies/create": return reply({ id, commit: "c", dependencies: "installed" });
+      case "copies/shell": return reply({ error: "no shell" }, 409);
       case "copies/folder": return reply({ projectDir: "/x/work" });
       case "copies/skills": return reply({ skills: [] });
       case "copies": return reply({ copies: [{ id: "22222222-2222-4333-8444-555555555555", project: "someone-else", createdAt: 1 }], supported: true, enabled: copies });
@@ -463,40 +464,106 @@ const openPicker = async (page: Page) => {
   await page.locator('.machine-add-btn[data-machine=""]:visible').first().click();
 };
 
-test("once turned on, the new session page offers an isolated copy and keeps the choices, there and back", async ({ page }) => {
-  const calls = await pickerRoutes(page);
+const isolated = (page: Page) => page.getByRole("checkbox", { name: "Isolated" });
+const started = (calls: Record<string, unknown>[]) => calls.filter(({ action, remote: _remote, ...body }) => /copies\/(create|shell|pi)$|^create$/.test(String(action)) || "confirm" in body).map(({ action }) => action);
+
+test("once turned on, Pi and a shell start isolated with one tap, like any other session", async ({ page }) => {
+  const calls = await pickerRoutes(page, { name: "app-2" });
   await openPicker(page);
   await page.locator('#project-list [data-project="app"]').click();
-  const card = page.locator("#agent-list").getByRole("link", { name: /Isolated copy/ });
-  await expect(card).toContainText("Pi or a shell in a private copy. Your project changes only when you apply.");
-  await expect(card).toHaveCount(1);
-  expect(await card.evaluate(node => { const { height } = node.getBoundingClientRect(); return height >= 44 && getComputedStyle(node).textDecorationLine === "none"; })).toBe(true);
+  await expect(isolated(page)).toBeChecked();
+  await expect(page.locator("#isolated-option")).toContainText("Your project changes only when you apply.");
+  expect(await page.locator("#isolated-option label").evaluate(node => node.getBoundingClientRect().height >= 44)).toBe(true);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   if (process.env.WOLFPACK_COPIES_SHOT) await page.screenshot({ path: `${process.env.WOLFPACK_COPIES_SHOT}-picker-${test.info().project.name}.png` });
-  await page.locator("#session-name-input").fill("fix-login");
-  await card.click();
 
+  // The first Pi needs a model, so this once there is a page. The project is its title; other copies are not in the way.
+  await page.locator("#session-name-input").fill("fix-login");
+  await page.getByRole("button", { name: "Start pi" }).click();
   await expect(page).toHaveURL(/copies\.html/);
-  // Only this one: the project is the title, and other copies are not in the way.
   await expect(page.getByRole("heading", { name: "Isolated copy of app" })).toBeVisible();
   for (const label of ["Machine", "Project"]) await expect(page.getByLabel(label)).toBeHidden();
   await expect(page.locator("#copies")).toBeHidden();
-  await expect(page.locator("main")).not.toContainText("Review changes");
   await expect(page.getByLabel("Session name")).toHaveValue("fix-login");
-  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-  if (process.env.WOLFPACK_COPIES_SHOT) await page.screenshot({ path: `${process.env.WOLFPACK_COPIES_SHOT}-form-${test.info().project.name}.png` });
   await page.getByRole("button", { name: "Start Pi" }).click();
   await expect(page.locator("#new-status")).toContainText("stop here");
-  expect(calls.find(call => call.action === "copies/create")).toMatchObject({ project: "app" });
   expect(calls.find(call => call.action === "create")).toMatchObject({ sessionName: "fix-login" });
-
   await page.getByRole("link", { name: "← New session" }).click();
-  await expect(page.locator("#agent-view")).toHaveJSProperty("inert", false);
-  await expect(card).toHaveCount(1);
   await expect(page.locator("#session-name-input")).toHaveValue("fix-login");
-  // Reloading does not jump there again, and Back leads to a filled project list.
   expect(new URL(page.url()).hash).toBe("");
+
+  // From now on: one tap, no page in between, the same model.
+  calls.length = 0;
+  await page.getByRole("button", { name: "Start pi" }).click();
+  await expect(page.locator("#isolated-status")).toContainText("stop here");
+  await expect(page).not.toHaveURL(/copies\.html/);
+  expect(started(calls)).toEqual(["copies/create", "launch", "create"]);
+  expect(calls.find(call => call.action === "launch")).toMatchObject({ model: "gpt-test", profile: "personal", copy: id });
+  expect(calls.find(call => call.action === "create")).toMatchObject({ sessionName: "fix-login", restricted: true, chatgptApproval: "approval" });
+  // Trying again does not make a second copy.
+  calls.length = 0;
+  await page.unroute("**/api/create");
+  await page.route("**/api/create", route => route.fulfill({ json: { ok: true, session: "fix-login", sessionId: "exact" } }));
+  const opened = page.waitForRequest(request => request.isNavigationRequest() && /sessionId=exact/.test(request.url()));
+  await page.getByRole("button", { name: "Start pi" }).click();
+  await opened;
+  expect(started(calls)).not.toContain("copies/create");
+});
+
+test("Isolated can be turned off for one session, and never runs unisolated by surprise", async ({ page }) => {
+  const calls = await pickerRoutes(page);
+  await page.route("**/api/settings", route => route.fulfill({ json: { settings: { autonomousDefault: true }, effective: { cmds: ["shell", "pi", "codex"], agentCmd: "pi" } } }));
+  await openPicker(page);
+  await page.locator('#project-list [data-project="app"]').click();
+  await expect(isolated(page)).toBeChecked();
+  // Sandboxed sessions take no part in Plans, so that choice is not shown; it does not block the shell either.
+  await expect(page.locator("#autonomous-option")).toBeHidden();
+  const codex = page.getByRole("button", { name: "Start codex" });
+  await expect(codex).toHaveAttribute("aria-disabled", "true");
+  await codex.click({ force: true });
+  await expect(page.locator("#isolated-status")).toContainText("codex cannot run isolated yet. Turn off Isolated to start it with access to this machine.");
+  expect(started(calls)).toEqual([]);
+  await page.getByRole("button", { name: "Start shell" }).click();
+  await expect(page.locator("#isolated-status")).toContainText("no shell");
+  expect(started(calls)).toEqual(["copies/create", "copies/shell"]);
+
+  calls.length = 0;
+  await isolated(page).uncheck();
+  await expect(page.locator("#autonomous-option")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Start shell" })).toBeDisabled();
+  await expect(codex).not.toHaveAttribute("aria-disabled", "true");
+  await codex.click();
+  await expect(page.locator("#agent-create-error")).toContainText("stop here");
+  expect(started(calls)).toEqual(["create"]);
+  expect(calls.find(call => call.action === "create")).not.toHaveProperty("restricted");
+  // Only for that one: the next new session is isolated again.
   await page.getByRole("button", { name: "← Back" }).filter({ visible: true }).click();
-  await expect(page.locator('#project-list [data-project="first"]')).toBeVisible();
+  await page.locator('#project-list [data-project="first"]').click();
+  await expect(isolated(page)).toBeChecked();
+});
+
+test("a file that is left out is shown before the first start, not every time", async ({ page }) => {
+  const leftOut = [{ path: ".env.local", reason: "secret" }];
+  const calls = await pickerRoutes(page, { leftOut });
+  const tapShell = async () => {
+    await openPicker(page);
+    await page.locator('#project-list [data-project="app"]').click();
+    await expect(isolated(page)).toBeChecked();
+    await page.getByRole("button", { name: "Start shell" }).click();
+  };
+  await tapShell();
+  await expect(page).toHaveURL(/copies\.html/);
+  expect(started(calls)).toEqual([]);
+  await expect(page.locator("#sent")).toContainText(".env.local (looks like a secret)");
+  // What was tapped is still chosen.
+  await page.getByRole("button", { name: "Open a shell" }).click();
+  await expect(page.locator("#new-status")).toContainText("no shell");
+  await tapShell();
+  await expect(page.locator("#isolated-status")).toContainText("no shell");
+  leftOut.push({ path: "big.bin", reason: "large" });
+  await tapShell();
+  await expect(page).toHaveURL(/copies\.html/);
+  await expect(page.locator("#sent")).toContainText("big.bin");
 });
 
 test("an isolated copy can be made of a browsed folder and of another machine's project", async ({ page }) => {
@@ -510,7 +577,7 @@ test("an isolated copy can be made of a browsed folder and of another machine's 
     expect([call.projectDir, "project" in call]).toEqual(["/srv/work/my app", false]);
   }
   await page.getByRole("link", { name: "← New session" }).click();
-  await expect(page.locator("#agent-list").getByRole("link", { name: /Isolated copy/ })).toHaveAttribute("href", /projectDir=%2Fsrv%2Fwork%2Fmy\+app/);
+  await expect(page.getByRole("link", { name: "Model and skills" })).toHaveAttribute("href", /projectDir=%2Fsrv%2Fwork%2Fmy\+app/);
 
   await page.goto(`${server.baseUrl}/copies.html?${new URLSearchParams({ machine: "https://sgt.example.ts.net", project: "far" })}`);
   await expect(page.getByRole("heading", { name: "Isolated copy of far from sgt" })).toBeVisible();
@@ -527,12 +594,12 @@ test("an isolated copy can be made of a browsed folder and of another machine's 
   await expect(page.getByRole("button", { name: "Start Pi" })).toBeDisabled();
 });
 
-test("the picker offers no isolated copy where there is none, or for a project that does not exist yet", async ({ page }) => {
+test("without isolated copies nothing changes, and a project that does not exist yet says it is not isolated", async ({ page }) => {
   await pickerRoutes(page, { copies: false });
   await openPicker(page);
   await page.locator('#project-list [data-project="app"]').click();
   await expect(page.locator('#agent-list [data-command="pi"]')).toBeVisible();
-  await expect(page.locator("#agent-list").getByRole("link")).toHaveCount(0);
+  await expect(page.locator("#isolated-option")).toBeHidden();
 
   await pickerRoutes(page);
   const copies = page.waitForResponse("**/api/copies");
@@ -542,13 +609,23 @@ test("the picker offers no isolated copy where there is none, or for a project t
   await page.locator("#new-project-create-name").fill("brand-new");
   await page.locator("#new-project-create").click();
   await expect(page.locator('#agent-list [data-command="pi"]')).toBeVisible();
-  await expect(page.locator("#agent-list").getByRole("link")).toHaveCount(0);
-  // Pi turned off in Settings: a copy can still hold a shell.
-  await page.route("**/api/settings", route => route.fulfill({ json: { effective: { cmds: ["shell"], agentCmd: "shell" } } }));
+  await expect(isolated(page)).toBeDisabled();
+  await expect(isolated(page)).not.toBeChecked();
+  await expect(page.locator("#isolated-option")).toContainText("A new project has nothing to copy yet, so this session is not isolated.");
+});
+
+test("a tap before the host has answered still starts isolated", async ({ page }) => {
+  const calls = await pickerRoutes(page);
   await openPicker(page);
   await page.locator('#project-list [data-project="app"]').click();
-  await expect(page.locator('#agent-list [data-command="shell"]')).toBeVisible();
-  await expect(page.locator("#agent-list .card-name")).toHaveText(["shell", "Isolated copy"]);
+  await expect(isolated(page)).toBeChecked();
+  // The next visit: the host is slow to say that copies are on.
+  await page.route("**/api/copies", () => { /* no answer */ });
+  await openPicker(page);
+  await page.locator('#project-list [data-project="app"]').click();
+  await page.getByRole("button", { name: "Start shell" }).click();
+  await expect(page.locator("#isolated-status")).toContainText("no shell");
+  expect(started(calls)).toEqual(["copies/create", "copies/shell"]);
 });
 
 test("Settings turns isolated copies on and off for this machine", async ({ page }) => {
@@ -564,7 +641,7 @@ test("Settings turns isolated copies on and off for this machine", async ({ page
     return route.fulfill({ json: { ok: true } });
   });
   await page.goto(`${server.baseUrl}/#settings-copies`);
-  const toggle = page.getByRole("checkbox", { name: "Offer isolated copies for new sessions" });
+  const toggle = page.getByRole("checkbox", { name: "Start new Pi and shell sessions isolated" });
   await expect(toggle).toBeEnabled();
   await expect(toggle).not.toBeChecked();
   await toggle.check();

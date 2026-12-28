@@ -697,7 +697,7 @@ body.no-animations, body.no-animations * {
   display: none;
 }
 .session-name-error.visible { display: block; }
-#autonomous-option:not([hidden]) {
+#autonomous-option:not([hidden]), #isolated-option label {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -707,9 +707,12 @@ body.no-animations, body.no-animations * {
   font-size: 14px;
   line-height: 1.5;
 }
-#session-autonomous { flex: none; width: 20px; height: 20px; accent-color: var(--accent); }
-#autonomous-help { display: block; font-size: 13px; color: var(--text-secondary); }
-#agent-list .card:disabled { cursor: not-allowed; opacity: .5; }
+#session-autonomous, #session-isolated { flex: none; width: 20px; height: 20px; accent-color: var(--accent); }
+#autonomous-help, #isolated-help { display: block; font-size: 13px; color: var(--text-secondary); }
+#agent-view:has(#session-isolated:checked) #autonomous-option { display: none; }
+#isolated-option a { display: inline-flex; align-items: center; min-height: 44px; margin-left: 30px; font-size: 14px; color: var(--accent); }
+#isolated-status { font-size: 14px; line-height: 1.5; overflow-wrap: anywhere; }
+#agent-list .card:disabled, #agent-list .card[aria-disabled=true] { cursor: not-allowed; opacity: .5; }
 
 #cmd-palette {
   display: none;

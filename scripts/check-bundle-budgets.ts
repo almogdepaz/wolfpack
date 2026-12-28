@@ -24,8 +24,8 @@ export const BUNDLE_BUDGETS: ReadonlyArray<readonly [string, number, number]> = 
   ["public/inbox.css", 14_000, 3_500],
   // Isolated-copies page, loaded only there: measured at introduction, with headroom.
   ["public/copies.bundle.js", 40_000, 14_000],
-  // Loaded with the terminal app, for its Review link only.
-  ["public/copy-review.bundle.js", 8_000, 3_500],
+  // Loaded with the terminal app: Review link, requests, and isolated starts from the new session page (measured 15615/6279).
+  ["public/copy-review.bundle.js", 17_000, 7_000],
   // The ChatGPT settings panel, moved out of the app bundle to keep that at its cap.
   ["public/chatgpt-settings.bundle.js", 8_000, 3_500],
   // Only fetched when a session plan is opened; not in the startup shell.
