@@ -1,3 +1,5 @@
+import { bindAutonomySetting } from "./autonomy-setting";
+import { onSettingsOpen } from "./settings-open";
 import { chatgptRequest, type Reply } from "./chatgpt-request";
 
 /** The sign-in attempt key stays in this page, never storage, navigation or terminal input. */
@@ -84,10 +86,14 @@ function bindChatGPTSettings(): void {
   panel.onclick = event => {
     if (!panel.disabled && event.target instanceof HTMLButtonElement) void run(event.target.value, event.target.dataset.session);
   };
-  // Settings announces each opening: a session may have gained or lost access since.
-  document.addEventListener("settings-open", () => void refreshAccess());
-  void run("status");
-  void refreshAccess();
+  let known = false;
+  // Each opening: a session may have gained or lost access since. Nothing is asked before Settings is used.
+  onSettingsOpen(() => {
+    if (!known) void run("status");
+    known = true;
+    void refreshAccess();
+  });
 }
 
 bindChatGPTSettings();
+bindAutonomySetting();

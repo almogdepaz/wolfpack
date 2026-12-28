@@ -105,7 +105,6 @@ import { resumeMobileTerminal } from "../src/mobile-foreground";
 import { AGENT_KIND, supportsAutonomy } from "../src/agent-kind";
 import {
   FIRST_SESSION_GUIDE_URL,
-  PHONE_PWA_NOTIFICATIONS_GUIDE_URL,
   SECURITY_AND_TRUST_URL,
   SESSION_CONTROL_CREATE_URL,
 } from "../src/documentation-links";
@@ -2054,7 +2053,7 @@ function zeroSessionOnboardingHtml(machineUrl: string): string {
 }
 
 function restrictedLabel(session: DelegationSessionLike): string {
-  return session.identity?.restricted === true ? '<span class="machine-chip">Restricted</span>' : "";
+  return session.identity?.restricted ? '<span class="machine-chip">Restricted</span>' : "";
 }
 
 function renderDashboardSessionCardHtml(
@@ -2880,10 +2879,8 @@ function returnFromProjectPicker(): void {
   }
   if (state.viewBeforePicker === "terminal") {
     if (isDesktop() && hasPreservedGrid() && returnToTerminalView()) return;
-    if (state.termTarget && state.termTarget.session === state.currentSession && state.termTarget.machine === state.currentMachine) {
-      returnToTerminalView();
-      return;
-    }
+    const { termTarget } = state;
+    if (termTarget?.session === state.currentSession && termTarget.machine === state.currentMachine && returnToTerminalView()) return;
     if (state.currentSession) {
       void openSession(state.currentSession, state.currentMachine || undefined);
       return;
@@ -3378,27 +3375,6 @@ async function saveTaskWorkerExtensionPolicySettings(): Promise<void> {
   }
 }
 
-const autonomyDefault = document.getElementById("autonomous-default") as HTMLInputElement;
-const autonomyStatus = document.getElementById("autonomous-default-status");
-let autonomyRevision = 0;
-let savingAutonomy = false;
-autonomyDefault.addEventListener("change", async () => {
-  const enabled = autonomyDefault.checked;
-  savingAutonomy = autonomyDefault.disabled = true;
-  autonomyRevision++;
-  autonomyStatus.textContent = "Saving…";
-  try {
-    const saved = await updateAgentSettings({ autonomousDefault: enabled });
-    if (saved.settings?.autonomousDefault !== enabled) throw new Error("Unconfirmed autonomy setting");
-    autonomyStatus.textContent = "Saved for new sessions.";
-  } catch {
-    autonomyDefault.checked = !enabled;
-    autonomyStatus.textContent = "Could not save autonomous follow-through.";
-  } finally {
-    savingAutonomy = autonomyDefault.disabled = false;
-  }
-});
-
 async function loadAgentsSettings(): Promise<void> {
   const list = document.getElementById("agents-list");
   if (!list) return;
@@ -3407,17 +3383,7 @@ async function loadAgentsSettings(): Promise<void> {
   providerReadinessCache = [];
   void loadProviderReadiness();
   try {
-    const revision = ++autonomyRevision;
-    const loadingDefault = !savingAutonomy;
-    if (loadingDefault) autonomyDefault.disabled = true;
-    const data = await api<SettingsResponse>("/settings");
-    if (loadingDefault && revision === autonomyRevision) {
-      const enabled = data.settings?.autonomousDefault;
-      autonomyDefault.checked = enabled === true;
-      autonomyDefault.disabled = typeof enabled !== "boolean";
-      autonomyStatus.textContent = autonomyDefault.disabled ? "Unavailable on this server." : "";
-    }
-    applySettingsResponse(data);
+    applySettingsResponse(await api<SettingsResponse>("/settings"));
   } catch (e) {
     list.innerHTML = `<div class="empty">Failed to load: ${esc(errorMessage(e))}</div>`;
   }
@@ -4470,8 +4436,7 @@ function renderDrawerList() {
   const chipLabel = document.getElementById("chip-label");
   if (chipLabel) {
     const target = state.termTarget;
-    const current = target && groups.find(group => (group.machine.url || "") === target.machine)
-      ?.sessions.find(session => sessionIdentityId(session) === target.sessionId);
+    const current = target && onlineSession(target.machine, target.sessionId);
     chipLabel.textContent = (state.currentSession || "") + (current?.identity?.restricted ? " · Restricted" : "");
   }
   if (list.innerHTML === html) return;
@@ -6189,12 +6154,6 @@ function initSidebar() {
 
 function bindHtmlEventListeners(): void {
   const $ = (id: string) => document.getElementById(id);
-  const phonePwaNotificationsGuideLink = $(
-    "phone-pwa-notifications-guide-link",
-  ) as HTMLAnchorElement | null;
-  if (phonePwaNotificationsGuideLink) {
-    phonePwaNotificationsGuideLink.href = PHONE_PWA_NOTIFICATIONS_GUIDE_URL;
-  }
   const on = (id: string, event: string, fn: EventListener) => {
     const el = $(id);
     if (el) el.addEventListener(event, fn);
@@ -6265,8 +6224,7 @@ function bindHtmlEventListeners(): void {
 
   // Project picker
   document.addEventListener("keydown", handlePickerKeyboardNavigation);
-  const pickerCancel = document.querySelector("#projects-view .picker-cancel-btn");
-  if (pickerCancel) pickerCancel.addEventListener("click", () => { returnFromProjectPicker(); });
+  document.querySelector("#projects-view .picker-cancel-btn")?.addEventListener("click", () => { returnFromProjectPicker(); });
   on("new-project-create", "click", () => selectNewProject());
   const openFolderAction = document.getElementById("open-folder-action");
   openFolderAction?.addEventListener("click", () => openDirectoryBrowser(openFolderAction, "open"));
@@ -6293,23 +6251,19 @@ function bindHtmlEventListeners(): void {
   });
 
   // Agent picker (read-only — add/remove/toggle moved to Settings)
-  const agentBackBtn = document.querySelector("#agent-view .picker-cancel-btn");
-  if (agentBackBtn) agentBackBtn.addEventListener("click", () => showView("projects"));
+  document.querySelector("#agent-view .picker-cancel-btn")?.addEventListener("click", () => showView("projects"));
 
   // Settings
   on("settings-back-btn", "click", () => returnFromSettingsWithFocus());
-  const discoverBtn = document.querySelector(".discover-btn");
-  if (discoverBtn) discoverBtn.addEventListener("click", () => discoverMachines());
+  document.querySelector(".discover-btn")?.addEventListener("click", () => discoverMachines());
   on("mobile-discover", "click", () => discoverMachines(document.getElementById("mobile-discover-status")));
 
   // Settings toggles
-  on("setting-animations", "change", function(this: HTMLInputElement) { toggleSetting("animations", this.checked); });
-  on("setting-haptics", "change", function(this: HTMLInputElement) { toggleSetting("haptics", this.checked); });
-  on("setting-notifications", "change", function(this: HTMLInputElement) { toggleSetting("notifications", this.checked); });
+  for (const name of ["animations", "haptics", "notifications", "enterSends", "holdToSend"] as const) {
+    on(`setting-${name}`, "change", function(this: HTMLInputElement) { toggleSetting(name, this.checked); });
+  }
   on("setting-quiet-alert-mode", "change", saveQuietAlertSettings);
   on("setting-quiet-alert-duration", "change", saveQuietAlertSettings);
-  on("setting-enterSends", "change", function(this: HTMLInputElement) { toggleSetting("enterSends", this.checked); });
-  on("setting-holdToSend", "change", function(this: HTMLInputElement) { toggleSetting("holdToSend", this.checked); });
   on("setting-debugPanel", "change", function(this: HTMLInputElement) { toggleSetting("debugPanel", this.checked); toggleDebugPanel(); });
   on("setting-extensionSafeMode", "change", function(this: HTMLInputElement) {
     toggleSetting("extensionSafeMode", this.checked);
@@ -6317,18 +6271,11 @@ function bindHtmlEventListeners(): void {
     document.dispatchEvent(new Event("wolfpack-extension-scope-change"));
   });
 
-  // Term font size buttons
-  document.querySelectorAll(".term-size-btn").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const size = (btn as HTMLElement).dataset.size;
+  // Terminal font size and family buttons
+  document.querySelectorAll<HTMLElement>(".term-size-btn, .term-font-btn").forEach(button => {
+    button.addEventListener("click", () => {
+      const { size, font } = button.dataset;
       if (size) toggleSetting("termFontSize", size);
-    });
-  });
-
-  // Term font family buttons
-  document.querySelectorAll(".term-font-btn").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const font = (btn as HTMLElement).dataset.font;
       if (font) toggleSetting("termFont", font);
     });
   });
@@ -6345,8 +6292,7 @@ function bindHtmlEventListeners(): void {
   });
 
   // Debug reset
-  const debugResetBtn = document.querySelector(".debug-reset-btn");
-  if (debugResetBtn) debugResetBtn.addEventListener("click", () => { wpMetrics.reset(); renderDebugPanel(); });
+  document.querySelector(".debug-reset-btn")?.addEventListener("click", () => { wpMetrics.reset(); renderDebugPanel(); });
 
 }
 

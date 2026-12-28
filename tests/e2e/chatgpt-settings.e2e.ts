@@ -137,7 +137,7 @@ test("opening Settings after a launch shows the new model access, even when the 
   await page.route("**/api/chatgpt", async route => {
     const body = route.request().postDataJSON();
     if (body.action === "status") return route.fulfill({ json: { profile: "personal", status: "signed-out" } });
-    // The page-load read answers last: its stale "none" must not replace the newer "active".
+    // The read of the first opening answers last: its stale "none" must not replace the newer "active".
     if (body.action === "access" && ++reads === 1) {
       await new Promise(resolve => setTimeout(resolve, 2500));
       return route.fulfill({ json: { access: [] } });
@@ -149,6 +149,12 @@ test("opening Settings after a launch shows the new model access, even when the 
   });
   await page.goto(server.baseUrl);
   await expect(page.locator(".card").first()).toBeVisible({ timeout: 15_000 });
+  // Nothing is asked before Settings is used.
+  await page.waitForTimeout(300);
+  expect(reads).toBe(0);
+  await openSettingsFromUi(page);
+  await expect.poll(() => reads).toBe(1);
+  await page.locator("#settings-back-btn:visible, #back-btn:visible").first().click();
   // A session started (another tab or this one) now has model access.
   active = true;
   await openSettingsFromUi(page);
