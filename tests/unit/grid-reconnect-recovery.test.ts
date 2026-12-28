@@ -79,6 +79,7 @@ beforeAll(async () => {
   const globals = {
     window: { innerWidth: 1280, addEventListener() {}, removeEventListener() {} },
     document: {
+      body: { dataset: {} },
       createElement: () => new CellElement(),
       getElementById(id: string) { if (!containers.has(id)) containers.set(id, new CellElement(id)); return containers.get(id)!; },
       addEventListener() {}, removeEventListener() {}, dispatchEvent() {},

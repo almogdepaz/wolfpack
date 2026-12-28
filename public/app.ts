@@ -1425,9 +1425,8 @@ function teardownTerminalForViewChange(previousView: string, nextView: string): 
   } else if (isGridActive()) {
     suspendGridMode();
   } else {
-    // Full-menu expansion suspends the viewer but can return to this exact session.
-    // Retain its UUID as for Settings; never reconstruct widget scope from a name.
-    destroyTerminal(nextView === "settings" || (nextView === "sessions" && state.sessionsExpanded));
+    // A suspended viewer must return to its UUID, not a replacement with the same name.
+    destroyTerminal(nextView === "settings" || isPickerView(nextView) || (nextView === "sessions" && state.sessionsExpanded));
   }
 }
 
@@ -1640,6 +1639,8 @@ function showView(name: string, skipAnimation?: boolean, refreshSessions = true)
   teardownTerminalForViewChange(previousView, viewName);
   pickerLaunch.updateLifetime(previousView, viewName);
   setState({ currentView: viewName });
+  // Desktop and mobile: a session may have gained or lost ChatGPT model access since Settings last showed it.
+  if (viewName === "settings") document.dispatchEvent(new Event("settings-open"));
   document.dispatchEvent(new Event("wolfpack-extension-scope-change"));
   applyViewVisibility(previousElement, nextElement, animate, goingForward);
   if (viewName === "sessions" && inboxReturn) {
@@ -2052,6 +2053,10 @@ function zeroSessionOnboardingHtml(machineUrl: string): string {
   return card.outerHTML;
 }
 
+function restrictedLabel(session: DelegationSessionLike): string {
+  return session.identity?.restricted === true ? '<span class="machine-chip">Restricted</span>' : "";
+}
+
 function renderDashboardSessionCardHtml(
   row: ChooserRow,
   machineUrl: string,
@@ -2077,7 +2082,7 @@ function renderDashboardSessionCardHtml(
     ${harnessIconHtml(s.identity?.agentKind)}
     <div class="card-info${ask ? " card-ask" : ""}">
       ${ask ? `<div class="card-kind">${ask.label}</div>${ask.text ? `<div class="card-request">${esc(ask.text)}</div>` : '<div class="card-kind card-snapshot">No prompt reported. Last screen line:</div>'}` : ""}
-      <div class="card-name"><span class="card-name-text">${esc(s.name)}</span>${chip}${sidebarDelegationToggleHtml(row, true)}</div>
+      <div class="card-name"><span class="card-name-text">${esc(s.name)}</span>${restrictedLabel(s)}${chip}${sidebarDelegationToggleHtml(row, true)}</div>
       ${pinned ? "" : delegationParentMissingHtml(row)}
       <div class="card-preview"></div>
       <div class="card-meta"><span class="status st-${tier}" title="${escAttr(ui.title)}">${sessionStatusContent(ui.label)}</span>${continuationBadgeHtml(s.continuation, machineUrl, sessionIdentityId(s) ?? s.name)}${activityHtml(s)}</div>
@@ -2875,6 +2880,10 @@ function returnFromProjectPicker(): void {
   }
   if (state.viewBeforePicker === "terminal") {
     if (isDesktop() && hasPreservedGrid() && returnToTerminalView()) return;
+    if (state.termTarget && state.termTarget.session === state.currentSession && state.termTarget.machine === state.currentMachine) {
+      returnToTerminalView();
+      return;
+    }
     if (state.currentSession) {
       void openSession(state.currentSession, state.currentMachine || undefined);
       return;
@@ -3218,6 +3227,14 @@ function updateAutonomousCommands() {
 }
 autonomousInput.addEventListener("change", updateAutonomousCommands);
 
+// Sent by copy-card.ts when the owner comes back from the isolated copies page.
+document.addEventListener("restore-picker", (event: Event) => {
+  const { detail } = event as CustomEvent;
+  void showProjectPicker(detail.projectMachine);
+  Object.assign(state, detail);
+  void showAgentPicker();
+});
+
 async function showAgentPicker(): Promise<void> {
   showView("agent");
   resetPickerKeyboardSelection();
@@ -3225,6 +3242,8 @@ async function showAgentPicker(): Promise<void> {
   autonomousInput.checked = false;
   autonomousOption.hidden = true;
   const el = document.getElementById("agent-list");
+  // For copy-card.ts, a script of its own.
+  Object.assign(el.dataset, selectedPickerProject());
   el.innerHTML = '<div class="empty">Loading...</div>';
   const nameInput = document.getElementById("session-name-input") as HTMLInputElement;
   const nameError = document.getElementById("session-name-error");
@@ -3546,17 +3565,17 @@ async function createSessionWithAgent(cmd: string) {
   createError.textContent = "";
   createError.classList.remove("visible");
   await pickerLaunch.createSession({ ...selection, autonomous }, cmd, sessionName, {
-    created: session => {
+    created: (session, sessionId) => {
       showTerminalLoading(sessionName || project);
       setState({ currentSession: session, currentMachine: machine });
       // Refresh session list in background so it doesn't block terminal init
       loadSessions(true).then(() => { loadSessionSwitcher(); renderSidebar(); });
       if (isGridActive()) {
         // Grid is active — add new session to grid instead of single-terminal
-        addToGrid(session, machine);
+        addToGrid(session, machine, sessionId);
       } else {
         destroyTerminal();
-        initTerminal();
+        initTerminal(undefined, sessionId ? { session, machine, sessionId } : null);
       }
     },
     failed: error => {
@@ -3588,6 +3607,7 @@ type TerminalTakeControlState = { displaced: boolean; autoTakeControl: boolean }
 
 interface SingleTerminalEntry {
   readonly key: TerminalPoolKey;
+  readonly sessionId?: string;
   readonly element: HTMLElement;
   readonly slowLoad: TerminalSlowLoadIndicator;
   readonly liveGate: TerminalLiveGate;
@@ -3945,6 +3965,7 @@ function createTerminalBootstrapController(
   let acknowledgementAttempted = false;
   return createPtyTerminalController({
     session,
+    sessionId: entry.sessionId,
     machine,
     scrollback: DESKTOP_TERMINAL_SCROLLBACK,
     prefillMode,
@@ -4077,6 +4098,8 @@ async function initTerminal(
   if (state.terminalController) return;
   if (inspectionTargetOverride !== undefined) state.termTarget = inspectionTargetOverride;
   const key = singleTerminalKey(state.currentSession, state.currentMachine);
+  const pooled = singleTerminalPool.get(key);
+  if (pooled && state.termTarget && pooled.sessionId !== state.termTarget.sessionId) singleTerminalPool.evictEntry(pooled);
   // Also releases a stale visible entry (grid paths clear
   // state.terminalController without the pool) before the hit lookup.
   if (showPooledTerminal(key)) return;
@@ -4089,6 +4112,7 @@ async function initTerminal(
   const { entry } = singleTerminalPool.open(key, () => {
     const created: SingleTerminalEntry = {
       key,
+      sessionId: inspectionTarget?.sessionId,
       element: container,
       slowLoad,
       liveGate: createTerminalLiveGate({
@@ -4444,7 +4468,12 @@ function renderDrawerList() {
   const focused = list.contains(document.activeElement) && document.activeElement instanceof HTMLElement
     ? Object.entries(document.activeElement.dataset) : null;
   const chipLabel = document.getElementById("chip-label");
-  if (chipLabel) chipLabel.textContent = state.currentSession || "";
+  if (chipLabel) {
+    const target = state.termTarget;
+    const current = target && groups.find(group => (group.machine.url || "") === target.machine)
+      ?.sessions.find(session => sessionIdentityId(session) === target.sessionId);
+    chipLabel.textContent = (state.currentSession || "") + (current?.identity?.restricted ? " · Restricted" : "");
+  }
   if (list.innerHTML === html) return;
   list.innerHTML = html;
   if (restoreOrganizationFocus) restoreOrganizationFocus();
@@ -4473,7 +4502,7 @@ function drawerItemHtml(row: DelegationSessionRow<DelegationSessionLike>, machin
   return `<div class="drawer-item-row" role="listitem">
     <button type="button" class="drawer-item${hierarchyClass}${isCurrent ? " current" : ""}" data-val="${escAttr(val)}"${isCurrent ? ' aria-current="page"' : ""}>
       <span class="dot ${isCurrent ? "active" : "inactive"}" title="${isCurrent ? "current session" : "other session"}"></span>
-      ${harnessIconHtml(session.identity?.agentKind)}<span class="drawer-item-name">${esc(session.name)}${stoppingSessions.has(stoppingSessionKey(machineUrl, sessionIdentityId(session))) ? " · Stopping…" : ""}</span>
+      ${harnessIconHtml(session.identity?.agentKind)}${restrictedLabel(session)}<span class="drawer-item-name">${esc(session.name)}${stoppingSessions.has(stoppingSessionKey(machineUrl, sessionIdentityId(session))) ? " · Stopping…" : ""}</span>
     </button>
     ${sidebarDelegationToggleHtml(row)}
     ${organizationHtml(session, machineUrl)}
@@ -5327,6 +5356,7 @@ document.getElementById("new-project-create-name")?.addEventListener("keydown", 
 // ── Settings ──
 
 const SETTINGS_SECTION_IDS = new Set([
+  "settings-chatgpt",
   "settings-effects",
   "settings-terminal",
   "settings-extensions",
@@ -5789,7 +5819,7 @@ function sidebarCardHtml(row: DelegationSessionRow<DelegationSessionLike>, machi
     <button type="button" class="card-open" data-action="open-session" data-session="${escAttr(s.name)}" data-machine="${machineUrlAttr}" aria-label="Open ${escAttr(s.name)}"${isActive ? ' aria-current="page"' : ''}${ordering.openAttributes}></button>
     <div class="dot ${ui.dot}" title="${ui.title}"></div>
     <div class="card-info">
-      <div class="card-name"><span class="card-name-text">${esc(s.name)}</span>${harnessIconHtml(s.identity?.agentKind)}${sidebarDelegationToggleHtml(row)}</div>
+      <div class="card-name"><span class="card-name-text">${esc(s.name)}</span>${restrictedLabel(s)}${harnessIconHtml(s.identity?.agentKind)}${sidebarDelegationToggleHtml(row)}</div>
       <div class="card-status"><span class="triage-badge ${ui.badge}">${ui.label}</span>${continuationBadgeHtml(s.continuation, machineUrl, sessionIdentityId(s) ?? s.name)}</div>
       ${delegationParentMissingHtml(row)}
       <div class="card-preview"></div>
@@ -6181,7 +6211,7 @@ function bindHtmlEventListeners(): void {
     retryMachine,
     selectProject,
     agentRemove: command => { void removeAgent(command); },
-    createAgentSession: command => { void createSessionWithAgent(command); },
+    createAgentSession: createSessionWithAgent,
     agentToggle: (command, enabled) => { void toggleAgentEnabled(command, enabled); },
     toggleGrid: (session, machine, event) => {
       const adding = !isSessionInGrid(session, machine);

@@ -5,7 +5,8 @@ import { collapseInitialSessionMenu, openSettingsFromUi, startTestServer, type T
 let server: TestServer;
 
 test.beforeAll(async () => {
-  server = await startTestServer();
+  // Broker-shaped UUIDs: context views need one, and the PTY connection pins it.
+  server = await startTestServer({ canonicalSessionIds: true });
 });
 
 test.afterAll(async () => {
@@ -137,7 +138,7 @@ test("sidebar details and actions remain independently pointer-accessible", asyn
 });
 
 test("Transcript is absent while context full-view recovery remains keyboard accessible", async ({ page }, testInfo) => {
-  await mockLayoutWidget(page, { "test-project": "11111111-1111-4111-8111-111111111111" });
+  await mockLayoutWidget(page);
   await page.reload();
   await page.getByRole("button", { name: "Open test-project" }).click();
   await expect(page.locator("#terminal-view")).toHaveClass(/visible/);

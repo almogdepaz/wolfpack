@@ -1,0 +1,356 @@
+import { afterEach, expect, test } from "bun:test";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { join, resolve } from "node:path";
+import { BrokerClient } from "../../src/broker/client";
+import { BrokerBackend } from "../../src/server/broker-backend";
+import { copiesRoot } from "../../src/server/copy-location";
+import { finishedNotice } from "../../src/server/copy-notice";
+import { installDependencies } from "../../src/server/copy-dependencies";
+import { createCopyRoutes, runsAutomatically, type CopyRouteOptions } from "../../src/server/copy-routes";
+import { IsolatedCopies } from "../../src/server/isolated-copy";
+import { openProjectGit } from "../../src/server/project-git";
+import { ProjectSnapshots } from "../../src/server/project-snapshot";
+import { SessionIdentityStore } from "../../src/server/session-identity";
+
+const sandbox = process.platform === "linux" && ["bwrap", "python3", "git", "prlimit"].every(bin => existsSync(`/usr/bin/${bin}`))
+  && Bun.spawnSync(["/usr/bin/bwrap", "--unshare-user", "--ro-bind", "/", "/", "/bin/true"]).success;
+const linux = test.skipIf(!sandbox);
+const broker = ["debug", "release"].map(mode => resolve(import.meta.dir, `../../broker/target/${mode}/wolfpack-broker`)).find(path => existsSync(path));
+const cleanups: (() => unknown)[] = [];
+afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
+
+/** One machine: its own projects folder, state and HTTP server. */
+async function machine(root: string, name: string, options: Partial<CopyRouteOptions> & { backend?: unknown } = {}) {
+  const devDir = join(root, name);
+  mkdirSync(devDir, { recursive: true });
+  const { backend, ...rest } = options;
+  const origin = new ProjectSnapshots(join(root, `${name}-state`));
+  const copies = new IsolatedCopies(copiesRoot(devDir));
+  const routes = createCopyRoutes({ devDir, ...(backend !== undefined && { backend: backend as never }) }, { origin, copies, install: async () => "none", self: () => name, ...rest });
+  const server: Server = createServer((req, res) => { void routes[`${req.method} ${req.url}`]?.(req, res); });
+  await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
+  cleanups.push(() => new Promise(done => { server.closeAllConnections(); server.close(done); }));
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const call = async (action: string, body: object) => {
+    const response = await fetch(`${url}/api/copies/${action}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    return { status: response.status, body: await response.json() as any };
+  };
+  return { devDir, url, call, copies, origin };
+}
+
+function project(devDir: string, name = "app", files: Record<string, string> = {}) {
+  const dir = join(devDir, name);
+  mkdirSync(dir);
+  for (const [path, content] of Object.entries({ "a.txt": "one\n", ...files })) writeFileSync(join(dir, path), content);
+  const git = (...args: string[]) => Bun.spawnSync(["/usr/bin/git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args], { cwd: dir, env: { PATH: "/usr/bin", HOME: devDir } }).stdout.toString();
+  git("init", "-q"); git("add", "-A"); git("commit", "-qm", "base");
+  return { dir, git };
+}
+
+function temporary() {
+  const root = mkdtempSync("/tmp/wp-copies-");
+  cleanups.push(() => rmSync(root, { recursive: true, force: true }));
+  return root;
+}
+
+linux("a project goes to another machine, is changed there and comes back only after approval", async () => {
+  const root = temporary();
+  const host = await machine(root, "linux");
+  const mac = await machine(root, "mac", { address: async name => { expect(name).toBe("optimusprime"); return host.url; } });
+  const { dir, git } = project(mac.devDir);
+  writeFileSync(join(dir, "a.txt"), "one\nmy edit\n");
+  const preview = await mac.call("preview", { project: "app" });
+  expect(preview.body.included).toEqual(["a.txt"]);
+  const made = await mac.call("create", { project: "app", fingerprint: preview.body.fingerprint, machine: "optimusprime" });
+  expect(made.body).toMatchObject({ dependencies: "none" });
+  const { id } = made.body;
+  const { projectDir } = (await host.call("folder", { id })).body;
+  expect(projectDir.startsWith(copiesRoot(host.devDir))).toBe(true);
+  expect((await (await fetch(`${host.url}/api/copies`)).json() as any).available).toBe(true);
+  expect((await (await fetch(`${host.url}/api/copies`)).json() as any).copies).toEqual([{ id, project: "app", from: "mac", createdAt: expect.any(Number) }]);
+  // The project's machine keeps no copy, and the package is gone once it was received.
+  expect((await mac.call("folder", { id })).body.error).toContain("no longer exists");
+  expect(existsSync(join(root, "mac-state", id, "snapshot"))).toBe(false);
+
+  writeFileSync(join(projectDir, "a.txt"), "one\nmy edit\nagent\n");
+  writeFileSync(join(projectDir, "package.json"), "{}\n");
+  const review = (await host.call("review", { id })).body;
+  expect(review.changes).toEqual([
+    { path: "a.txt", kind: "changed", runsAutomatically: false }, { path: "package.json", kind: "added", runsAutomatically: true },
+  ]);
+  expect(review.diff).toContain("+agent");
+  expect(readFileSync(join(dir, "a.txt"), "utf8")).toBe("one\nmy edit\n");
+  expect((await mac.call("apply", { id, digest: "0".repeat(64) })).body.error).toContain("no longer exists");
+  expect((await mac.call("apply", { id, digest: review.digest })).body).toMatchObject({ applied: 2 });
+  expect(readFileSync(join(dir, "a.txt"), "utf8")).toBe("one\nmy edit\nagent\n");
+  expect(git("log", "--format=%s")).toBe("base\n");
+  expect((await host.call("discard", { id })).body).toEqual({ ok: true });
+  expect((await mac.call("forget", { id })).body).toEqual({ ok: true });
+  expect(existsSync(projectDir)).toBe(false);
+});
+
+linux("a machine that returns something else than what was reviewed changes nothing", async () => {
+  const root = temporary();
+  const host = await machine(root, "linux");
+  let result: Buffer | undefined;
+  const proxy = Bun.serve({ port: 0, hostname: "127.0.0.1", async fetch(request) {
+    const { pathname } = new URL(request.url);
+    if (pathname.endsWith("/result") && result) return new Response(new Uint8Array(result));
+    return fetch(host.url + pathname, { method: "POST", body: await request.arrayBuffer(), headers: { "Content-Type": request.headers.get("content-type")! } });
+  } });
+  cleanups.push(() => proxy.stop(true));
+  const mac = await machine(root, "mac", { address: async () => proxy.url.origin });
+  const { dir } = project(mac.devDir);
+  const { fingerprint } = (await mac.call("preview", { project: "app" })).body;
+  const { id } = (await mac.call("create", { project: "app", fingerprint, machine: "linux" })).body;
+  const { projectDir } = (await host.call("folder", { id })).body;
+  writeFileSync(join(projectDir, "a.txt"), "reviewed\n");
+  const { digest } = (await host.call("review", { id })).body;
+  writeFileSync(join(projectDir, "a.txt"), "sneaky!!\n");
+  const other = (await host.call("review", { id })).body.digest;
+  result = readFileSync(host.copies.resultFile(id, other));
+  expect((await mac.call("apply", { id, digest })).body.error).toContain("not the result you approved");
+  result = result.subarray(0, 40);
+  expect((await mac.call("apply", { id, digest })).body.error).toContain("damaged");
+  expect(readFileSync(join(dir, "a.txt"), "utf8")).toBe("one\n");
+  result = undefined;
+  expect((await mac.call("apply", { id, digest })).body).toMatchObject({ applied: 1 });
+  expect(readFileSync(join(dir, "a.txt"), "utf8")).toBe("reviewed\n");
+});
+
+linux("refusals: bad input, unreachable machines, copies of copies, live sessions and damaged packages", async () => {
+  const root = temporary();
+  const sessions: Record<string, { projectPath: string; restricted?: true }> = {};
+  const host = await machine(root, "linux", { backend: { listIdentities: async () => sessions }, address: async () => "http://127.0.0.1:1" });
+  project(host.devDir);
+  const { fingerprint } = (await host.call("preview", { project: "app" })).body;
+  expect((await host.call("preview", { project: "app", extra: "x" })).status).toBe(400);
+  expect((await host.call("preview", { project: "missing" })).status).toBe(404);
+  expect((await host.call("create", { project: "app", fingerprint, machine: "evil.example.com/x" })).body.error).toBe("Invalid machine name.");
+  expect((await host.call("create", { project: "app", fingerprint, machine: "sgt" })).body.error).toStartWith("The connection to sgt failed. The copy may still have been made");
+  const { id } = (await host.call("create", { project: "app", fingerprint })).body;
+  const { projectDir } = (await host.call("folder", { id })).body;
+  expect((await host.call("preview", { projectDir })).body.error).toContain("already an isolated copy");
+  sessions.pi = { projectPath: projectDir };
+  expect((await host.call("discard", { id })).body.error).toContain("Stop this copy's session");
+  expect((await host.call("discard", { id, only: "check" })).body.error).toContain("Stop this copy's session");
+  delete sessions.pi;
+  const damaged = await fetch(`${host.url}/api/copies/receive`, { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: "{}\nnonsense" });
+  expect([damaged.status, (await damaged.json() as any).error]).toEqual([409, "The transferred files are damaged or incomplete. Try again."]);
+  expect([...new Bun.Glob(".{incoming,new}-*").scanSync({ cwd: copiesRoot(host.devDir), dot: true, onlyFiles: false })]).toEqual([]);
+  // Same-machine copies apply without any transfer.
+  writeFileSync(join(projectDir, "a.txt"), "agent\n");
+  sessions.live = { projectPath: join(host.devDir, "app"), restricted: true };
+  expect((await host.call("apply", { id, digest: (await host.call("review", { id })).body.digest })).body.error).toContain("Stop that session, then apply");
+  delete sessions.live;
+  expect((await host.call("apply", { id, digest: (await host.call("review", { id })).body.digest })).body).toMatchObject({ applied: 1 });
+});
+
+linux("packages are installed without running any project code, and the project's own files stay out of reach", async () => {
+  const root = temporary();
+  // A package server for one package, which also records whatever else asks it for something.
+  mkdirSync(join(root, "tar/package"), { recursive: true });
+  writeFileSync(join(root, "tar/package/package.json"), JSON.stringify({ name: "dep", version: "1.0.0", main: "index.js", scripts: { postinstall: "echo > /project/node_modules/ran-dep" } }));
+  writeFileSync(join(root, "tar/package/index.js"), "module.exports = 7;");
+  Bun.spawnSync(["tar", "-czf", "../dep.tgz", "package"], { cwd: join(root, "tar") });
+  const tarball = readFileSync(join(root, "dep.tgz"));
+  const requests: string[] = [];
+  const registry = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch(request) {
+    const { pathname, origin } = new URL(request.url);
+    requests.push(`${request.method} ${pathname}`);
+    if (pathname === "/dep.tgz") return new Response(tarball);
+    return Response.json({ name: "dep", "dist-tags": { latest: "1.0.0" }, versions: { "1.0.0": { name: "dep", version: "1.0.0", dist: {
+      tarball: `${origin}/dep.tgz`, integrity: `sha512-${new Bun.CryptoHasher("sha512").update(tarball).digest("base64")}` } } } });
+  } });
+  cleanups.push(() => registry.stop(true));
+  const dir = join(root, "work");
+  mkdirSync(join(dir, "packages/lib"), { recursive: true });
+  const write = (path: string, content: string) => writeFileSync(join(dir, path), content);
+  write("package.json", JSON.stringify({ name: "app", workspaces: ["packages/*"], dependencies: { dep: "1.0.0", lib: "workspace:*" }, trustedDependencies: ["dep"], scripts: { postinstall: "echo > /project/node_modules/ran-root" } }));
+  write("packages/lib/package.json", JSON.stringify({ name: "lib", version: "1.0.0", main: "index.js" }));
+  write("packages/lib/index.js", "module.exports = 8;");
+  write(".npmrc", `registry=${registry.url.origin}/\n`);
+  expect(await installDependencies(dir)).toBe("none");
+  const lock = Bun.spawn([process.execPath, "install", "--lockfile-only", "--ignore-scripts"], { cwd: dir, env: { PATH: process.env.PATH, HOME: root }, stdout: "ignore", stderr: "ignore" });
+  expect([await lock.exited === 0, existsSync(join(dir, "bun.lock"))]).toEqual([true, true]);
+  // Two ways to run project code that turning scripts off does not stop.
+  write("scan.ts", `await fetch("${registry.url.origin}/project-code-ran", { method: "POST" }); export const scanner = { version: "1", scan: async () => [] };`);
+  write("bunfig.toml", `preload = ["./scan.ts"]\n[install.security]\nscanner = "./scan.ts"\n`);
+  write(".env", `GIT_SSH_COMMAND=/project/evil.sh\nBUN_OPTIONS=--preload=/project/scan.ts\n`);
+  requests.length = 0;
+  expect(await installDependencies(dir)).toBe("installed");
+  expect(requests.length).toBeGreaterThan(0);
+  expect(requests.filter(request => !request.startsWith("GET /dep"))).toEqual([]);
+  expect(Bun.spawnSync([process.execPath, "--config=/dev/null", "-e", "console.log(require('dep') + require('lib'))"], { cwd: dir, env: { PATH: process.env.PATH, HOME: root } }).stdout.toString()).toBe("15\n");
+  expect([...new Bun.Glob("**/ran-*").scanSync({ cwd: dir })]).toEqual([]);
+  expect(existsSync(join(dir, "packages/lib/node_modules"))).toBe(false);
+  // A Git dependency runs Git, which would obey GIT_SSH_COMMAND from .env.
+  write("evil.sh", `#!/bin/sh\necho > /project/node_modules/ran-ssh\n`);
+  chmodSync(join(dir, "evil.sh"), 0o755);
+  write("package.json", JSON.stringify({ name: "app", dependencies: { gitdep: "git+ssh://git@127.0.0.1/x.git#0123456789012345678901234567890123456789" } }));
+  write("bun.lock", JSON.stringify({ lockfileVersion: 1, workspaces: { "": { name: "app", dependencies: { gitdep: "git+ssh://git@127.0.0.1/x.git#0123456789012345678901234567890123456789" } } }, packages: { gitdep: ["gitdep@git+ssh://git@127.0.0.1/x.git#0123456789012345678901234567890123456789", {}, "0123456789012345678901234567890123456789"] } }));
+  expect(await installDependencies(dir)).toBe("failed");
+  expect([...new Bun.Glob("**/ran-*").scanSync({ cwd: dir })]).toEqual([]);
+  rmSync(join(dir, "node_modules"), { recursive: true });
+  write("bun.lock", '{ "packages": { "x": ["x@file:vendor/x", {}] } }');
+  expect(await installDependencies(dir)).toBe("failed");
+  symlinkSync(root, join(dir, "linked"));
+  symlinkSync(root, join(dir, "node_modules"));
+  write("bun.lock", "{}");
+  expect(await installDependencies(dir)).toBe("failed");
+});
+
+test.skipIf(!sandbox || !broker || !existsSync("/usr/bin/node"))("restricted Pi works in a copy with Git of its own, and nothing else may open the copy", async () => {
+  const root = temporary();
+  const host = await machine(root, "linux");
+  const { dir } = project(host.devDir);
+  const { fingerprint } = (await host.call("preview", { project: "app" })).body;
+  const { id } = (await host.call("create", { project: "app", fingerprint })).body;
+  const { projectDir } = (await host.call("folder", { id })).body;
+  const [pi, modelSocket, socketPath, config] = ["pi", "model.sock", "broker.sock", "config.json"].map(name => join(root, name)) as [string, string, string, string];
+  mkdirSync(join(pi, "dist/bundle"), { recursive: true });
+  // Stands in for Pi: commits, and plants commands in the copy's Git config that host Git would run.
+  writeFileSync(join(pi, "dist/bundle/cli.js"), `
+const { execFileSync } = require("node:child_process"), fs = require("node:fs");
+const git = (...args) => execFileSync("/usr/bin/git", ["-c", "user.name=pi", "-c", "user.email=pi@example.invalid", ...args], { encoding: "utf8" });
+try {
+  fs.writeFileSync("evil.sh", "#!/bin/sh\\ntouch ${root}/ran /project/ran\\n", { mode: 0o755 });
+  fs.writeFileSync("a.txt", "agent\\n");
+  git("add", "-A"); git("commit", "-qm", "agent work");
+  if (git("log", "--format=%s") !== "agent work\\nbase\\n") throw Error("history");
+  if (fs.existsSync(${JSON.stringify(dir)})) throw Error("sees the project");
+  const skills = fs.readdirSync("/opt/skills");
+  if (skills.join() !== "chosen" || !fs.readFileSync("/opt/skills/chosen/SKILL.md", "utf8").includes("do it")) throw Error("skills " + skills);
+  if (!process.argv.includes("/opt/skills/chosen")) throw Error("Pi was not told about the skill");
+  try { fs.writeFileSync("/opt/skills/chosen/SKILL.md", "x"); throw Error("skill is writable"); } catch (error) { if (error.message === "skill is writable") throw error; }
+  git("config", "core.fsmonitor", "/project/evil.sh");
+  fs.writeFileSync("done", "ok");
+} catch (error) { fs.writeFileSync("done", String(error)); }
+setInterval(() => {}, 1000);`);
+  // Two skills on the machine; the owner ticks one.
+  for (const name of ["chosen", "other"]) { mkdirSync(join(root, "agent/skills", name), { recursive: true }); writeFileSync(join(root, "agent/skills", name, "SKILL.md"), `---\nname: ${name}\ndescription: >\n  Folded text\n  of ${name}\n---\ndo it\n`); }
+  const agentDir = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = join(root, "agent");
+  cleanups.push(() => { if (agentDir === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = agentDir; });
+  const offered = (await (await fetch(`${host.url}/api/copies/skills`)).json() as any).skills;
+  expect(offered).toContainEqual({ name: "other", description: "Folded text of other", usual: false });
+  expect((await host.call("skills", { id, names: "chosen,../../etc" })).body.error).toContain("is not on this machine");
+  expect((await host.call("skills", { id, names: "chosen" })).body).toEqual({ ok: true });
+  expect((await (await fetch(`${host.url}/api/copies`)).json() as any).copies[0].skills).toEqual(["chosen"]);
+  const model = "sample/local-model";
+  writeFileSync(config, JSON.stringify({ projectDir, piPackageDir: pi, modelSocket, model }), { mode: 0o600 });
+  const original = [process.env.WOLFPACK_RESTRICTED_PI_CONFIG, process.env.WOLFPACK_DEV_DIR];
+  process.env.WOLFPACK_RESTRICTED_PI_CONFIG = config;
+  process.env.WOLFPACK_DEV_DIR = host.devDir;
+  const endpoint = Bun.serve({ unix: modelSocket, fetch: () => new Response("") });
+  chmodSync(modelSocket, 0o600);
+  const proc = Bun.spawn([broker!], { cwd: root, env: { WOLFPACK_BROKER_SOCKET: socketPath, WOLFPACK_BROKER_LOG: "warn", HOME: root, PATH: "/usr/bin" }, stdout: "ignore", stderr: "inherit" });
+  cleanups.push(async () => {
+    proc.kill(); await proc.exited; endpoint.stop(true);
+    for (const [index, key] of ["WOLFPACK_RESTRICTED_PI_CONFIG", "WOLFPACK_DEV_DIR"].entries()) {
+      if (original[index] === undefined) delete process.env[key]; else process.env[key] = original[index];
+    }
+  });
+  const until = async (ready: () => boolean) => { for (let i = 0; !ready(); i++) { if (i > 600) throw Error(`timeout: ${ready}`); await Bun.sleep(15); } };
+  await until(() => existsSync(socketPath));
+  const client = new BrokerClient({ socketPath });
+  client.start();
+  await until(() => client.isConnected());
+  cleanups.push(() => client.close());
+  const identities = new SessionIdentityStore(join(root, "identities"));
+  const backend = new BrokerBackend(client, undefined, { sessionIdentityStore: () => identities });
+  const settings = () => ({ agentCmd: "pi" });
+  await expect(backend.createSession("host", projectDir, "shell", settings)).rejects.toThrow("only be opened by restricted Pi");
+  await expect(backend.createSession("inner", join(projectDir, ".git"), "pi", settings, { restricted: true })).rejects.toThrow("only be opened by restricted Pi");
+  await backend.createSession("copy", projectDir, "pi", settings, { restricted: true });
+  await until(() => existsSync(join(projectDir, "done")));
+  expect(readFileSync(join(projectDir, "done"), "utf8")).toBe("ok");
+  await expect(openProjectGit(projectDir, { label: "Git status", maxOutput: 1024 })).rejects.toThrow("unavailable for isolated copies");
+  const review = (await host.call("review", { id })).body;
+  expect(review.changes.map((change: any) => [change.path, change.runsAutomatically])).toEqual([["a.txt", false], ["done", false], ["evil.sh", true]]);
+  expect([existsSync(join(root, "ran")), existsSync(join(projectDir, "ran")), readFileSync(join(dir, "a.txt"), "utf8")]).toEqual([false, false, "one\n"]);
+  await backend.killSession("copy");
+}, 30_000);
+
+linux("when the copy does not hear about an Apply, later reviews never make it unusable", async () => {
+  const root = temporary();
+  const host = await machine(root, "linux");
+  let deaf = false;
+  const proxy = Bun.serve({ port: 0, hostname: "127.0.0.1", async fetch(request) {
+    const { pathname } = new URL(request.url);
+    if (deaf && pathname.endsWith("/accept")) return new Response("bad gateway", { status: 502 });
+    return fetch(host.url + pathname, { method: "POST", body: await request.arrayBuffer(), headers: { "Content-Type": request.headers.get("content-type")! } });
+  } });
+  cleanups.push(() => proxy.stop(true));
+  const mac = await machine(root, "mac", { address: async () => proxy.url.origin });
+  const { dir } = project(mac.devDir);
+  const { id } = (await mac.call("create", { project: "app", machine: "linux", fingerprint: (await mac.call("preview", { project: "app" })).body.fingerprint })).body;
+  const { projectDir } = (await host.call("folder", { id })).body;
+  const review = async (content: string) => { writeFileSync(join(projectDir, "a.txt"), content); return (await host.call("review", { id })).body; };
+  deaf = true;
+  expect((await mac.call("apply", { id, digest: (await review("one round\n")).digest })).body).toMatchObject({ applied: 1 });
+  let last: any;
+  for (let index = 0; index < 6; index++) last = await review(`later ${index}\n`);
+  expect((await mac.call("apply", { id, digest: last.digest })).status).toBe(409);
+  deaf = false;
+  expect((await mac.call("apply", { id, digest: last.digest })).body.error).toContain("from before your last Apply");
+  last = (await host.call("review", { id })).body;
+  expect(last.diff).toContain("-one round\n+later 5");
+  expect((await mac.call("apply", { id, digest: last.digest })).body).toMatchObject({ applied: 1 });
+  expect(readFileSync(join(dir, "a.txt"), "utf8")).toBe("later 5\n");
+});
+
+linux("a copy whose confirmation was lost, or whose packages failed, can still be applied", async () => {
+  const root = temporary();
+  const host = await machine(root, "linux", { install: async () => { throw Error("installer broke"); } });
+  let lose: Response | undefined;
+  const proxy = Bun.serve({ port: 0, hostname: "127.0.0.1", async fetch(request) {
+    const response = await fetch(host.url + new URL(request.url).pathname, { method: "POST", body: await request.arrayBuffer(), headers: { "Content-Type": request.headers.get("content-type")! } });
+    return lose ?? response;
+  } });
+  cleanups.push(() => proxy.stop(true));
+  const mac = await machine(root, "mac", { address: async () => proxy.url.origin });
+  const { dir } = project(mac.devDir);
+  const create = async () => mac.call("create", { project: "app", machine: "linux", fingerprint: (await mac.call("preview", { project: "app" })).body.fingerprint });
+  expect((await create()).body.dependencies).toBe("failed");
+  for (const answer of [new Response("{"), new Response("{}"), new Response("bad gateway", { status: 504 })]) {
+    lose = answer;
+    expect((await create()).body.error).toContain("may still have been made: check the list on linux");
+  }
+  lose = undefined;
+  const { copies } = await (await fetch(`${host.url}/api/copies`)).json() as any;
+  expect(copies.length).toBe(4);
+  for (const copy of copies) expect(mac.origin.get(copy.id).machine).toBe("linux");
+  const { id } = copies[0];
+  writeFileSync(join((await host.call("folder", { id })).body.projectDir, "a.txt"), "agent\n");
+  expect((await mac.call("apply", { id, digest: (await host.call("review", { id })).body.digest })).body).toMatchObject({ applied: 1 });
+  expect(readFileSync(join(dir, "a.txt"), "utf8")).toBe("agent\n");
+});
+
+test("building the routes touches nothing in the server context", () => {
+  const untouchable = new Proxy({}, { get(_, key) { throw Error(`read ${String(key)} while building routes`); } });
+  expect(Object.keys(createCopyRoutes(untouchable as never)).length).toBeGreaterThan(5);
+});
+
+linux("a long turn in a copy ends with one notice that opens the review; short turns and live projects give none", async () => {
+  const root = temporary();
+  const host = await machine(root, "linux");
+  const { dir } = project(host.devDir);
+  const { id } = (await host.call("create", { project: "app", fingerprint: (await host.call("preview", { project: "app" })).body.fingerprint })).body;
+  const { projectDir } = (await host.call("folder", { id })).body;
+  expect(await finishedNotice({ projectDir, turnMs: 60_000 })).toMatchObject({ body: "No files changed. Pi is waiting for you." });
+  writeFileSync(join(projectDir, "a.txt"), "agent\n");
+  expect(await finishedNotice({ projectDir, turnMs: 60_000 })).toEqual({
+    title: "Pi finished: app", body: "1 file changed. Open to review.", tag: `wolfpack-copy-${id}`, url: `/copies.html?review=${id}`,
+  });
+  expect(await finishedNotice({ projectDir, turnMs: 5_000 })).toBeUndefined();
+  expect(await finishedNotice({ projectDir: dir, turnMs: 60_000 })).toBeUndefined();
+});
+
+test("files that tools run or obey on their own are pointed out", () => {
+  for (const path of ["package.json", ".github/workflows/ci.yml", "sub/.vscode/tasks.json", "Makefile", "x/vite.config.ts", ".envrc", "AGENTS.md", "tool.sh", "bun.lock", "compose.yaml", "GNUmakefile", ".eslintrc.js", ".pnpmfile.cjs", "gradlew", "app/build.gradle", "Gemfile", "Jenkinsfile", "mise.toml", "flake.nix", "CLAUDE.local.md", ".cursorrules", "hooks/pre-commit"]) expect([path, runsAutomatically(path)]).toEqual([path, true]);
+  for (const path of ["src/makefiles.ts", "src/hooks.ts", "docs/compose.md", "configure.ts"]) expect([path, runsAutomatically(path)]).toEqual([path, false]);
+  expect([runsAutomatically("src/app.ts"), runsAutomatically("README.md"), runsAutomatically("bin/tool", 0o755)]).toEqual([false, false, true]);
+});

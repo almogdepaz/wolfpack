@@ -1,4 +1,5 @@
 import { AGENT_KIND, AUTONOMOUS_HARNESSES, CREATABLE_HARNESSES } from "../agent-kind.ts";
+import { CHATGPT_APPROVAL_ID } from "../session-create-contract.ts";
 import { continuationDefinitions, continuationHttp } from "../continuation/schema.js";
 import { EXTENSION_BLOB_LIMITS } from "../extensions/blob-store.ts";
 import { EXTENSION_PEER_ERROR } from "../extensions/selected-host-contract.ts";
@@ -236,6 +237,9 @@ const sessionPlanPathSchema: JsonSchema = {
 };
 
 const autonomousOptIn = boolean("Override the selected host default for one top-level Pi, Claude or Codex session. Enabling starts a turn; no permission changes.");
+const chatgptKey = { type: "string", minLength: 1, description: "Secret in-memory key for one sign-in attempt. Do not log or persist." };
+const chatgptApproval = { type: "string", pattern: CHATGPT_APPROVAL_ID.source, description: "Select one pending local ChatGPT approval for this project; uses plan quota." };
+const restrictedPi = { const: true, description: "Experimental Linux restricted Pi launch; edits the host-configured project directly." };
 
 function sessionCreateRequestSchema(): JsonSchema {
   const ordinaryProperties = {
@@ -268,6 +272,8 @@ function sessionCreateRequestSchema(): JsonSchema {
     properties: {
       project: ref("ProjectName"),
       ...ordinaryProperties,
+      restricted: restrictedPi,
+      chatgptApproval,
       projectDir: ref("ProjectDirectory"),
       taskWorker: boolean("Opt into task endpoint readiness (Pi Tasks, or the Claude wolfpack-tasks plugin) before success is returned"),
       readinessTimeoutMs: taskWorkerProperties.readinessTimeoutMs,
@@ -279,6 +285,7 @@ function sessionCreateRequestSchema(): JsonSchema {
     dependentSchemas: { autonomous: { properties: { harness: { enum: AUTONOMOUS_HARNESSES } } } },
     oneOf: [
       existingProjectSelectorSchema(ordinaryProperties),
+      existingProjectSelectorSchema({ harness: { const: AGENT_KIND.PI.id }, restricted: restrictedPi, chatgptApproval }, ["harness", "restricted"]),
       object(taskWorkerProperties, ["projectDir", "taskWorker"]),
     ],
   };
@@ -748,6 +755,7 @@ export const controlApiSource: ControlApiSource = {
       wolfpackSessionName: ref("SessionName"),
       projectPath: string(),
       agentKind: string(),
+      restricted: { const: true, description: "Launched using the restricted Pi boundary" },
       createdAt: string(),
       restoredAt: string(),
       updatedAt: string(),
@@ -937,6 +945,7 @@ export const controlApiSource: ControlApiSource = {
       projectPath: string(),
       projectDir: string(),
       harness: string(),
+      restricted: restrictedPi,
       terminal: ref("SessionTerminalLiveness"),
       runtimeState: {
         ...ref("AgentRuntimeState"),
@@ -1480,6 +1489,32 @@ export const controlApiSource: ControlApiSource = {
       }, ["ok", "runtimeState"]),
       errors: ["400 ErrorEnvelope", "404 ErrorEnvelope"],
     },
+    "POST /api/chatgpt": {
+      operationId: "chatGPTSettings",
+      stable: false,
+      auth: "jwt-when-configured",
+      requestContentType: "application/json",
+      request: { description: "Same-origin browser only (not an access-control boundary); Linux host. Sign-in, status, models, model access status and stop, one picker launch approval and disconnect. logout and launch act on the profile the page showed; 16 KiB maximum.", oneOf: [
+        object({ action: { const: "begin" }, profile: { type: "string", pattern: "^[a-z][a-z0-9_-]{0,31}$" } }, ["action", "profile"]),
+        object({ action: { const: "finish" }, key: chatgptKey, callback: string("Exact HTTP loopback return URL. Never log or persist.") }, ["action", "key", "callback"]),
+        object({ action: { const: "cancel" }, key: chatgptKey }, ["action", "key"]),
+        object({ action: { enum: ["status", "models", "access"] } }, ["action"]),
+        object({ action: { const: "logout" }, profile: { type: "string", pattern: "^[a-z][a-z0-9_-]{0,31}$" } }, ["action", "profile"]),
+        object({ action: { const: "stop" }, sessionId: string("Exact broker UUID of the session whose model access to end; its terminal keeps running.") }, ["action", "sessionId"]),
+        object({ action: { const: "launch" }, profile: { type: "string", pattern: "^[a-z][a-z0-9_-]{0,31}$" }, project: ref("ProjectName"), model: string(), confirm: { const: true } },
+          ["action", "profile", "project", "model", "confirm"]),
+      ] },
+      response: { oneOf: [
+        object({ key: chatgptKey, url: string() }, ["key", "url"]),
+        object({ profile: string(), status: string(), summary: string("Host-worded line for a connected profile."), message: string() }, ["profile", "status"]),
+        object({ access: nullable(object({ sessionId: string(), session: string(), model: string(), profile: string() }, ["sessionId", "model", "profile"])), message: string() }, ["access", "message"]),
+        object({ stopped: { type: "boolean" }, message: string() }, ["stopped", "message"]),
+        object({ profile: string(), models: arrayOf(string()) }, ["profile", "models"]),
+        object({ id: chatgptApproval, model: string() }, ["id", "model"]),
+        object({ message: string() }, ["message"]),
+      ] },
+      errors: ["400 ErrorEnvelope", "403 ErrorEnvelope", "409 ErrorEnvelope", "413 ErrorEnvelope", "415 ErrorEnvelope"],
+    },
     "GET /api/projects": {
       operationId: "listProjects",
       stable: true,
@@ -1517,7 +1552,11 @@ export const controlApiSource: ControlApiSource = {
       stable: true,
       auth: "jwt-when-configured",
       request: nextSessionNameSelectorSchema(),
-      response: object({ name: ref("SessionName") }, ["name"]),
+      response: object({
+        name: ref("SessionName"),
+        restrictedPi: { const: true, description: "Host offers restricted Pi for this project; launch rechecks configuration" },
+        chatgpt: { const: true, description: "Host has a saved ChatGPT plan login for restricted Pi; launch rechecks it" },
+      }, ["name"]),
       errors: ["400 ErrorEnvelope", "404 ErrorEnvelope", "503 ErrorEnvelope"],
     },
     "POST /api/create": {
@@ -1530,6 +1569,8 @@ export const controlApiSource: ControlApiSource = {
           newProjectParent: ref("ProjectDirectory"),
           cmd: ref("Command"),
           autonomous: autonomousOptIn,
+          restricted: restrictedPi,
+          chatgptApproval,
           sessionName: ref("SessionName"),
           parentSession: ref("SessionName"),
           initialPrompt: {
@@ -1543,14 +1584,18 @@ export const controlApiSource: ControlApiSource = {
             object({}, ["newProject"], { additionalProperties: true }),
           ],
         }),
-        dependentRequired: { newProjectParent: ["newProject"] },
+        dependentRequired: { newProjectParent: ["newProject"], chatgptApproval: ["restricted"] },
         dependentSchemas: {
-          autonomous: { properties: { cmd: { enum: AUTONOMOUS_HARNESSES } }, not: { required: ["parentSession"] } },
+          autonomous: { properties: { cmd: { enum: AUTONOMOUS_HARNESSES } }, not: { anyOf: [{ required: ["parentSession"] }, { required: ["restricted"] }] } },
+          restricted: existingProjectSelectorSchema({
+            cmd: { const: AGENT_KIND.PI.id }, restricted: restrictedPi, chatgptApproval, sessionName: ref("SessionName"),
+          }, ["cmd"]),
         },
       },
       response: object({
         ok: boolean(),
         session: ref("SessionName"),
+        sessionId: ref("SessionId"),
       }, ["ok", "session"]),
       errors: ["400 ErrorEnvelope", "404 ErrorEnvelope", "409 ErrorEnvelope", "503 ErrorEnvelope"],
     },
@@ -2115,6 +2160,7 @@ export const controlApiSource: ControlApiSource = {
       auth: "jwt-when-configured",
       query: object({
         session: ref("SessionName"),
+        sessionId: ref("SessionId"),
         reset: boolean(),
         token: string(),
       }, ["session"]),

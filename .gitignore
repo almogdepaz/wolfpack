@@ -33,6 +33,9 @@ CLAUDE.md
 !site/assets/*.svg
 src/public-assets.ts
 public/app.bundle.js
+public/copies.bundle.js
+public/copy-review.bundle.js
+public/chatgpt-settings.bundle.js
 public/plan.bundle.js
 public/ghostty-vt.wasm
 public/inbox.bundle.js

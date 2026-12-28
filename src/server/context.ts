@@ -1,3 +1,5 @@
+import { basename } from "node:path";
+import { createLogger, errMsg } from "../log.js";
 import { readLocalTailscaleStatus } from "./tailscale-status.js";
 import { enumerateLocalTailnetCandidates } from "./http.js";
 import { createRelayPeerTransport } from "./relay-peer-transport.ts";
@@ -28,8 +30,12 @@ import type { RelayGateway, RelayHealth } from "../task-relay/worker-protocol.ts
 import { loadConfig, remoteUrl, type Config } from "../config.js";
 import { defaultEventBus, setDefaultEventBus, type EventBus } from "../event-bus.js";
 import { BrokerSupervisor } from "./broker-supervisor.js";
+import { CopyAsks } from "./copy-asks.js";
+import { askNotice, finishedNotice } from "./copy-notice.js";
 import { supervisedBackend } from "./broker-session-backend.js";
 import type { SessionBackend, PtyBackendMethods, SessionPromptBackendMethods } from "./backend-contract.js";
+
+const log = createLogger("server");
 
 export type ServerBackend = SessionBackend & PtyBackendMethods & SessionPromptBackendMethods & Partial<{
   readonly childEvents: ReturnType<typeof createChildEvents>;
@@ -61,6 +67,8 @@ export interface ServerContext {
   readonly events: EventBus;
   readonly config: Config | null;
   readonly supervisor?: BrokerSupervisor;
+  /** What Pi in an isolated copy asks its owner for. */
+  readonly copyAsks?: CopyAsks;
   readonly taskGateway: TaskGateway;
   readonly continuationGateway: ContinuationGateway;
   readonly continuationRuntime: ContinuationRuntime;
@@ -132,13 +140,33 @@ export function createServerContext(overrides: ServerContextOptions = {}): Serve
   const childEvents = cache.childEvents ??= overrides.backend?.childEvents ?? overrides.supervisor?.childEvents ?? createChildEvents();
   const sessionDeath = cache.sessionDeath ??= overrides.backend?.sessionDeath ?? overrides.supervisor?.sessionDeath ?? createSessionDeath();
   const viewerInput = cache.viewerInput ??= overrides.backend?.viewerInput ?? overrides.supervisor?.viewerInput ?? createViewerInput();
+  const copyAsks = overrides.copyAsks ?? new CopyAsks({ notify: (workDir, ask) => {
+    void Promise.resolve().then(() => context.push.sendPush(askNotice(workDir, ask))).catch(error => log.warn("request notice failed", { error: errMsg(error) }));
+  } });
   const supervisor = overrides.supervisor ?? (overrides.backend ? undefined : new BrokerSupervisor({
+    copyAsks,
+    onRestrictedWaiting: waiting => {
+      void finishedNotice(waiting).then(notice => notice && context.push.sendPush(notice))
+        .catch(error => log.warn("finished notice failed", { error: errMsg(error) }));
+    },
+    onRestrictedRepositories: ({ kind, projectDir, total }) => {
+      const project = basename(projectDir);
+      void context.push.sendPush({ tag: `wolfpack-restricted-git-${project}`, ...{
+        disabled: { title: `Restricted Pi: Git repositories disabled in ${project}`,
+          body: `${total} created during the session. Host Git could have run commands from them. The server log lists the first 100.` },
+        finished: { title: `Restricted Pi: ${project} is fully checked`,
+          body: "The session has ended. You can now review and restore the disabled Git repositories." },
+        incomplete: { title: `Restricted Pi: check ${project} yourself`,
+          body: "Some folders could not be checked for Git repositories that run commands. See the server log." },
+      }[kind] }).catch(error => log.warn("restricted repository notice failed", { error: errMsg(error) }));
+    },
     events, sessionIdentityStore, childEvents, sessionDeath, viewerInput,
     claudeManagedSettingsDropIn: overrides.claudeManagedSettingsDropIn, start: overrides.startSupervisor ?? true,
   }));
   const backend = overrides.backend ?? supervisedBackend(supervisor!);
   const continuationSessions = overrides.continuationSessions ?? new Map<string, ContinuationSession>();
   const context: ServerContext = {
+    copyAsks,
     readTailscaleStatus: overrides.readTailscaleStatus ?? readLocalTailscaleStatus,
     get push() { return cache.push ??= createPushService(); },
     get terminals() { return cache.terminals ??= createTerminalSessions(context, { prefillDelayMs: overrides.terminalPrefillDelayMs, onAttachAttempt: overrides.onTerminalAttachAttempt }); },

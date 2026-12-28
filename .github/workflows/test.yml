@@ -229,6 +229,49 @@ jobs:
       - name: Run integration shard, then auth alone (JWT env contaminates the shared module cache)
         run: scripts/ci-gate.sh integration
 
+  restricted:
+    name: Restricted Pi journey
+    needs: broker
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.2
+
+      - name: Cache bun install cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-
+
+      - name: Install frozen dependencies
+        run: bun install --frozen-lockfile --ignore-scripts
+
+      - name: Download the shared broker binary
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: wolfpack-broker
+          path: broker/target/release
+
+      # Artifact transfer drops the executable bit; ci-gate requires it.
+      - name: Restore broker executable permission
+        run: chmod +x broker/target/release/wolfpack-broker
+
+      - name: Generate embedded assets
+        run: scripts/ci-gate.sh assets
+
+      # Pinned, checksum-verified Bubblewrap, Node and Pi; no apt.
+      - name: Install the restricted sandbox prerequisites
+        run: scripts/ci-gate.sh restricted-setup
+
+      - name: Run restricted Pi through broker, sandbox and real Pi; any skip fails
+        run: scripts/ci-gate.sh restricted
+
   e2e:
     name: E2E and perf budgets
     needs: broker

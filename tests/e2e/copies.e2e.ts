@@ -1,0 +1,487 @@
+import { expect, test, type Page } from "@playwright/test";
+import { startTestServer, type TestServer } from "./helpers.ts";
+
+let server: TestServer;
+test.beforeAll(async () => { server = await startTestServer(); });
+test.afterAll(async () => { await server?.close(); });
+
+const id = "11111111-2222-4333-8444-555555555555";
+const digest = "d".repeat(64);
+
+test("a copy starts from the files that were shown and changes the project only through Apply", async ({ page }) => {
+  const errors: string[] = [];
+  page.on("pageerror", error => errors.push(error.message));
+  const calls: [string, unknown][] = [];
+  let made = false;
+  let fingerprint = "first";
+  let attempts = 0;
+  await page.route(/\/api\//, async route => {
+    const request = route.request();
+    const url = new URL(request.url());
+    const remote = url.hostname.startsWith("sgt");
+    const body = request.method() === "POST" ? request.postDataJSON() : undefined;
+    const action = url.pathname.slice("/api/".length);
+    if (body && action !== "copies/preview") calls.push([`${remote ? "sgt" : "here"} ${action}`, body]);
+    const reply = (json: unknown, status = 200) => route.fulfill({ status, json, headers: { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "*" } });
+    if (request.method() === "OPTIONS") return reply({});
+    switch (action) {
+      case "machine": return reply({ machine: { origin: "https://optimusprime.example.ts.net" } });
+      case "discover": return reply({ peers: ["sgt", "optimusprime"].map(hostname => ({ hostname, url: `https://${hostname}.example.ts.net` })) });
+      case "projects": return reply({ projects: remote ? ["botwash", "edc"] : ["wolfpack"] });
+      case "copies/preview": return reply({ commit: "c", fingerprint, included: ["src/<img src=x onerror=alert(1)>.ts"], leftOut: [{ path: ".env.local", reason: "secret" }] });
+      case "copies/create":
+        if (body.fingerprint !== "second") { fingerprint = "second"; return reply({ error: "The project changed since the list was shown. Review the list again." }, 409); }
+        made = true;
+        return reply({ id, commit: "c", dependencies: "installed" });
+      case "copies": return reply({ copies: made ? [{ id, project: "botwash", from: "sgt", createdAt: 1 }] : [] });
+      case "copies/skills": return reply(body ? { ok: true } : { skills: [{ name: "tdd", description: "Tests first", usual: true }, { name: "docs", description: "<b>Docs</b>", usual: false }] });
+      case "copies/folder": return reply({ projectDir: "/x/work" });
+      case "create": return reply({ error: "Restricted Pi is unavailable." }, 503);
+      case "chatgpt": return reply(body.action === "models" ? { profile: "personal", models: ["gpt-test"] } : { id: "approval", model: "gpt-test" });
+      case "copies/review": return reply({ digest, unsupported: [], diffTruncated: false, diff: [
+        `diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n-old\n--- a/x\n same\r\n+<b>new</b>\n+ok();${" ".repeat(3000)}evil();\n+a\u3164b\u00a0c\n+crlf\r\n`,
+        "diff --git a/package.json b/package.json\n--- a/package.json\n+++ b/package.json\n@@ -1 +1 @@\n-1\n+2\n",
+        `diff --git b/src/long.ts b/src/long.ts\nnew file mode 100644\n@@ -0,0 +1,300 @@\n${"+line\n".repeat(300)}`,
+        "diff --git a/x.js b/x.js\nBinary files a/x.js and b/x.js differ\n"].join(""),
+        changes: [{ path: "src/a.ts", kind: "changed", runsAutomatically: false }, { path: "package.json", kind: "changed", runsAutomatically: true }, { path: "src/long.ts", kind: "added", runsAutomatically: false }, { path: "x.js", kind: "changed", runsAutomatically: false, hidden: true }] });
+      case "copies/apply": return reply(attempts++ ? { applied: 4, originals: "/home/me/.wolfpack/x/original" } : {});
+      default: return reply({ ok: true });
+    }
+  });
+  await page.goto(`${server.baseUrl}/copies.html`);
+  await page.getByLabel("Machine").selectOption("sgt");
+  await expect(page.getByLabel("Project")).toHaveValue("botwash");
+  const form = page.locator("#new");
+  await expect(form).toContainText("1 uncommitted file will be included");
+  // A file name is text, never markup.
+  await expect(form.getByText("src/<img src=x onerror=alert(1)>.ts")).toBeVisible();
+  await expect(form).toContainText(".env.local (looks like a secret)");
+  await form.getByText("Skills for Pi: tdd").click();
+  await form.getByRole("checkbox", { name: /docs/ }).check();
+  await expect(form.getByText("Skills for Pi: tdd, docs")).toBeVisible();
+  if (process.env.WOLFPACK_COPIES_SHOT) await page.screenshot({ path: `${process.env.WOLFPACK_COPIES_SHOT}-skills-${test.info().project.name}.png`, fullPage: true });
+  const start = page.getByRole("button", { name: "Start Pi in a copy" });
+  await start.click();
+  await expect(form.getByRole("status")).toContainText("Review the list again");
+  await expect(start).toBeEnabled();
+  await start.click();
+  await expect(form.getByRole("status")).toContainText("The copy is ready below, but Pi did not start");
+  expect(calls.filter(([name]) => name === "sgt copies/create").at(-1)?.[1]).toEqual({ project: "botwash", fingerprint: "second", machine: "optimusprime" });
+  expect(calls.filter(([name]) => name === "here copies/skills")).toEqual([["here copies/skills", { id, names: "tdd,docs" }]]);
+  expect(calls).toContainEqual(["here chatgpt", { action: "launch", copy: id, model: "gpt-test", confirm: true, profile: "personal" }]);
+  expect(calls).toContainEqual(["here create", { projectDir: "/x/work", cmd: "pi", restricted: true, chatgptApproval: "approval", sessionName: "botwash-copy-1111" }]);
+
+  await page.locator("#copies section").getByRole("link", { name: "Review changes" }).click();
+  await expect(page).toHaveURL(new RegExp(`review=${id}`));
+  await expect(page.getByRole("heading", { name: "botwash" })).toBeVisible();
+  // One section per file, risky ones first and open.
+  const changes = page.locator("details.change");
+  await expect(changes.locator(".name")).toHaveText(["package.json", "x.js", "src/a.ts", "src/long.ts"]);
+  await expect(changes.nth(0)).toContainText("can run by itself");
+  await expect(changes.nth(1)).toContainText("This file has binary content, which cannot be shown.");
+  await expect(changes.nth(2)).toContainText("+4 −2");
+  await expect(changes.nth(3)).not.toHaveAttribute("open");
+  // Nothing hides in markup, beside the visible area, in invisible characters, or behind a line that looks like a header.
+  const diff = changes.nth(2).locator(".diff");
+  await expect(diff).toContainText("+<b>new</b>");
+  await expect(diff).toContainText("+a<U+3164>b<U+00A0>c");
+  await expect(diff).toContainText("+crlf<U+000D>");
+  await expect(diff.locator(".del")).toHaveText(["-old\n", "--- a/x\n"]);
+  expect(await diff.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+  // The decision stays in view however long the changes are.
+  const apply = page.getByRole("button", { name: "Apply 4 files to botwash on sgt" });
+  await expect(apply).toBeInViewport();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  expect(await page.locator("main button, main a.button").evaluateAll(nodes => nodes.every(node => node.getBoundingClientRect().height >= 44))).toBe(true);
+  if (process.env.WOLFPACK_COPIES_SHOT) await page.screenshot({ path: `${process.env.WOLFPACK_COPIES_SHOT}-${test.info().project.name}.png` });
+  expect(calls.some(([name]) => name.endsWith("copies/apply"))).toBe(false);
+
+  // An incomplete answer is never shown as success.
+  await apply.click();
+  await expect(page.locator(".bar").getByRole("status")).toContainText("The answer was incomplete. Check the project on sgt before trying again.");
+  await apply.click();
+  await expect(page.locator("#page")).toContainText("Applied 4 files to botwash on sgt, as uncommitted changes. Nothing was committed or pushed.");
+  await expect(page.locator("#page")).toContainText("saved on sgt in /home/me/.wolfpack/x/original, until you discard this copy");
+  expect(calls.at(-1)).toEqual(["sgt copies/apply", { id, digest }]);
+  await expect(page.getByRole("button", { name: /^Apply/ })).toHaveCount(0);
+  page.once("dialog", dialog => void dialog.accept());
+  await page.getByRole("button", { name: "Discard" }).click();
+  await expect(page.getByRole("heading", { name: "Isolated copies" })).toBeVisible();
+  expect(calls.map(([name]) => name).filter(name => /discard|forget/.test(name))).toEqual(["here copies/discard", "sgt copies/forget", "here copies/discard"]);
+  expect(errors).toEqual([]);
+});
+
+test("the review follows Pi: it says when Pi is done, and never swaps what you are reading", async ({ page }) => {
+  let working = true;
+  let files = 0;
+  const session = () => ({ name: "app-copy", id: "s1", working });
+  await page.route(/\/api\//, async route => {
+    const action = new URL(route.request().url()).pathname.slice("/api/".length);
+    if (action === "copies") return route.fulfill({ json: { copies: [{ id, project: "app", createdAt: 1, session: session() }] } });
+    if (action === "copies/review") return route.fulfill({ json: { digest: String(files).repeat(64), unsupported: [], diffTruncated: false, appliedBefore: true,
+      changes: Array.from({ length: files }, (_, index) => ({ path: `f${index}.ts`, kind: "added", runsAutomatically: false })),
+      diff: Array.from({ length: files }, (_, index) => `diff --git b/f${index}.ts b/f${index}.ts\nnew file mode 100644\n@@ -0,0 +1 @@\n+${index}\n`).join("") } });
+    if (action === "copies/apply") return route.fulfill({ json: { applied: files } });
+    return route.fulfill({ status: 404, json: {} });
+  });
+  await page.goto(`${server.baseUrl}/copies.html?review=${id}`);
+  const state = page.locator(".state");
+  await expect(state).toHaveText("Pi is still working");
+  await expect(page.locator("#page")).toContainText("Nothing new since your last Apply.");
+  await expect(page.getByRole("button", { name: /^Apply/ })).toHaveCount(0);
+  files = 1; working = false;
+  await expect(state).toHaveText("Pi is waiting for you", { timeout: 8000 });
+  await expect(page.getByRole("button", { name: "Apply 1 file to app" })).toBeVisible();
+  working = true;
+  await expect(state).toHaveText("Pi is still working", { timeout: 8000 });
+  files = 2; working = false;
+  await expect(page.locator(".bar")).toContainText("Pi has worked since you opened this.", { timeout: 8000 });
+  await expect(page.getByRole("button", { name: "Apply 1 file to app" })).toBeVisible();
+  await page.getByRole("button", { name: "Show the latest changes" }).click();
+  await expect(page.getByRole("button", { name: "Apply 2 files to app" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "← Pi" })).toHaveAttribute("href", "/?session=app-copy&sessionId=s1&machine=local");
+  // After Apply the work goes on, and only what is new comes up.
+  await page.getByRole("button", { name: "Apply 2 files to app" }).click();
+  await expect(page.locator("#page")).toContainText("The next review shows only what is new.");
+  await expect(page.getByRole("button", { name: /^Apply/ })).toHaveCount(0);
+  working = true;
+  await expect(state).toHaveText("Pi is still working", { timeout: 8000 });
+  files = 0; working = false;
+  await expect(page.locator("#page")).toContainText("Nothing new since your last Apply.", { timeout: 8000 });
+});
+
+test("what Pi asks for is shown with its reason and answered in one place", async ({ page }, info) => {
+  let ask: object | undefined = { id: "a1", kind: "package", name: "@scope/zod", version: "4.1.0", reason: "<b>validate</b> input", state: "waiting" };
+  const answers: unknown[] = [];
+  await page.route(/\/api\/copies/, route => {
+    const action = new URL(route.request().url()).pathname.slice("/api/".length);
+    if (action === "copies/answer") { answers.push(route.request().postDataJSON()); ask = undefined; return route.fulfill({ json: { state: "done" } }); }
+    if (action === "copies/review") return route.fulfill({ json: { digest: "d", unsupported: [], diff: "", diffTruncated: false, changes: [] } });
+    return route.fulfill({ json: { copies: [{ id, project: "app", createdAt: 1, ask, session: { name: "test-project", id: "s", working: true } }] } });
+  });
+  if (info.project.name === "desktop") {
+    await page.goto(server.baseUrl);
+    await page.locator('#session-list [data-action="open-session"][data-session="test-project"]').first().click();
+  } else {
+    await page.goto(server.baseUrl);
+    const link = page.locator("header [data-copy-review]");
+    await expect(link).toHaveText("Pi asks", { timeout: 8000 });
+    await link.click();
+    await expect(page.locator(".state")).toHaveText("Pi waits for your answer");
+  }
+  const box = page.locator(".ask");
+  await expect(box).toContainText("Pi asks for the package @scope/zod 4.1.0 “<b>validate</b> input”", { timeout: 8000 });
+  await expect(box.getByRole("link", { name: "See it on npm" })).toHaveAttribute("href", "https://www.npmjs.com/package/%40scope/zod");
+  if (process.env.WOLFPACK_COPIES_SHOT) await page.screenshot({ path: `${process.env.WOLFPACK_COPIES_SHOT}-ask-${info.project.name}.png` });
+  await box.getByRole("button", { name: "Allow" }).click();
+  await expect(box.getByRole("status")).toHaveText("Done. Pi continues.");
+  await expect(box.getByRole("button")).toHaveCount(0);
+  expect(answers).toEqual([{ id, ask: "a1", answer: "allow" }]);
+  await page.waitForTimeout(4500);
+  await expect(box.getByRole("status")).toHaveText("Done. Pi continues.");
+});
+
+test("a web page request shows the whole address and where it goes", async ({ page }) => {
+  const address = `https://docs.example.com/guide?q=${"long".repeat(60)}end`;
+  await page.route(/\/api\/copies/, route => route.fulfill({ json: route.request().url().endsWith("/review") ? { digest: "d", unsupported: [], diff: "", diffTruncated: false, changes: [] }
+    : { copies: [{ id, project: "app", createdAt: 1, ask: { id: "p", kind: "page", name: address, reason: "read the API", state: "waiting" }, session: { name: "x", id: "s", working: true } }] } }));
+  await page.goto(`${server.baseUrl}/copies.html?review=${id}`);
+  await expect(page.locator(".ask")).toContainText(`Pi asks to open ${address} “read the API” This address is sent to docs.example.com. Check that it holds nothing private.`);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+});
+
+test("a copy that cannot be discarded yet keeps its saved originals", async ({ page }) => {
+  const calls: string[] = [];
+  await page.route(/\/api\/copies/, route => {
+    const action = new URL(route.request().url()).pathname.slice("/api/copies".length);
+    if (action === "/discard" || action === "/forget") calls.push(action);
+    if (action === "/discard") return route.fulfill({ status: 409, json: { error: "Stop this copy's session before discarding it." } });
+    if (action === "/review") return route.fulfill({ json: { digest: "d", unsupported: [], diff: "", diffTruncated: false, changes: [] } });
+    return route.fulfill({ json: action === "/skills" ? { skills: [] } : { copies: [{ id, project: "app", createdAt: 1 }] } });
+  });
+  page.on("dialog", dialog => void dialog.accept());
+  await page.goto(`${server.baseUrl}/copies.html?review=${id}`);
+  await page.getByRole("button", { name: "Discard" }).click();
+  await expect(page.locator(".bar")).toContainText("Stop this copy's session before discarding it.");
+  expect(calls).toEqual(["/discard"]);
+});
+
+test("the terminal app shows a Review link that turns green when Pi waits", async ({ page }) => {
+  let copies: object[] = [];
+  await page.route("**/api/copies", route => route.fulfill({ json: { copies } }));
+  await page.goto(server.baseUrl);
+  // A collapsed sidebar is off screen but still counts as visible, so pick by position.
+  const link = page.locator("[data-copy-review]:visible").first();
+  await expect(page.locator("[data-copy-review]:visible")).toHaveCount(0);
+  copies = [{ id, project: "app", createdAt: 1, session: { name: "x", id: "s", working: true } }];
+  await expect(link).toHaveText("Pi is working", { timeout: 8000 });
+  copies = [{ id, project: "app", createdAt: 1, session: { name: "x", id: "s", working: false } }];
+  await expect(link).toHaveText("Review", { timeout: 8000 });
+  await expect(link).toHaveClass(/waiting/);
+  await expect(link).toHaveAttribute("href", `/copies.html?review=${id}`);
+  expect(await page.locator("[data-copy-review]:visible").evaluateAll(nodes => nodes.some(node => {
+    const { left, right, top, bottom } = node.getBoundingClientRect();
+    const at = document.elementFromPoint((left + right) / 2, (top + bottom) / 2);
+    return left >= 0 && right <= innerWidth && at === node;
+  }))).toBe(true);
+  if (process.env.WOLFPACK_COPIES_SHOT) await page.screenshot({ path: `${process.env.WOLFPACK_COPIES_SHOT}-app-${test.info().project.name}.png` });
+});
+
+test("a copy's own terminal carries the way to its review; other terminals do not", async ({ page }, info) => {
+  let working = true;
+  await page.route("**/api/copies", route => route.fulfill({ json: { copies: [{ id, project: "app", createdAt: 1, session: { name: "test-project", id: "s", working } }] } }));
+  await page.goto(server.baseUrl);
+  await page.locator('#session-list [data-action="open-session"][data-session="test-project"]').first().click();
+  if (info.project.name !== "desktop") {
+    // On a phone the header above the terminal has it.
+    await expect(page.locator("header [data-copy-review]")).toBeInViewport({ timeout: 8000 });
+    await expect(page.locator("#copy-bar")).toBeHidden();
+    return;
+  }
+  const bar = page.locator("#copy-bar");
+  await expect(bar).toContainText("Isolated copy of app · Pi is working", { timeout: 8000 });
+  working = false;
+  await expect(bar).toContainText("Pi is waiting for you", { timeout: 8000 });
+  const link = bar.getByRole("link", { name: "Review changes" });
+  await expect(link).toHaveAttribute("href", `/copies.html?review=${id}`);
+  // Above the terminal, not on top of it.
+  const [above, terminal] = [await bar.boundingBox(), await page.locator("#desktop-terminal-container, #desktop-grid-container").filter({ visible: true }).first().boundingBox()];
+  expect(above!.y + above!.height).toBeLessThanOrEqual(terminal!.y + 1);
+  await page.locator('#sidebar-session-list [data-action="open-session"][data-session="another-project"]').click();
+  await expect(bar).toBeHidden();
+  await page.locator('#sidebar-session-list [data-action="open-session"][data-session="test-project"]').click();
+  await expect(bar).toBeVisible({ timeout: 1500 });
+  // Most needed without the sidebar, whose list the app then empties.
+  await page.locator("#sidebar-collapse-btn").click();
+  await expect(page.locator("#desktop-sidebar")).toHaveClass(/collapsed/);
+  await page.waitForTimeout(4500);
+  await expect(link).toBeInViewport();
+});
+
+test("late answers cannot change the choice on screen, and a launch uses what was chosen at Start", async ({ page }) => {
+  const calls: any[] = [];
+  const held: Record<string, () => void> = {};
+  let slowLaunch = false;
+  const hold = (name: string) => new Promise<void>(done => { held[name] = done; });
+  await page.route(/\/api\//, async route => {
+    const request = route.request();
+    const { hostname, pathname } = new URL(request.url());
+    const body = request.method() === "POST" ? request.postDataJSON() : undefined;
+    const reply = (json: unknown, status = 200) => route.fulfill({ status, json, headers: { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "*" } });
+    if (request.method() === "OPTIONS") return reply({});
+    if (body) calls.push(body);
+    switch (pathname.slice("/api/".length)) {
+      case "machine": return reply({ machine: { origin: "https://optimusprime.example.ts.net" } });
+      case "discover": return reply({ peers: ["slow", "empty"].map(name => ({ hostname: name, url: `https://${name}.example.ts.net` })) });
+      case "projects":
+        if (hostname.startsWith("slow")) await hold("projects");
+        return reply({ projects: hostname.startsWith("slow") ? ["late"] : hostname.startsWith("empty") ? [] : ["app", "other"] });
+      case "copies/preview": return reply({ commit: "c", fingerprint: body.project, included: ["x\u202Etxt.exe"], leftOut: [] });
+      case "copies/create": await hold("create"); return reply({ id, commit: "c", dependencies: "installed" });
+      case "copies": return reply({ copies: [{ id, project: "app", createdAt: 1 }] });
+      case "copies/folder": return reply({ projectDir: "/x/work" });
+      case "create": return reply({ error: "stop here" }, 503);
+      case "chatgpt": if (body.action === "models") { await hold("models"); return reply({ profile: "personal", models: ["first", "second"] }); } if (slowLaunch) await hold("launch"); return reply({ id: "approval" });
+      default: return reply({ ok: true });
+    }
+  });
+  await page.goto(`${server.baseUrl}/copies.html`);
+  const start = page.getByRole("button", { name: "Start Pi in a copy" });
+  const again = page.getByRole("button", { name: "Start Pi", exact: true });
+  await expect(page.locator("#sent")).toContainText("x<U+202E>txt.exe");
+  await expect(again).toBeDisabled();
+  await expect(start).toBeDisabled();
+  held.models!();
+  await expect(again).toBeEnabled();
+  await page.getByLabel("Machine").selectOption("slow");
+  await expect.poll(() => Boolean(held.projects)).toBe(true);
+  await expect(start).toBeDisabled();
+  await page.getByLabel("Machine").selectOption("empty");
+  await expect(page.locator("#sent")).toHaveText("No projects on this machine.");
+  held.projects!();
+  await page.waitForTimeout(150);
+  await expect(page.locator("#project option")).toHaveCount(0);
+  await expect(start).toBeDisabled();
+  await page.getByLabel("Machine").selectOption("");
+  await start.click();
+  await expect.poll(() => Boolean(held.create)).toBe(true);
+  await page.getByLabel("ChatGPT model").selectOption("second");
+  await page.getByLabel("Project").selectOption("other");
+  await expect.poll(() => calls.at(-1)).toEqual({ project: "other" });
+  await expect(start).toBeDisabled();
+  await expect(again).toBeDisabled();
+  held.create!();
+  await expect(page.locator("#new-status")).toContainText("stop here");
+  expect(calls.find(call => call.action === "launch")).toEqual({ action: "launch", copy: id, model: "first", confirm: true, profile: "personal" });
+  expect(calls.find(call => call.cmd === "pi").sessionName).toBe("app-copy-1111");
+  await expect(start).toBeEnabled();
+
+  // A failed launch while another machine's list is loading does not lose that list.
+  delete held.create; delete held.projects;
+  await start.click();
+  await expect.poll(() => Boolean(held.create)).toBe(true);
+  await page.getByLabel("Machine").selectOption("slow");
+  await expect.poll(() => Boolean(held.projects)).toBe(true);
+  held.create!();
+  await expect(page.locator("#new-status")).toContainText("stop here");
+  held.projects!();
+  await expect(page.getByLabel("Project")).toHaveValue("late");
+  await expect(start).toBeEnabled();
+
+  // Starting Pi in an existing copy also blocks every other start until it ends.
+  await page.getByLabel("Machine").selectOption("");
+  await expect(start).toBeEnabled();
+  delete held.launch;
+  slowLaunch = true;
+  const launches = () => calls.filter(call => call.action === "launch").length;
+  const before = launches();
+  await again.click();
+  await expect.poll(() => Boolean(held.launch)).toBe(true);
+  await page.getByLabel("Project").selectOption("other");
+  await expect.poll(() => calls.at(-1)).toEqual({ project: "other" });
+  await expect(again).toBeDisabled();
+  await expect(start).toBeDisabled();
+  held.launch!();
+  await expect(again).toBeEnabled();
+  expect(launches()).toBe(before + 1);
+});
+
+/** The terminal app and the copies page on one server, with this project picked in the picker. */
+async function pickerRoutes(page: Page, { copies = true, name = "app-2" } = {}): Promise<Record<string, unknown>[]> {
+  const calls: Record<string, unknown>[] = [];
+  await page.route(/\/api\/(next-session-name|projects|directories|copies|chatgpt|create|machine|discover)/, async route => {
+    const request = route.request();
+    const { hostname, pathname } = new URL(request.url());
+    const remote = hostname.startsWith("sgt");
+    const body = request.method() === "POST" ? request.postDataJSON() : undefined;
+    const reply = (json: unknown, status = 200) => route.fulfill({ status, json, headers: { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "*" } });
+    if (request.method() === "OPTIONS") return reply({});
+    const action = pathname.slice("/api/".length);
+    if (body) calls.push({ action, remote, ...body });
+    switch (action) {
+      case "next-session-name": return reply({ name });
+      case "projects": return reply({ projects: remote ? ["other", "far"] : ["first", "app"] });
+      case "directories": return reply({ current: "/srv/work/my app", home: "/srv", parent: "/srv/work", directories: [], truncated: false });
+      case "machine": return reply({ machine: { origin: "https://optimusprime.example.ts.net" } });
+      case "discover": return reply({ peers: [{ hostname: "sgt", url: "https://sgt.example.ts.net" }] });
+      case "copies/preview": return reply({ commit: "c", fingerprint: "f", included: [], leftOut: [] });
+      case "copies/create": return reply({ id, commit: "c", dependencies: "installed" });
+      case "copies/folder": return reply({ projectDir: "/x/work" });
+      case "copies/skills": return reply({ skills: [] });
+      case "copies": return reply({ copies: [], available: copies });
+      case "create": return reply({ error: "stop here" }, 503);
+      case "chatgpt": return reply(body?.action === "models" ? { profile: "personal", models: ["gpt-test"] } : { id: "approval" });
+      default: return reply({ ok: true });
+    }
+  });
+  return calls;
+}
+const openPicker = async (page: Page) => {
+  await page.goto(server.baseUrl);
+  await page.locator('.machine-add-btn[data-machine=""]:visible').first().click();
+};
+
+test("the new session page offers an isolated copy and keeps the choices, there and back", async ({ page }) => {
+  const calls = await pickerRoutes(page);
+  await openPicker(page);
+  await page.locator('#project-list [data-project="app"]').click();
+  const card = page.locator("#agent-list").getByRole("link", { name: /Pi · Isolated copy/ });
+  await expect(card).toContainText("Works in a private copy. Your project changes only when you apply.");
+  await expect(card).toHaveCount(1);
+  expect(await card.evaluate(node => { const { height } = node.getBoundingClientRect(); return height >= 44 && getComputedStyle(node).textDecorationLine === "none"; })).toBe(true);
+  if (process.env.WOLFPACK_COPIES_SHOT) await page.screenshot({ path: `${process.env.WOLFPACK_COPIES_SHOT}-picker-${test.info().project.name}.png` });
+  await page.locator("#session-name-input").fill("fix-login");
+  await card.click();
+
+  await expect(page).toHaveURL(/copies\.html/);
+  await expect(page.getByLabel("Project")).toHaveValue("app");
+  await expect(page.getByLabel("Session name")).toHaveValue("fix-login");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  if (process.env.WOLFPACK_COPIES_SHOT) await page.screenshot({ path: `${process.env.WOLFPACK_COPIES_SHOT}-form-${test.info().project.name}.png` });
+  await page.getByRole("button", { name: "Start Pi in a copy" }).click();
+  await expect(page.locator("#new-status")).toContainText("stop here");
+  expect(calls.find(call => call.action === "copies/create")).toMatchObject({ project: "app" });
+  expect(calls.find(call => call.action === "create")).toMatchObject({ sessionName: "fix-login" });
+
+  await page.getByRole("link", { name: "← New session" }).click();
+  await expect(page.locator("#agent-view")).toHaveJSProperty("inert", false);
+  await expect(card).toHaveCount(1);
+  await expect(page.locator("#session-name-input")).toHaveValue("fix-login");
+  // Reloading does not jump there again, and Back leads to a filled project list.
+  expect(new URL(page.url()).hash).toBe("");
+  await page.getByRole("button", { name: "← Back" }).filter({ visible: true }).click();
+  await expect(page.locator('#project-list [data-project="first"]')).toBeVisible();
+});
+
+test("an isolated copy can be made of a browsed folder and of another machine's project", async ({ page }) => {
+  const calls = await pickerRoutes(page);
+  await page.goto(`${server.baseUrl}/copies.html?${new URLSearchParams({ project: "my app", projectDir: "/srv/work/my app", name: "my-app" })}`);
+  await expect(page.getByLabel("Project")).toHaveValue("/srv/work/my app");
+  await page.getByRole("button", { name: "Start Pi in a copy" }).click();
+  await expect(page.locator("#new-status")).toContainText("stop here");
+  for (const action of ["copies/preview", "copies/create"]) {
+    const call = calls.find(candidate => candidate.action === action)!;
+    expect([call.projectDir, "project" in call]).toEqual(["/srv/work/my app", false]);
+  }
+  await page.getByRole("link", { name: "← New session" }).click();
+  await expect(page.locator("#agent-list").getByRole("link", { name: /Isolated copy/ })).toHaveAttribute("href", /projectDir=%2Fsrv%2Fwork%2Fmy\+app/);
+
+  await page.goto(`${server.baseUrl}/copies.html?${new URLSearchParams({ machine: "https://sgt.example.ts.net", project: "far" })}`);
+  await expect(page.getByLabel("Machine")).toHaveValue("sgt");
+  await expect(page.getByLabel("Project")).toHaveValue("far");
+  await expect(page.getByRole("button", { name: "Start Pi in a copy" })).toBeEnabled();
+  expect(calls.at(-1)).toMatchObject({ remote: true, project: "far" });
+  // A machine or project that is gone is said, never replaced by another one.
+  await page.goto(`${server.baseUrl}/copies.html?${new URLSearchParams({ project: "gone" })}`);
+  await expect(page.locator("#sent")).toContainText("gone is not in the list. Choose a project.");
+  await expect(page.getByRole("button", { name: "Start Pi in a copy" })).toBeDisabled();
+  await page.goto(`${server.baseUrl}/copies.html?${new URLSearchParams({ machine: "https://away.example.ts.net", project: "app" })}`);
+  await expect(page.locator("#sent")).toContainText("away is not reachable");
+  await expect(page.getByRole("button", { name: "Start Pi in a copy" })).toBeDisabled();
+});
+
+test("the picker offers no isolated copy where there is none, or for a project that does not exist yet", async ({ page }) => {
+  await pickerRoutes(page, { copies: false });
+  await openPicker(page);
+  await page.locator('#project-list [data-project="app"]').click();
+  await expect(page.locator('#agent-list [data-command="pi"]')).toBeVisible();
+  await expect(page.locator("#agent-list").getByRole("link")).toHaveCount(0);
+
+  await pickerRoutes(page);
+  const copies = page.waitForResponse("**/api/copies");
+  await openPicker(page);
+  await copies;
+  await page.getByRole("button", { name: /Create project/ }).filter({ visible: true }).first().click();
+  await page.locator("#new-project-create-name").fill("brand-new");
+  await page.locator("#new-project-create").click();
+  await expect(page.locator('#agent-list [data-command="pi"]')).toBeVisible();
+  await expect(page.locator("#agent-list").getByRole("link")).toHaveCount(0);
+  // Pi turned off in Settings.
+  await page.route("**/api/settings", route => route.fulfill({ json: { effective: { cmds: ["shell"], agentCmd: "shell" } } }));
+  await openPicker(page);
+  await page.locator('#project-list [data-project="app"]').click();
+  await expect(page.locator('#agent-list [data-command="shell"]')).toBeVisible();
+  await page.waitForTimeout(300);
+  await expect(page.locator("#agent-list").getByRole("link")).toHaveCount(0);
+});
+
+test("coming back to another machine's project waits until that machine is found", async ({ page }) => {
+  await pickerRoutes(page);
+  const machine = "https://sgt.example.ts.net";
+  await page.goto(`${server.baseUrl}/#new-session?${new URLSearchParams({ machine, project: "far", name: "kept" })}`);
+  await page.waitForTimeout(500);
+  await expect(page.locator("#agent-view")).toHaveJSProperty("inert", true);
+  // As the app draws it once discovery has verified the machine.
+  await page.evaluate(address => {
+    const seen: unknown[] = (window as any).restored = [];
+    document.addEventListener("restore-picker", event => { seen.push((event as CustomEvent).detail); });
+    const button = document.createElement("button");
+    button.className = "machine-add-btn";
+    button.dataset.machine = address;
+    document.body.append(button);
+  }, machine);
+  await expect.poll(() => page.evaluate(() => (window as any).restored)).toEqual([
+    { projectMachine: machine, selectedProject: "far", selectedProjectDir: "", isNewProject: false, newProjectParent: "" },
+  ]);
+  await expect(page.locator("#session-name-input")).toHaveValue("kept");
+});

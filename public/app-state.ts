@@ -536,7 +536,11 @@ export const state = {
   peerHealth: {} as Record<string, { failures: number }>,
 };
 
-export function setState(patch) { Object.assign(state, patch); }
+export function setState(patch) {
+  Object.assign(state, patch);
+  // For copy-review.ts, a script of its own: this machine's open session, or empty.
+  document.body.dataset.session = state.currentMachine ? "" : state.currentSession || "";
+}
 
 // Detect OS-level notification permission revoke. Browser permission can be
 // toggled from the URL bar / system settings without the page knowing —

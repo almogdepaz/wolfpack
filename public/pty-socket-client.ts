@@ -105,6 +105,7 @@ export type PtySocketSendData = string | Blob | ArrayBuffer | ArrayBufferView<Ar
 
 export interface PtySocketClientOpts {
   readonly session: string;
+  readonly sessionId?: string;
   readonly machine?: string;
   readonly resetPty?: boolean;
   readonly prefillMode?: LayoutStablePrefillMode;
@@ -138,6 +139,7 @@ export interface PtySocketClientOpts {
 export interface BuildPtyWebSocketUrlOptions {
   readonly origin: string;
   readonly session: string;
+  readonly sessionId?: string;
   readonly ticket?: string;
   readonly reset?: boolean;
 }
@@ -146,6 +148,7 @@ export function buildPtyWebSocketUrl(options: BuildPtyWebSocketUrlOptions): stri
   const target = new URL("/ws/pty", options.origin);
   target.protocol = target.protocol === "https:" ? "wss:" : "ws:";
   target.searchParams.set("session", options.session);
+  if (options.sessionId) target.searchParams.set("sessionId", options.sessionId);
   if (options.ticket) target.searchParams.set("ticket", options.ticket);
   if (options.reset) target.searchParams.set("reset", "1");
   return target.href;
@@ -287,7 +290,7 @@ export function createPtySocketClient(
     const origin = opts.machine ? dependencies.resolveReadyMachineOrigin(opts.machine) : location.origin;
     if (!origin) return { kind: "unavailable" };
     const reset = consumeReset;
-    const url = buildPtyWebSocketUrl({ origin, session: opts.session, ticket, reset });
+    const url = buildPtyWebSocketUrl({ origin, session: opts.session, sessionId: opts.sessionId, ticket, reset });
     consumeReset = false;
     return { kind: "available", url };
   }

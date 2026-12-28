@@ -36,6 +36,7 @@ export interface ParentSessionIdentity {
 }
 
 export interface SessionIdentity {
+  restricted?: true;
   schemaVersion: typeof SESSION_IDENTITY_SCHEMA_VERSION;
   wolfpackSessionId: string;
   wolfpackSessionName: string;
@@ -49,6 +50,7 @@ export interface SessionIdentity {
 }
 
 export interface PublicSessionIdentity {
+  restricted?: true;
   wolfpackSessionId: string;
   wolfpackSessionName: string;
   projectPath: string;
@@ -66,6 +68,7 @@ export interface PublicSessionIdentity {
 }
 
 export interface CaptureSessionIdentityInput {
+  restricted?: true;
   wolfpackSessionId: string;
   wolfpackSessionName: string;
   projectPath: string;
@@ -151,6 +154,7 @@ export function toPublicSessionIdentity(identity: SessionIdentity): PublicSessio
     wolfpackSessionName: identity.wolfpackSessionName,
     projectPath: identity.projectPath,
     agentKind: identity.agentKind,
+    ...(identity.restricted && { restricted: identity.restricted }),
     createdAt: identity.createdAt,
     restoredAt: identity.restoredAt,
     updatedAt: identity.updatedAt,
@@ -197,6 +201,7 @@ export class SessionIdentityStore {
       wolfpackSessionName: input.wolfpackSessionName,
       projectPath: input.projectPath,
       agentKind: input.agentKind || existing?.agentKind || CUSTOM_AGENT_KIND,
+      ...(input.restricted && { restricted: input.restricted }),
       createdAt: existing?.createdAt ?? now,
       restoredAt: existing ? now : undefined,
       updatedAt: now,
@@ -214,6 +219,7 @@ export class SessionIdentityStore {
     wolfpackSessionName: string;
     projectPath: string;
     agentKind?: AgentKind | string;
+    restricted?: true;
     externalAgent?: CaptureSessionIdentityInput["externalAgent"];
     parentSession?: ParentSessionIdentity;
   }>, now: Date = new Date()): SessionIdentity[] {
@@ -238,6 +244,7 @@ export class SessionIdentityStore {
         wolfpackSessionName: session.wolfpackSessionName,
         projectPath: session.projectPath,
         agentKind: session.agentKind ?? existing?.agentKind ?? CUSTOM_AGENT_KIND,
+        ...(session.restricted && { restricted: session.restricted }),
         createdAt: existing?.createdAt ?? restoredAt,
         restoredAt: existing?.restoredAt ?? restoredAt,
         updatedAt: existing?.updatedAt ?? restoredAt,
@@ -327,6 +334,7 @@ function isSessionIdentity(value: unknown): value is SessionIdentity {
     && typeof obj.wolfpackSessionName === "string"
     && typeof obj.projectPath === "string"
     && typeof obj.agentKind === "string"
+    && (obj.restricted === undefined || obj.restricted === true)
     && typeof obj.createdAt === "string"
     && typeof obj.updatedAt === "string"
     && (obj.parentSession === undefined || isParentSessionIdentity(obj.parentSession));

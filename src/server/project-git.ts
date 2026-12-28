@@ -1,3 +1,4 @@
+import { isInsideCopies } from "./copy-location.ts";
 import { execFile } from "node:child_process";
 import { isAbsolute } from "node:path";
 
@@ -20,8 +21,10 @@ export interface ProjectGitOptions {
  */
 export async function openProjectGit(projectPath: string, options: ProjectGitOptions): Promise<(args: string[]) => Promise<ProjectGitResult>> {
   if (!isAbsolute(projectPath) || projectPath.includes("\0")) throw new Error("invalid project directory");
+  // The agent of an isolated copy controls that copy's Git config and metadata.
+  if (isInsideCopies(projectPath)) throw new Error("Git is unavailable for isolated copies on this host");
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
-  Object.assign(env, { GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0", LC_ALL: "C" });
+  Object.assign(env, { GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_OPTIONAL_LOCKS: "0", GIT_NO_LAZY_FETCH: "1", GIT_TERMINAL_PROMPT: "0", LC_ALL: "C" });
   const deadline = performance.now() + TIMEOUT_MS;
   const base = ["--no-pager", "--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "-c", "core.hooksPath=/dev/null", "-C", projectPath];
   const run = (args: string[], maxBuffer: number, allowOverflow: boolean): Promise<ProjectGitResult> => new Promise((resolve, reject) => {

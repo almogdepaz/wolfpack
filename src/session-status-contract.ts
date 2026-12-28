@@ -33,6 +33,7 @@ export type SessionInspectionResult =
     readonly sessionId: string;
     readonly projectPath: string;
     readonly harness: string;
+    readonly restricted?: true;
     readonly alive: boolean;
     readonly parentSession?: {
       readonly session: string;

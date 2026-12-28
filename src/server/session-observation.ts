@@ -640,7 +640,9 @@ export function createSessionObservation(context: ServerContext, cacheTtlMs = 50
       shouldSampleRenderedState
         ? renderedActivitySample(backend, sessionKey, name, outputSequence)
         : undefined,
-      identity?.projectPath ? readLocalStatusManifest(identity.projectPath) : undefined,
+      // A restricted process can replace files in the live project. Do not
+      // open its manifest on the host; the broker still reports OSC status.
+      identity?.projectPath && !identity.restricted ? readLocalStatusManifest(identity.projectPath) : undefined,
     ]);
     if (!ownsObservationAuthority(authority)) return undefined;
     const currentRendered = sample === undefined ? previousFingerprint?.rendered : sample.rendered;

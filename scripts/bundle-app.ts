@@ -19,9 +19,9 @@ const ENTRY = join(ROOT, "public", "app.ts");
 const OUT_PATH = join(ROOT, "public", "app.bundle.js");
 
 /** The canonical bytes, also used by owned browser fixtures; no public-file writes. */
-export async function buildAppBundle(): Promise<string> {
+export async function buildAppBundle(entry = ENTRY): Promise<string> {
   const result = await Bun.build({
-    entrypoints: [ENTRY],
+    entrypoints: [entry],
     target: "browser",
     format: "iife",
     // IIFE identifiers are private; public property names and window hooks remain.
@@ -68,4 +68,8 @@ if (import.meta.main) {
   writeFileSync(OUT_PATH, bundle);
   const sizeKB = (Buffer.byteLength(bundle) / 1024).toFixed(1);
   console.log(`bundled app → ${OUT_PATH} (${sizeKB} KB)`);
+  // The copies page, its header link and the ChatGPT settings panel load apart from the terminal app.
+  for (const name of ["copies", "copy-review", "chatgpt-settings"]) {
+    writeFileSync(join(ROOT, "public", `${name}.bundle.js`), await buildAppBundle(join(ROOT, "public", `${name}.ts`)));
+  }
 }

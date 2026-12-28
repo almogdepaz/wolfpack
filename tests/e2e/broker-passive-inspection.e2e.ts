@@ -102,7 +102,10 @@ test.beforeAll(async () => {
   if (skipIfNoBroker.condition) return;
   projectRoot = realpathSync(mkdtempSync(join(tmpdir(), "wp-passive-inspection-")));
   mkdirSync(join(projectRoot, PROJECT_NAME));
-  server = await start({ envOverrides: { WOLFPACK_DEV_DIR: projectRoot, WOLFPACK_PORT: "0" } });
+  // The operator's installed widgets would load late and resize the terminal under test.
+  const home = join(projectRoot, ".home");
+  mkdirSync(home);
+  server = await start({ envOverrides: { HOME: home, ZDOTDIR: home, SHELL: "/bin/sh", WOLFPACK_DEV_DIR: projectRoot, WOLFPACK_PORT: "0" } });
 });
 
 test.afterAll(async () => {

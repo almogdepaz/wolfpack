@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { closeSync, constants, fstatSync, openSync, readSync, realpathSync, lstatSync } from "node:fs";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { isInsideCopies } from "../server/copy-location.js";
 
 export const MAX_CONTINUATION_ARTIFACT_BYTES = 16 * 1024 * 1024;
 
@@ -12,6 +13,11 @@ function contained(root: string, path: string): boolean {
 export function canonicalContinuationArtifactPath(path: string): string {
   if (!isAbsolute(path)) throw new Error("continuation artifact must be an absolute path");
   return resolve(realpathSync(dirname(path)), relative(dirname(path), path));
+}
+/** An agent in the sandbox wrote everything there. The file may not exist yet, so a path is also taken literally. */
+export function referencesIsolatedCopy(path: string): boolean {
+  if (isInsideCopies(path)) return true;
+  try { return isInsideCopies(canonicalContinuationArtifactPath(path)); } catch { return false; }
 }
 export function digestContinuationArtifact(path: string, projectDirectories: readonly string[]): string {
   return inspectContinuationArtifact(path, projectDirectories).digest;
@@ -37,6 +43,8 @@ export function readContinuationReport(path: string, roots: readonly string[], d
 function inspect(path: string, projectDirectories: readonly string[], chunks?: Buffer[]) {
   const limit = chunks ? MAX_REPORT_BYTES : MAX_CONTINUATION_ARTIFACT_BYTES;
   const canonicalPath = canonicalContinuationArtifactPath(path);
+  // The projects folder itself can be an authorized project, and copies live below it.
+  if (isInsideCopies(canonicalPath)) throw new Error("continuation artifact must not be inside an isolated copy");
   if (!projectDirectories.some(project => contained(realpathSync(project), canonicalPath))) {
     throw new Error("continuation artifact must be inside an authorized project");
   }

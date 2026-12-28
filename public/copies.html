@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#0a0a0a" />
+    <link rel="icon" type="image/svg+xml" href="/wolfpack-icon.svg" />
+    <title>Isolated copies · Wolfpack</title>
+    <link rel="stylesheet" href="/styles.css?v=__WOLFPACK_ASSET_VERSION__" />
+    <style>
+      html, body { height: auto; min-height: 100%; overflow: visible; position: static; }
+      main { max-width: 760px; margin: 0 auto; padding: 20px 16px 64px; font-size: 15px; line-height: 1.5; color: var(--text, #e6ece8); }
+      main h1 { font-size: 22px; margin: 12px 0 4px; } main h2 { font-size: 17px; margin: 0 0 8px; }
+      main p { margin: 6px 0; } .soft { color: var(--text-dim, #a3afa7); } .warn { color: var(--attn); }
+      .box { border: 1px solid var(--border); border-radius: var(--r-card); background: var(--bg-surface); padding: 16px; margin: 16px 0; }
+      .box label { display: block; margin: 12px 0 4px; } .box select, .box #name { width: 100%; box-sizing: border-box; min-height: 44px; font-size: 16px; background: var(--bg-inset); color: inherit; border: 1px solid var(--border-input); border-radius: var(--r-control); padding: 0 10px; }
+      [hidden] { display: none !important; }
+      .top { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+      .state { display: inline-flex; align-items: center; gap: 8px; } .state::before { content: ""; width: 9px; height: 9px; border-radius: 50%; background: var(--text-dim, #a3afa7); }
+      .state.working::before { background: var(--attn); } .state.waiting::before { background: var(--accent); }
+      details.change { border: 1px solid var(--border); border-radius: var(--r-card); background: var(--bg-surface); margin: 10px 0; overflow: hidden; }
+      details.change > summary { min-height: 44px; padding: 10px 14px; cursor: pointer; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; list-style: none; } details.change > summary::-webkit-details-marker { display: none; }
+      details.change .name { font: 600 14px ui-monospace, Menlo, monospace; overflow-wrap: anywhere; flex: 1 1 200px; } details.change .diff { border-radius: 0; max-height: none; margin: 0; }
+      .badge { font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 99px; background: var(--bg-elevated); } .badge.warn { background: var(--attn-tint); }
+      .plus { color: var(--accent); } .minus { color: #ff8a80; }
+      .ask { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; border: 1px solid var(--attn-line); background: var(--attn-fill); border-radius: var(--r-card); padding: 14px; margin: 14px 0; overflow-wrap: anywhere; } .ask > span:first-child { flex: 1 1 240px; } .ask .answers { display: flex; gap: 8px; } .ask [role=status]:empty { display: none; }
+      .bar { position: sticky; bottom: 0; margin: 20px -16px 0; padding: 12px 16px calc(12px + env(safe-area-inset-bottom)); background: var(--bg-base); border-top: 1px solid var(--border); }
+      .bar .row { margin-top: 0; } .bar .main { flex: 1 1 220px; justify-content: center; }
+      .skills { margin: 12px 0; } .skills > summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; } .skills > summary::before { content: "▸"; margin-right: 8px; } .skills[open] > summary::before { content: "▾"; }
+      .box .skills label { display: flex; gap: 12px; align-items: flex-start; min-height: 44px; padding: 8px 0; margin: 0; border-top: 1px solid var(--border); cursor: pointer; } .skills input { width: 20px; height: 20px; margin: 2px 0 0; flex: none; accent-color: var(--accent); }
+      .row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+      main button, main a.button { min-height: 44px; padding: 0 16px; border-radius: var(--r-control); border: 1px solid var(--border-strong); background: var(--bg-elevated); color: inherit; font-size: 15px; cursor: pointer; display: inline-flex; align-items: center; text-decoration: none; }
+      main button.main, main a.main { background: var(--accent); color: var(--accent-on); border-color: var(--accent); font-weight: 600; } main button:disabled { opacity: .5; cursor: default; }
+      main a { color: var(--accent); } main :focus-visible { outline: 2px solid var(--accent-focus); outline-offset: 2px; }
+      .files { list-style: none; margin: 8px 0; padding: 0; overflow-wrap: anywhere; } .files li { padding: 3px 0; }
+      .diff { overflow: auto; max-height: 60vh; background: var(--bg-deep); border-radius: var(--r-control); padding: 12px; font: 13px/1.45 ui-monospace, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+      .diff .add { color: var(--accent); } .diff .del { color: #ff8a80; } .diff .file { color: var(--info); }
+    </style>
+  </head>
+  <body>
+    <main id="page">
+      <div id="list" hidden>
+      <a id="back" href="/">← Wolfpack</a>
+      <h1>Isolated copies</h1>
+      <p class="soft">Pi works in a separate copy on <strong id="host"></strong>. Your project changes only when you apply the result.</p>
+      <form class="box" id="new" aria-labelledby="new-title">
+        <h2 id="new-title">New copy</h2>
+        <label for="machine">Machine</label><select id="machine"></select>
+        <label for="project">Project</label><select id="project"></select>
+        <div id="sent"></div>
+        <label for="name">Session name</label><input id="name" pattern="[a-zA-Z0-9_\-]+" maxlength="100" title="Letters, numbers, hyphens and underscores" placeholder="chosen for you" autocomplete="off" autocapitalize="off" spellcheck="false" />
+        <label for="model">ChatGPT model</label><select id="model"></select>
+        <div id="skills"></div>
+        <p class="soft">The project's Git history and the included files are copied to this machine. What Pi reads is sent to ChatGPT and counts toward your plan.</p>
+        <div class="row"><button class="main" id="start" disabled>Start Pi in a copy</button></div>
+        <p id="new-status" role="status"></p>
+      </form>
+      <div id="copies"></div>
+      </div>
+    </main>
+    <script src="/copies.bundle.js?v=__WOLFPACK_ASSET_VERSION__"></script>
+  </body>
+</html>
