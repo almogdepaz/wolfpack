@@ -12,6 +12,8 @@ export interface AppDialogOptions {
   readonly confirmLabel: string;
   readonly cancelLabel?: string | null;
   readonly destructive?: boolean;
+  /** A repeated Enter must not confirm a consequential action. */
+  readonly focusCancel?: boolean;
   /** Host scope cancellation: never retain a credential/trust modal after selection changes. */
   readonly signal?: AbortSignal;
 }
@@ -128,6 +130,6 @@ export function showAppDialog(options: AppDialogOptions): Promise<AppDialogResul
     }
     if (options.signal?.aborted) { onAbort(); return; }
     const firstInput = fields.querySelector<HTMLInputElement>("input");
-    (firstInput || confirm).focus({ preventScroll: true });
+    (firstInput || (options.focusCancel ? cancel : confirm)).focus({ preventScroll: true });
   });
 }

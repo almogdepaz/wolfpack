@@ -568,6 +568,225 @@
         </form>
       </dialog>
     </template>
+    <template id="inbox-brief">
+      <header class="brief-head"></header>
+      <div class="brief-body">
+        <div class="brief-top"></div>
+        <div class="brief-plan"></div>
+        <div class="brief-rest"></div>
+      </div>
+      <footer class="brief-foot"></footer>
+    </template>
+    <template id="inbox-notes">
+      <p id="note-input">Answer in the terminal. Reviewing is not answering.</p>
+      <p id="note-seen">You reviewed this request. The agent is still waiting for an answer in the terminal.</p>
+      <p id="note-snapshot">The program did not report its prompt. The screen below is a snapshot, not a verified question. Answer in the terminal.</p>
+      <p id="note-blocked">A plan step failed. Review the plan before retrying.</p>
+      <p id="note-stalled">No progress after reminders. Open the plan to continue.</p>
+      <p id="note-failure">The agent reports a failure. Check the last output before you retry or close it.</p>
+      <p id="note-plan">Plan unavailable. Check the terminal for pending requests.</p>
+      <p id="note-stale">Current status unavailable. Check the terminal for pending requests.</p>
+      <p id="note-reviewed">You reviewed this update.</p>
+      <p id="note-quiet">This session does not need you now.</p>
+      <p id="note-offline">is not connected. Its current state is unknown, and actions return when it reconnects.</p>
+      <p id="note-gone">This session is no longer available. It was closed or replaced.</p>
+      <p id="note-later">Could not update Later. Check the current list before you try again.</p>
+      <p id="note-loading">Loading the decision…</p>
+      <p id="note-unavailable">The decision could not be loaded. Open the Full Plan or reload the page.</p>
+      <p id="note-recent">The latest observed time for each session. Wolfpack does not record past events.</p>
+      <p id="note-unlisted">is not connected. Its sessions are not listed.</p>
+      <p id="note-none">No live sessions.</p>
+    </template>
+    <template id="quick-cmd"><div class="qc-item">
+      <span class="qc-label">{label}</span>
+      <span class="qc-cmd">{cmd}</span>
+      <button type="button" data-action="quick-move" data-index="{index}" data-offset="-1" class="qc-btn move" title="Move up" {first}>&#9650;</button>
+      <button type="button" data-action="quick-move" data-index="{index}" data-offset="1" class="qc-btn move" title="Move down" {last}>&#9660;</button>
+      <button type="button" data-action="quick-edit" data-index="{index}" class="qc-btn edit" title="Edit">&#9998;</button>
+      <button type="button" data-action="quick-delete" data-index="{index}" class="qc-btn delete" title="Delete">&#10005;</button>
+    </div></template>
+    <template id="picker-card"><button type="button" class="card" data-action="{action}" data-{key}="{name}" aria-label="{label}">
+      <div class="dot {dot}" title="{title}"></div>
+      <div class="card-name">{name}</div>
+    </button></template>
+    <template id="machine-item"><div class="machine-item">
+      <div class="dot {dot}" title="{status}"></div>
+      <span class="machine-item-name">{name}<span class="machine-item-url">{url}</span><span class="machine-item-url">{status}{health}</span></span>
+    </div></template>
+    <template id="group-toggle"><button type="button" class="session-group-toggle" aria-description="{count} {sessions}" data-group-key="{key}" {state} title="{title}" aria-expanded="{expanded}" aria-controls="{body}" aria-label="{action} {label}"><span class="machine-collapse-chevron" aria-hidden="true"></span><span class="session-group-name">{label}</span><small data-count="{count}"></small></button></template>
+    <template id="machine-collapse"><button type="button" class="machine-collapse-toggle" data-action="machine-collapse" data-machine-surface="{surface}" data-machine-control="collapse" aria-expanded="{expanded}" aria-controls="{body}" aria-label="{label}" title="{label}"><span class="machine-collapse-chevron" aria-hidden="true"></span></button></template>
+    <template id="terminal-unavailable"><div style="display:flex;align-items:center;justify-content:center;height:100%;color:var(--text-muted);font-size:13px;padding:20px;text-align:center">Terminal unavailable — WebAssembly not supported in this browser</div></template>
+    <template id="connection-lost"><img src="/wolfpack-icon.svg" class="conn-icon">connection lost — cached output is read-only; reconnect for live terminal actions. <button type="button" id="conn-retry-btn" class="conn-retry-btn">Reconnect</button></template>
+    <template id="agent-row"><div class="agent-row{row}">
+      <input type="checkbox" class="agent-row-checkbox" data-action="agent-toggle" data-command="{command}" {state} aria-label="Enable {command}">
+      <span class="agent-row-cmd">{command}</span>
+      <span class="agent-row-default">{label}</span>
+      <button type="button" class="agent-row-delete" data-action="agent-remove" data-command="{command}" title="Remove" aria-label="Remove {command}">&times;</button>
+    </div></template>
+    <template id="provider-shell"><div class="provider-row installed" data-provider-id="{command}">
+      <div class="provider-row-header">
+        <span class="provider-name">{name}</span>
+        <span class="provider-badge installed">built-in</span>
+        <button class="provider-add-btn" data-provider-command="{command}" aria-label="{action}" {state}>{label}</button>
+      </div>
+      <div class="provider-guidance">Always available as Wolfpack's local terminal fallback.</div>
+    </div></template>
+    <template id="provider-missing"><div class="provider-row missing" data-provider-id="{id}">
+      <div class="provider-row-header">
+        <span class="provider-name">{name}</span>
+        <span class="provider-badge missing">missing</span>
+      </div>
+      <div class="provider-guidance">install: <code>{install}</code></div>
+    </div></template>
+    <template id="provider-installed"><div class="provider-row installed" data-provider-id="{id}">
+      <div class="provider-row-header">
+        <span class="provider-name">{name}</span>
+        <span class="provider-badge installed">installed</span>
+        <button class="provider-add-btn" data-provider-command="{command}" aria-label="{action}" {state}>{label}</button>
+      </div>
+      <div class="provider-version">{version}</div>
+      <div class="provider-path">{path}</div>
+      <div class="provider-guidance">auth unknown · run <code>{login}</code> to authenticate or confirm access</div>
+    </div></template>
+    <template id="plan-notes">
+      <p id="why">Decision needed</p>
+      <p id="why-blocked">Plan blocked</p>
+      <p id="why-gate_reassessment">Reassess approach</p>
+      <p id="why-human_gate">Approval needed</p>
+      <p id="why-no_progress_after_wake">Agent stalled</p>
+      <p id="why-wake_undelivered">Wake could not be delivered</p>
+      <p id="why-owner_gone">Owner session is gone</p>
+      <p id="why-ambiguous_side_effect">Step outcome unknown</p>
+      <p id="why-conflicting_outcome">Conflicting reports</p>
+      <p id="why-owner_request">Agent asks for a decision</p>
+      <p id="do-answer">Send answer</p>
+      <p id="do-acknowledge">Continue in terminal</p>
+      <p id="do-dismiss">Dismiss reminder</p>
+      <p id="do-extend">Extend limit</p>
+      <p id="do-redirect" class="destructive">Redirect</p>
+      <p id="do-accept_limitation" class="destructive">Accept limitation</p>
+      <p id="do-stop" class="destructive">Stop gate</p>
+      <p id="do-approve">Approve</p>
+      <p id="do-reject" class="destructive">Reject</p>
+      <p id="do-retry_wake">Wake again</p>
+      <p id="do-pause">Pause</p>
+      <p id="do-resume">Resume</p>
+      <p id="do-abandon" class="destructive">Abandon</p>
+      <p id="do-skip" class="destructive">Skip step</p>
+      <p id="do-retry">Retry step</p>
+      <p id="do-mark_succeeded">Mark succeeded</p>
+      <p id="do-mark_failed" class="destructive">Mark failed</p>
+      <p id="do-accept">Accept report</p>
+      <p id="do-clear">Clear outcome</p>
+      <p id="do-replace_owner">Replace owner</p>
+      <p id="do-end">End this plan</p>
+      <p id="step-pending">○|Pending</p>
+      <p id="step-started">▷|In progress</p>
+      <p id="step-succeeded">✓|Done</p>
+      <p id="step-failed">×|Failed</p>
+      <p id="step-skipped">–|Skipped</p>
+      <p id="step-unknown">?|Unknown</p>
+      <p id="step-waiting">!|Needs decision</p>
+      <p id="cli-replace_owner">--new-owner &lt;uuid&gt;</p>
+      <p id="cli-accept">--report-index &lt;n&gt;</p>
+      <p id="cli-requires_step">--step &lt;id&gt;</p>
+      <p id="command">env -u WOLFPACK_SESSION_ID wolfpack continuation decide</p>
+      <p id="ends"> This ends the whole plan: </p>
+      <p id="skips"> Skips this step.</p>
+      <p id="skips-after"> Also skips dependent steps: </p>
+      <p id="loading">Loading decisions…</p>
+      <p id="reading">Reading report…</p>
+      <p id="none">No open decisions.</p>
+      <p id="none-unavailable">Plan details unavailable.</p>
+      <p id="unverified">Evidence · unverified</p>
+      <p id="no-reports">Evidence · no reports</p>
+      <p id="copied">Command copied. Replace the placeholder before running it.</p>
+      <p id="copy_failed">Could not copy. Select and copy the command below.</p>
+      <p id="matched">Matches the reported file. Claims are unverified.</p>
+      <p id="unavailable">Report unavailable. It may have changed.</p>
+      <p id="dismissed">Reminder acknowledged. Work is still blocked.</p>
+      <p id="stalled">No progress recorded after reminders.</p>
+      <p id="blocked">This work failed. It stays blocked until you choose what to do.</p>
+      <p id="gate-extend">Extend the current limit of # (maximum 10).</p>
+      <p id="gates">Independent gates are unchanged.</p>
+      <p id="gate-accept_limitation">Record a limitation, not a pass. Dependent gates stay blocked.</p>
+      <p id="gate-redirect">Stop this gate and record a new direction. No extra attempts.</p>
+      <p id="gate-stop">Stop this gate. Dependent gates stay blocked.</p>
+      <p id="evidence">Approach evidence is reported, not independently verified.</p>
+      <p id="empty">Evidence · no approach history</p>
+      <p id="owner_changed">Plan owner changed. Reopen the plan from its current session.</p>
+      <p id="changed">This Plan changed. The decision shown may no longer apply.</p>
+      <p id="recorded">Decision recorded.</p>
+      <p id="answered">Answer sent to the Plan. The agent reads it on its next turn.</p>
+      <p id="answer">Send answer replies to this question only. It approves and retries nothing, and types nothing into a terminal.</p>
+      <p id="saving">Saving…</p>
+      <p id="additional">Additional approaches</p>
+      <p id="ref">Reason or direction</p>
+      <p id="positive">Enter a positive whole number of additional approaches.</p>
+      <p id="reminder"> This only removes the reminder. No work is retried or approved.</p>
+      <p id="approve">Approval permits this step but does not start it. Other requirements still apply.</p>
+      <p id="reject">Reject skips this step and its dependents.</p>
+      <p id="resume">Resume activates the plan without granting approval.</p>
+      <p id="retry">Retry resets the step to pending. Another attempt may repeat its effects.</p>
+      <p id="retry_wake">Wake again allows another wake attempt. It does not retry the work.</p>
+      <p id="clear">Clear removes the outcome and resets its consumption status.</p>
+      <p id="replace_owner">Replacing the owner transfers the plan to another session.</p>
+      <p id="not_writable">The owner session is not accepting input.</p>
+      <p id="no_program_status">The owner session is not reporting its status.</p>
+    </template>
+    <template id="plan-history"><details class="continuation-ids"><summary>Approach history</summary></details></template>
+    <template id="plan-card">
+      <article class="continuation-card">
+        <h3></h3>
+        <p class="continuation-subject"></p>
+        <p class="continuation-about"></p>
+        <p class="continuation-hint"></p>
+        <div class="continuation-brief"></div>
+        <div class="continuation-actions"></div>
+        <details class="continuation-ids"><summary>Details</summary><code></code></details>
+      </article>
+    </template>
+    <template id="plan-steps"><ol class="continuation-steps" aria-label="Step progress"></ol></template>
+    <template id="plan-reports"><ol class="continuation-reports" start="0" aria-label="Reports"></ol></template>
+    <template id="plan-record">
+      <section class="continuation-record">
+        <p class="continuation-target"></p>
+        <p class="continuation-count"><span class="continuation-state"></span> </p>
+        <div class="continuation-bar" aria-hidden="true"></div>
+      </section>
+    </template>
+    <template id="plan-more">
+      <details class="continuation-more"><summary>More actions</summary><div class="continuation-actions"></div></details>
+    </template>
+    <template id="plan-cli">
+      <div class="continuation-cli">
+        <div class="continuation-cli-header">
+          <strong> on the owning machine</strong>
+          <button type="button" class="organization-secondary">Copy</button>
+        </div>
+        <code></code>
+      </div>
+    </template>
+    <template id="plan-choices">
+      <fieldset class="continuation-choices"><legend class="visually-hidden">Choose an answer</legend></fieldset>
+    </template>
+    <template id="plan-choice">
+      <label><input type="radio"><span><small></small></span></label>
+    </template>
+    <template id="plan-inline">
+      <section class="continuation-inline" aria-label="Plan decision">
+        <p class="continuation-status" role="status" tabindex="-1"></p>
+        <button type="button" class="organization-secondary" hidden>Show latest decision</button>
+        <fieldset class="continuation-records"></fieldset>
+      </section>
+    </template>
+    <template id="plan-report">
+      <details class="continuation-ids">
+        <summary>View report</summary>
+        <span aria-live="polite"></span>
+        <pre tabindex="0" aria-label="Report text"></pre>
+      </details>
+    </template>
     <template id="plan-template">
       <dialog class="app-dialog continuation-dialog" aria-labelledby="continuation-heading">
         <header class="continuation-header">

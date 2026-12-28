@@ -155,6 +155,6 @@ test("A3 a waiting descendant pulls its idle parent tree ahead of working roots"
   await expect(dashboardRows(page).locator('.card-name-text')).toHaveText(['child', 'parent', 'worker']);
   // The only child has its own Inbox row. No empty inventory disclosure.
   await expect(dashboardRows(page).locator('button.delegation-sidebar-toggle')).toHaveCount(0);
-  await expect(dashboardRows(page).getByRole('img', { name: '1 child agent; a descendant needs input' })).toBeVisible();
+  await expect(dashboardRows(page).getByRole('img', { name: '1 child agent: 1 needs you' })).toBeVisible();
   await expect(page.locator('#session-list .needs-you .card-name-text')).toHaveText(['child']);
 });

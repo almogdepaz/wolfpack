@@ -36,3 +36,7 @@ export const DECISION_ACTIONS: Readonly<Record<string, readonly string[]>> = {
   owner_request: ["resume", "approve", "abandon"],
   gate_reassessment: ["extend", "redirect", "accept_limitation", "stop"],
 };
+/** Offered choices replace the generic replies: none of those would answer the question. */
+export function decisionActions({ reason, choices }: { reason: string; choices?: unknown }): readonly string[] {
+  return choices ? ["answer", "abandon"] : DECISION_ACTIONS[reason] ?? [];
+}

@@ -1,3 +1,4 @@
+import { outsideFold } from "./fold-focus";
 import { normalizeOrganizationUpdate } from "../src/session-organization-contract";
 import { sessionGroupLabel } from "./session-grouping";
 import type { SessionOrganization, SessionOrganizationUpdate } from "../src/session-organization-contract";
@@ -30,11 +31,8 @@ export function captureSessionActionFocus(invoker: Element | null): (() => void)
     : `${action}[data-session-id="${CSS.escape(sessionId ?? "")}"][data-machine="${CSS.escape(machine ?? "")}"]`;
   return () => {
     if (document.querySelector("dialog[open]")) return;
-    let target = invoker.isConnected ? invoker : chooser.querySelector<HTMLButtonElement>(selector);
-    // A still-owned action may move under a collapsed group during an external refresh.
-    if (target && !target.disabled && target.closest('.session-label-body[hidden]')) {
-      target = target.closest('.session-label-group')?.querySelector<HTMLButtonElement>('.session-group-toggle') ?? null;
-    }
+    // A still-owned action may move under a closed fold during an external refresh.
+    const target = outsideFold(invoker.isConnected ? invoker : chooser.querySelector<HTMLButtonElement>(selector)) as HTMLButtonElement | null;
     // A removed/hidden owner is not permission to focus another session surface.
     if (target && chooser.isConnected && chooser.contains(target) && !target.disabled && !target.closest('[inert], [hidden]')
       && target.getClientRects().length && getComputedStyle(target).visibility === "visible") target.focus({ preventScroll: true });

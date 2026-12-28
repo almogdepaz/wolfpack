@@ -1,16 +1,30 @@
-import { AGENT_STATUS_STATE } from "../src/agent-status-contract";
-import { sessionRuntimeState, sessionRuntimeUi } from "../src/agent-runtime-ui";
+import type { sessionRuntimeUi } from "../src/agent-runtime-ui";
 import { esc, escAttr } from "../src/html-escape";
 import { SESSION_CARD_VIEW } from "./app-action-controller";
+import type { showAppDialog } from "./app-dialog";
 import type { continuationBadgeHtml } from "./continuation-badge";
-import { sessionIdentityId, sessionParentReference } from "./delegation-sessions";
-import { attentionItems, attentionKind, createNextRequest, observedChanges, resolveTarget, sameTarget, hasFreshStatus, statusTime } from "./inbox-model";
-import type { AttentionItem, AttentionKind, InboxGroup, InboxSession, InboxTarget } from "./inbox-model";
+import type { planView, PlanView } from "./continuation-decisions";
+import { outsideFold } from "./fold-focus";
+import { createInboxModel, createNextRequest, observedChanges, resolveTarget, sameTarget, hasFreshStatus, statusTime } from "./inbox-model";
+import type { AttentionItem, AttentionKind, InboxClassification, InboxGroup, InboxSession, InboxTarget } from "./inbox-model";
 import type { SessionInspectorTarget, SessionSnapshot } from "./session-inspector";
+import { sessionIdentityId, sessionParentReference, sessionReviewed } from "./session-reference";
+import type { sessionRequest } from "./session-triage";
 
-/** The Inbox can mark an explicitly reviewed transition seen, but cannot send input. */
-export interface InboxHost {
+type FetchApi<T> = (path: string, options: RequestInit | undefined, machine: string, interactive?: boolean) => Promise<T>;
+
+/** The Inbox can mark an explicitly reviewed transition seen or saved, but cannot send terminal input. */
+export interface InboxHost extends InboxClassification {
+  api: FetchApi<unknown>;
+  fetchApi: FetchApi<Response>;
+  importBundle(name: "plan"): Promise<{ planView: typeof planView }>;
+  showAppDialog: typeof showAppDialog;
+  refreshMachineSessions(machine: string, force: boolean): Promise<unknown>;
+  /** Ordinary Stop, including its confirmation. */
+  killSession(session: string, event: Event, machine: string): void;
   badge: typeof continuationBadgeHtml;
+  sessionRequest: typeof sessionRequest;
+  sessionRuntimeUi: typeof sessionRuntimeUi;
   groups(): readonly InboxGroup[];
   /** The focused terminal session, or null outside the terminal view. */
   current(): InboxTarget | null;
@@ -34,6 +48,9 @@ interface Pinned extends InboxTarget {
   machineName: string;
   needed: boolean;
   reviewed?: number;
+  saving?: boolean;
+  /** The last Keep for later or Remove from Later was not confirmed. */
+  failed?: boolean;
 }
 type View = Pinned | "recent";
 
@@ -47,8 +64,17 @@ interface Preview {
 
 interface Surface {
   readonly root: HTMLElement;
+  /** Heading, text above the decision, everything below it, and Next. Only changed parts are replaced. */
+  readonly parts: readonly HTMLElement[];
+  /** Never rebuilt by a refresh, so no answer or button moves to another decision. */
+  readonly slot: HTMLElement;
+  readonly body: HTMLElement;
   readonly stack: View[];
-  html: string;
+  html: readonly string[];
+  shown?: View;
+  decision?: { readonly target: InboxTarget; stamp: string; view?: PlanView };
+  /** The focused decision control was removed. Give focus to the title, unless the reader already moved on. */
+  adrift?: boolean;
   displayed?: Preview;
   preview: Preview | null;
   request: AbortController | null;
@@ -67,13 +93,11 @@ const KIND_LABEL: Readonly<Record<AttentionKind, string>> = {
   blocked: "Plan blocked", stalled: "Agent stalled",
   decision: "Plan decision", input: "Needs input", failure: "Failed",
 };
-const KIND_REASON: Readonly<Record<AttentionKind, string>> = {
-  decision: "A plan step waits for your decision. Open the plan to see its effect.",
-  blocked: "A plan step failed. Review the plan before retrying.",
-  stalled: "No progress after reminders. Open the plan to continue.",
-  input: "The agent reports that it needs input. Answer in the terminal.",
-  failure: "The agent reports a failure. Check the last output before you retry or close it.",
-};
+
+/** Fixed explanations live in index.html. */
+function note(id: string): string {
+  return document.querySelector<HTMLTemplateElement>("#inbox-notes")!.content.getElementById("note-" + id)?.textContent ?? "";
+}
 
 function planAttention(kind: AttentionKind | null): boolean {
   return kind === "decision" || kind === "blocked" || kind === "stalled";
@@ -100,12 +124,6 @@ function timeHtml(time: number): string {
   return `<time datetime="${date.toISOString()}" title="${escAttr(date.toLocaleString())}">${esc(ageText(time))}</time>`;
 }
 
-function stateLabel(session: InboxSession): string {
-  if (!hasFreshStatus(session)) return "Status unavailable";
-  const label = sessionRuntimeUi(session).label;
-  return label.charAt(0).toUpperCase() + label.slice(1);
-}
-
 function button(key: string, label: string, attributes = "", content = esc(label)): string {
   return `<button type="button" data-k="${escAttr(key)}" ${attributes}>${content}</button>`;
 }
@@ -120,6 +138,19 @@ function readTarget(element: HTMLElement): InboxTarget | null {
 }
 
 export function createInbox(host: InboxHost): Inbox {
+  const { sessionRequest, sessionRuntimeState, sessionRuntimeUi } = host;
+  const { attentionItems, attentionKind } = createInboxModel(host);
+  function stateLabel(session: InboxSession): string {
+    if (!hasFreshStatus(session)) return "Status unavailable";
+    const label = sessionRuntimeUi(session).label;
+    return label.charAt(0).toUpperCase() + label.slice(1);
+  }
+
+  /** What the session asks for, else what it reports. A reviewed request keeps its name. */
+  function askLabel(session: InboxSession): string {
+    return sessionRequest(session)?.label ?? stateLabel(session);
+  }
+
   const list = required("session-list");
   const status = required("inbox-status");
   const home = required("inbox-home");
@@ -134,7 +165,11 @@ export function createInbox(host: InboxHost): Inbox {
   dialog.setAttribute("aria-labelledby", "inbox-dialog-title");
   document.body.append(dialog);
 
-  const surface = (root: HTMLElement): Surface => ({ root, stack: [], html: "", preview: null, request: null });
+  const surface = (root: HTMLElement): Surface => {
+    root.append(document.querySelector<HTMLTemplateElement>("#inbox-brief")!.content.cloneNode(true));
+    const part = (name: string): HTMLElement => root.querySelector(`.brief-${name}`)!;
+    return { root, parts: ["head", "top", "rest", "foot"].map(part), slot: part("plan"), body: part("body"), stack: [], html: [], preview: null, request: null };
+  };
   const pane = surface(required("inbox-detail"));
   const sheet = surface(dialog);
   const requests = createNextRequest();
@@ -184,7 +219,7 @@ export function createInbox(host: InboxHost): Inbox {
     if (!session?.runtimeState?.unseen || planAttention(attentionKind(session, true))) return;
     // Recent changes also lists non-requests. Only explicit result reviews retire those updates.
     const state = sessionRuntimeState(session);
-    if (!item && state !== AGENT_STATUS_STATE.DONE && state !== AGENT_STATUS_STATE.FAILED) return;
+    if (!item && state !== "done" && state !== "failed") return;
     pinned.reviewed = session.runtimeState.transitionSequence;
     host.acknowledge(pinned.sessionId, pinned.machine);
   }
@@ -211,12 +246,12 @@ export function createInbox(host: InboxHost): Inbox {
 
   function openSheet(view: View, focusAfter: string): void {
     sheet.stack.splice(0, sheet.stack.length, view);
-    sheet.html = "";
     anchor = host.current();
     returnTo = focusAfter;
     render(sheet);
     dialog.showModal();
     focusTitle(sheet);
+    clearInterval(refreshTimer);
     if (anchor && innerWidth <= PHONE_MAX_WIDTH) {
       // The dashboard already polls. Phones do not poll behind a terminal.
       host.refresh();
@@ -233,11 +268,81 @@ export function createInbox(host: InboxHost): Inbox {
     viewed(pinned, item);
   }
 
+  /** Save or remove only the reviewed transition, on its own machine. */
+  async function keep(top: Pinned, saved: boolean): Promise<void> {
+    const { session } = resolveTarget(host.groups(), top);
+    const transitionSequence = session?.runtimeState?.transitionSequence;
+    if (top.saving || !session || !sessionReviewed(session)) return;
+    top.saving = true;
+    top.failed = false;
+    update();
+    try {
+      await host.api("/agent-runtime-state/ack", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sessionId: top.sessionId, transitionSequence, keep: saved }) }, top.machine, false);
+    } catch { top.failed = true; }
+    // Supersede a list read that started before the write. An uncertain write is never repeated.
+    await host.refreshMachineSessions(top.machine, true).catch(() => { top.failed = true; });
+    top.saving = false;
+    update();
+  }
+
+  /** Keep one mounted decision per request. Once its controls are shown, a changed request disables them instead of
+   * swapping them under the reader. Without a live owner that still asks, nothing here can be approved, even from an
+   * open confirmation. */
+  function updateDecision(view: Surface, target: Pinned | null, session?: InboxSession): void {
+    const plan = session && attentionKind(session) === "decision" ? session.continuation : undefined;
+    const current = view.decision;
+    // The first Plan here is the one that the heading asks for.
+    const open = plan?.records.filter(record => record.openDecisions) ?? [];
+    const stamp = JSON.stringify([open.map(record => [record.id, record.openDecisions]), plan?.request]);
+    if (current && plan && sameTarget(current.target, target) && (current.stamp === stamp || current.view?.changed())) return;
+    // A confirmation above this surface returns focus to the control that is removed here.
+    view.adrift = !!target && (view.adrift || view.slot.contains(document.activeElement) || !!current && !!otherDialog(view));
+    view.slot.replaceChildren();
+    view.decision = undefined;
+    if (!target || !plan) return;
+    const mounted: NonNullable<Surface["decision"]> = view.decision = { target, stamp };
+    const { machine, sessionId } = target;
+    const refreshSessions = (): Promise<unknown> => host.refreshMachineSessions(machine, true).catch(() => {});
+    view.slot.textContent = note("loading");
+    host.importBundle("plan").then(module => {
+      if (view.decision !== mounted) return;
+      const root = document.querySelector<HTMLTemplateElement>("#plan-inline")!.content.firstElementChild!.cloneNode(true) as HTMLElement;
+      const latest = root.querySelector("button")!;
+      latest.onclick = async () => {
+        // The heading comes from the session list, so read that first.
+        await refreshSessions();
+        if (view.decision !== mounted) return;
+        view.decision = undefined;
+        view.adrift = true;
+        update();
+      };
+      view.slot.replaceChildren(root);
+      mounted.view = module.planView({ root, home: root.querySelector("p")!, asked: plan.request?.decisionId ?? null, isOpen: () => root.isConnected,
+        recorded: message => { announce(message); void refreshSessions(); }, outdated: () => { latest.hidden = false; } },
+        { machine, sessionId, continuationRecords: open.map(record => record.id).join() },
+        host.api, host.showAppDialog, resolveTarget(host.groups(), target).group, host.fetchApi);
+    }).catch(() => { if (view.decision === mounted) view.slot.textContent = note("unavailable"); });
+  }
+
+  function otherDialog(view: Surface): Element | undefined {
+    return [...document.querySelectorAll("dialog[open]")].find(open => open !== view.root);
+  }
+
+  /** Focus the first of these that can take it. */
+  function returnFocus(preventScroll: boolean, ...targets: (HTMLElement | null)[]): void {
+    for (const target of targets) {
+      const control = outsideFold(target);
+      control?.focus({ preventScroll: preventScroll && control === target });
+      if (control && document.activeElement === control) return;
+    }
+  }
+
   function focusTitle(view: Surface): void {
     view.root.querySelector<HTMLElement>('[data-k="title"]')?.focus({ preventScroll: true });
   }
 
-  function act(view: Surface, control: HTMLButtonElement): void {
+  function act(view: Surface, control: HTMLButtonElement, event: Event): void {
     const action = control.dataset.k!.split(":")[0]!;
     const top = view.stack.at(-1);
     const target = readTarget(control);
@@ -245,6 +350,11 @@ export function createInbox(host: InboxHost): Inbox {
     else if (action === "back") { view.stack.pop(); update(); focusTitle(view); }
     else if (action === "open" && top && top !== "recent") openTerminal(top, top.name);
     else if (action === "open-next") openNext(control);
+    else if (action === "later" && top && top !== "recent") void keep(top, control.dataset.keep === "true");
+    else if (action === "stop" && top && top !== "recent") {
+      const { session } = resolveTarget(host.groups(), top);
+      if (session) host.killSession(session.name, event, top.machine);
+    }
     else if (action === "inspect" && target) {
       const { session } = resolveTarget(host.groups(), target);
       if (session) host.inspect({ session: session.name, sessionId: target.sessionId, machine: target.machine }, control);
@@ -264,8 +374,7 @@ export function createInbox(host: InboxHost): Inbox {
       // Next can open a folded child with no row of its own.
       const session = resolveTarget(host.groups(), top).session;
       const parent = session && sessionParentReference(session)?.wolfpackSessionId;
-      (rowFor(top) ?? (parent ? rowFor({ machine: top.machine, sessionId: parent }) : null)
-        ?? required("dashboard-search")).focus();
+      returnFocus(false, rowFor(top), parent ? rowFor({ machine: top.machine, sessionId: parent }) : null, required("dashboard-search"));
     }
   }
 
@@ -328,9 +437,8 @@ export function createInbox(host: InboxHost): Inbox {
     });
     if (!related.length) return "";
     return `<section><h3>Related sessions</h3><ul class="brief-related">${related.map(({ candidate, relation, id }) => {
-      const kind = attentionKind(candidate);
       return `<li>${button(`show:${id.sessionId}`, "", `class="brief-link" ${targetAttributes(id)}`,
-        `<strong>${esc(candidate.name)}</strong><small>${relation} · ${esc(kind ? KIND_LABEL[kind] : stateLabel(candidate))}</small>`)}${
+        `<strong>${esc(candidate.name)}</strong><small>${relation} · ${esc(askLabel(candidate))}</small>`)}${
         button(`inspect:${id.sessionId}`, "Peek", `${targetAttributes(id)} aria-label="Peek at ${escAttr(candidate.name)}"`)}</li>`;
     }).join("")}</ul></section>`;
   }
@@ -345,93 +453,113 @@ export function createInbox(host: InboxHost): Inbox {
     if (!item) return "";
     // Under a terminal, Next means the next terminal. On the dashboard it means the next brief.
     const [key, label] = anchor && dialog.open || host.current() ? ["open-next", "Open next: "] : ["next", "Next: "];
+    const ask = sessionRequest(item.session)!;
     return button(key!, "", `class="brief-next" ${targetAttributes(item)}`,
-      `<span>${label}<strong>${esc(item.session.name)}</strong></span><small>${KIND_LABEL[item.kind]} · ${esc(item.machineName)}</small>`);
+      `<span>${label}<strong>${esc(ask.text || item.session.name)}</strong></span><small>${ask.label} · ${ask.text ? `${esc(item.session.name)} · ` : ""}${esc(item.machineName)}</small>`);
   }
 
-  function headHtml(view: Surface, title: string, subtitle: string, eyebrow = ""): string {
-    return `<header class="brief-head">${view.stack.length > 1 ? button("back", "Back") : ""}<div>${eyebrow}<h2 id="${view.root.id}-title" data-k="title" tabindex="-1">${esc(title)}</h2><p>${subtitle}</p></div>${
-      button("close", "Close", 'class="brief-close" aria-label="Close"', '<span aria-hidden="true">×</span>')}</header>`;
+  function titleHtml(view: Surface, title: string, subtitle: string): string {
+    return `<h2 id="${view.root.id}-title" data-k="title" tabindex="-1">${esc(title)}</h2><p class="brief-where">${subtitle}</p>`;
   }
 
-  function briefHtml(view: Surface, pinned: Pinned): string {
+  /** Always in view. A request can be long, so its title scrolls with the rest instead. */
+  function headHtml(view: Surface, content: string): string {
+    return `${view.stack.length > 1 ? button("back", "Back") : ""}<div>${content}</div>${
+      button("close", "Close", 'class="brief-close" aria-label="Close"', '<span aria-hidden="true">×</span>')}`;
+  }
+
+  function briefHtml(view: Surface, pinned: Pinned): string[] {
     const { status: availability, session, group } = resolveTarget(host.groups(), pinned);
-    const footer = nextHtml(pinned);
-    const foot = footer && `<footer>${footer}</footer>`;
-    const actions = (disabled: string): string => `${button("open", "Open terminal", `class="primary"${disabled}`)}${
+    const foot = nextHtml(pinned);
+    const actions = (primary: string, disabled = ""): string => `${button("open", "Open terminal", `${primary && 'class="primary"'}${disabled}`)}${
       button("inspect", "Inspect screen", `${targetAttributes(pinned)}${disabled}`)}`;
     if (!session) {
       view.request?.abort();
       view.request = view.preview = null;
-      const reason = availability === "offline"
-        ? `${esc(pinned.machineName)} is not connected. Its current state is unknown, and actions return when it reconnects.`
-        : "This session is no longer available. It was closed or replaced.";
-      return `${headHtml(view, pinned.name, esc(pinned.machineName))}<div class="brief-body"><p class="brief-why">${reason}</p><div class="brief-actions">${actions(" disabled")}</div></div>${foot}`;
+      return [headHtml(view, '<p class="brief-kind">Unavailable</p>'),
+        `${titleHtml(view, pinned.name, esc(pinned.machineName))}<p class="brief-why">${availability === "offline" ? `${esc(pinned.machineName)} ${note("offline")}` : note("gone")}</p>`,
+        `<div class="brief-actions">${actions("primary", " disabled")}</div>`, foot];
     }
     pinned.name = session.name;
     pinned.machineName = group.machine.name;
     const kind = attentionKind(session, true);
-    if (kind === "decision" || kind === "input") pinned.needed = true;
+    const decision = kind === "decision";
+    if (decision || kind === "input") pinned.needed = true;
     // The terminal under this sheet already shows its screen, so only add what it does not.
     const underneath = view === sheet && sameTarget(anchor, pinned);
     if (!underneath) loadPreview(view, pinned, session);
-    const changed = statusTime(session);
+    const ask = sessionRequest(session);
+    const reviewed = sessionReviewed(session);
+    const asked = decision ? Date.parse(session.continuation?.request?.openedAt ?? "") : statusTime(session);
     // A decision can wait behind any runtime state, so name both.
-    const label = kind && planAttention(kind) ? `${KIND_LABEL[kind]} · Agent ${stateLabel(session).toLowerCase()}` : kind ? KIND_LABEL[kind] : stateLabel(session);
+    const label = `${ask?.label ?? (kind ? KIND_LABEL[kind] : stateLabel(session))}${planAttention(kind) ? ` · Agent ${stateLabel(session).toLowerCase()}`
+      : ask && reviewed ? " · Seen, still waiting" : ""}`;
     const eyebrow = `<p class="brief-kind" data-kind="${kind ?? "none"}">${esc(label)}</p>`;
     const agent = session.identity?.agentKind;
-    const where = `${esc(group.machine.name)}${agent ? ` · ${esc(agent)}` : ""}${changed === null ? "" : ` · Status changed ${timeHtml(changed)}`}`;
-    const why = kind ? KIND_REASON[kind]
-      : session.continuation?.unavailable ? "Plan unavailable. Check the terminal for pending requests."
-      : !hasFreshStatus(session) ? "Current status unavailable. Check the terminal for pending requests."
-      : pinned.reviewed && pinned.reviewed === session.runtimeState?.transitionSequence ? "You reviewed this update."
-      : pinned.needed ? `${session.name} no longer needs you.` : "This session does not need you now.";
+    const where = `${ask?.text ? `<strong>${esc(session.name)}</strong> · ` : ""}${esc(group.machine.name)}${agent ? ` · ${esc(agent)}` : ""}${
+      asked ? ` · ${decision ? "Asked" : "Status changed"} ${timeHtml(asked)}` : ""}`;
+    const why = kind === "input" ? note(!ask?.text ? "snapshot" : reviewed ? "seen" : "input")
+      : kind ? note(kind)
+      : session.continuation?.unavailable ? note("plan")
+      : !hasFreshStatus(session) ? note("stale")
+      : pinned.reviewed && pinned.reviewed === session.runtimeState?.transitionSequence ? note("reviewed")
+      : pinned.needed ? `${session.name} no longer needs you.` : note("quiet");
     const goal = session.continuation?.headline;
-    const badge = host.badge(session.continuation, pinned.machine, pinned.sessionId);
-    const controls = underneath ? badge : planAttention(kind) ? badge + actions("") : actions("") + badge;
-    return `${headHtml(view, session.name, where, eyebrow)}<div class="brief-body"><p class="brief-why">${esc(why)}</p>${
-      goal ? `<p class="brief-goal"><span>Plan</span> ${esc(goal)}</p>` : ""}${
-      controls && `<div class="brief-actions">${controls}</div>`}${underneath ? "" : previewHtml(view.preview, session)}${relatedHtml(group, session, pinned)}</div>${foot}`;
+    // Each card then names its own Plan.
+    const several = decision && session.continuation!.records.filter(record => record.openDecisions).length > 1;
+    const badge = host.badge(session.continuation, pinned.machine, pinned.sessionId, "Full Plan");
+    const kept = session.runtimeState?.laterSequence === session.runtimeState?.transitionSequence;
+    const later = !decision && reviewed && (kept || kind || sessionRuntimeState(session) === "done")
+      ? button("later", kept ? "Remove from Later" : "Keep for later", `data-keep="${!kept}"${pinned.saving ? " disabled" : ""}`) : "";
+    const controls = (underneath ? badge : planAttention(kind) ? badge + actions("") : actions("primary") + badge) + later;
+    return [headHtml(view, eyebrow),
+      `${titleHtml(view, ask?.text || session.name, where)}${why && `<p class="brief-why">${esc(why)}</p>`}${goal && goal !== ask?.text && !several ? `<p class="brief-goal"><span>Plan</span> ${esc(goal)}</p>` : ""}`,
+      `${controls && `<div class="brief-actions">${controls}</div>`}${pinned.failed ? `<p class="brief-why" role="alert">${note("later")}</p>` : ""}${
+        underneath ? "" : previewHtml(view.preview, session)}${relatedHtml(group, session, pinned)}${button("stop", "Stop session…", 'class="brief-stop"')}`, foot];
   }
 
-  function recentHtml(view: Surface): string {
+  function recentHtml(view: Surface): string[] {
     const offline = host.groups().filter(group => !group.online);
     const rows = observedChanges(host.groups()).map(change => {
-      const kind = attentionKind(change.session);
       const facts = change.latest === null ? ["No time recorded"] : [
         change.status === null ? "Status time not available" : `Status changed ${timeHtml(change.status)}`,
         change.output !== null ? `Last output seen ${timeHtml(change.output)}`
           : change.outputAvailable ? "Output time unavailable" : "Output time not available from this machine",
       ];
       return `<li>${button(`show:${change.machine}:${change.sessionId}`, "", `class="brief-link" ${targetAttributes(change)}`,
-        `<strong class="recent-name">${esc(change.session.name)}</strong><small class="brief-kind" data-kind="${kind ?? "none"}">${
-          esc(kind ? KIND_LABEL[kind] : stateLabel(change.session))} · ${esc(change.machineName)}</small><small>${facts.join(" · ")}</small>`)}</li>`;
+        `<strong class="recent-name">${esc(change.session.name)}</strong><small class="brief-kind" data-kind="${attentionKind(change.session) ?? "none"}">${
+          esc(askLabel(change.session))} · ${esc(change.machineName)}</small><small>${facts.join(" · ")}</small>`)}</li>`;
     }).join("");
-    return `${headHtml(view, "Recent changes", "The latest observed time for each session. Wolfpack does not record past events.")}<div class="brief-body">${
-      offline.map(group => `<p class="brief-why">${esc(group.machine.name)} is not connected. Its sessions are not listed.</p>`).join("")}${
-      rows ? `<ul class="brief-related">${rows}</ul>` : '<p class="brief-why">No live sessions.</p>'}</div>`;
+    return [headHtml(view, titleHtml(view, "Recent changes", note("recent"))), offline.map(group => `<p class="brief-why">${esc(group.machine.name)} ${note("unlisted")}</p>`).join(""),
+      rows ? `<ul class="brief-related">${rows}</ul>` : `<p class="brief-why">${note("none")}</p>`, ""];
   }
 
   function render(view: Surface): void {
-    // Do not replace the control that owns focus return for a dialog above this surface.
-    if ([...document.querySelectorAll("dialog[open]")].some(open => open !== view.root)) return;
     const top = view.stack.at(-1);
-    const previous = view.preview;
-    const html = !top ? "" : top === "recent" ? recentHtml(view) : briefHtml(view, top);
-    if (html === view.html) return;
+    const pinned = top && top !== "recent" ? top : null;
+    // Check the mounted decision even under its own confirmation.
+    updateDecision(view, pinned, pinned ? resolveTarget(host.groups(), pinned).session : undefined);
+    // Do not replace the control that owns focus return for a dialog above this surface.
+    if (otherDialog(view)) return;
+    const active = document.activeElement;
+    // A button in a dialog that just closed can still be the active element.
+    const adrift = view.adrift && (!active?.getClientRects().length || active === document.body || active === view.root);
+    view.adrift = false;
+    const html = !top ? [] : top === "recent" ? recentHtml(view) : briefHtml(view, top);
     const focused = view.root.contains(document.activeElement) ? document.activeElement as HTMLElement : null;
     const key = focused?.dataset.k ? `[data-k="${CSS.escape(focused.dataset.k)}"]` : ".continuation-badge";
-    const scrolled = view.root.querySelector(".brief-body")?.scrollTop ?? 0;
-    const offset = view.displayed === view.preview ? view.root.querySelector("pre")?.scrollTop : undefined;
-    view.displayed = view.preview?.text ? view.preview : undefined;
+    const offset = view.displayed === view.preview ? view.body.querySelector(".brief-preview pre")?.scrollTop : undefined;
+    const screenChanged = html[2] !== view.html[2];
+    for (const [index, part] of view.parts.entries()) if (html[index] !== view.html[index]) part.innerHTML = html[index] ?? "";
     view.html = html;
-    view.root.innerHTML = html;
-    const body = view.root.querySelector(".brief-body");
-    if (body) body.scrollTop = previous === view.preview ? scrolled : 0;
+    view.displayed = view.preview?.text ? view.preview : undefined;
+    if (view.shown !== top) view.body.scrollTop = 0;
+    view.shown = top;
     // Start at the prompt, then leave the reader in control across status refreshes.
-    const screen = body?.querySelector("pre");
+    const screen = screenChanged && view.body.querySelector(".brief-preview pre");
     if (screen) screen.scrollTop = offset ?? screen.scrollHeight;
-    if (!focused || focused === view.root) return;
+    if (adrift) { focusTitle(view); return; }
+    if (!focused || focused === view.root || focused.isConnected) return;
     const target = view.root.querySelector<HTMLElement>(key);
     if (target && !target.matches(":disabled")) target.focus({ preventScroll: true });
     else focusTitle(view);
@@ -439,6 +567,12 @@ export function createInbox(host: InboxHost): Inbox {
 
   /** Rows are rendered by the dashboard. Only their Inbox-specific labels belong here. */
   function updateRows(): void {
+    // Search hides rows without a new list. Every row in Seen or Later is one request of its own.
+    for (const toggle of list.querySelectorAll<HTMLElement>(".attention .session-group-toggle")) {
+      const count = document.getElementById(toggle.getAttribute("aria-controls")!)!.querySelectorAll(".card:not([hidden])").length;
+      toggle.setAttribute("aria-description", `${count} ${count === 1 ? "session" : "sessions"}`);
+      toggle.querySelector<HTMLElement>("small")!.dataset.count = String(count);
+    }
     const selected = pane.root.hidden ? null : pane.stack.at(-1);
     for (const card of list.querySelectorAll<HTMLElement>(".attention .card")) {
       const open = card.querySelector<HTMLElement>(".card-open");
@@ -448,16 +582,15 @@ export function createInbox(host: InboxHost): Inbox {
       if (selected !== "recent" && sameTarget(selected, target)) open.setAttribute("aria-current", "true");
       else open.removeAttribute("aria-current");
       let age = card.querySelector<HTMLElement>(".card-age");
-      const item = items.find(candidate => sameTarget(candidate, target));
-      if (!item) { age?.remove(); continue; }
+      const { session } = resolveTarget(host.groups(), target);
+      if (!session || !sessionRequest(session)) { age?.remove(); continue; }
       if (!age) {
         age = document.createElement("span");
         age.className = "card-age";
         card.querySelector(".card-info")?.append(age);
       }
-      // The status time says when input was requested, but not when a decision was.
-      const changed = planAttention(item.kind) ? null : statusTime(item.session);
-      const text = changed === null ? "" : ageText(changed).replace(" ago", "");
+      const asked = attentionKind(session) === "decision" ? Date.parse(session.continuation?.request?.openedAt ?? "") : statusTime(session);
+      const text = asked ? ageText(asked).replace(" ago", "") : "";
       if (age.textContent !== text) age.textContent = text;
     }
   }
@@ -470,7 +603,7 @@ export function createInbox(host: InboxHost): Inbox {
     phone.hidden = review.hidden = !session;
     const kind = session ? attentionKind(session) : null;
     now.dataset.kind = kind ?? "none";
-    now.textContent = session && group ? [session.name, multiMachine() ? group.machine.name : "", kind ? KIND_LABEL[kind] : stateLabel(session)].filter(Boolean).join(" · ") : "";
+    now.textContent = session && group ? [session.name, multiMachine() ? group.machine.name : "", askLabel(session)].filter(Boolean).join(" · ") : "";
     const badge = session && current ? host.badge(session.continuation, current.machine, current.sessionId) : "";
     if (lastBadge !== badge) {
       const focused = plan.contains(document.activeElement);
@@ -486,7 +619,8 @@ export function createInbox(host: InboxHost): Inbox {
     next.dataset.machine = following.machine;
     next.querySelector("strong")!.textContent = following.session.name;
     next.querySelector("small")!.textContent = multiMachine() ? following.machineName : "";
-    next.title = `${KIND_LABEL[following.kind]}: ${following.session.name} on ${following.machineName}`;
+    const ask = sessionRequest(following.session);
+    next.title = `${ask?.label}: ${ask?.text || following.session.name} · ${following.session.name} on ${following.machineName}`;
   }
 
   /** On entry, show the most urgent request. Afterwards only the user moves the selection. */
@@ -527,6 +661,7 @@ export function createInbox(host: InboxHost): Inbox {
     pane.root.hidden = !visible;
     pane.root.parentElement!.classList.toggle("with-detail", visible);
     if (visible) render(pane);
+    else if (!pane.stack.length) updateDecision(pane, null);
     if (dialog.open) render(sheet);
     updateRows();
     updateBar(current);
@@ -536,7 +671,7 @@ export function createInbox(host: InboxHost): Inbox {
 
   for (const view of [pane, sheet]) view.root.addEventListener("click", event => {
     const control = event.target instanceof Element ? event.target.closest<HTMLButtonElement>("button[data-k]") : null;
-    if (control) act(view, control);
+    if (control) act(view, control, event);
     else if (event.target === dialog) dialog.close();
   });
   list.addEventListener("click", event => {
@@ -553,12 +688,15 @@ export function createInbox(host: InboxHost): Inbox {
   // Keep Escape and typing away from the view under the sheet.
   dialog.addEventListener("keydown", event => event.stopPropagation());
   dialog.addEventListener("close", () => {
+    // This event is queued. The reader can reopen the sheet first, and it must not clear that one.
+    if (dialog.open) return;
     clearInterval(refreshTimer);
     sheet.request?.abort();
     sheet.request = sheet.preview = anchor = null;
     sheet.stack.length = 0;
+    updateDecision(sheet, null);
     if (returnTo && (document.activeElement === document.body || dialog.contains(document.activeElement))) {
-      document.querySelector<HTMLElement>(returnTo)?.focus({ preventScroll: true });
+      returnFocus(true, document.querySelector<HTMLElement>(returnTo), recent);
     }
   });
   // `close` does not bubble. Catch up after any dialog that covered these surfaces.

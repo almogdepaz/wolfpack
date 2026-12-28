@@ -12,7 +12,7 @@ export const CONTINUATION_USAGE = `Usage: wolfpack continuation show <id> [--jso
 Mutation flags: --op-id <uuid> (reuse for retries), --expect-revision <n>, --json.
 Node flags: --item <id>, --step <id>, --status <value>, --attempt <start-op-id>,
 --result-ref <absolute-path>, --digest <sha256>, --task <uuid>, --ref <text>.
-Decision flags: --question <text>, --decision <id>, --action <value>, --report-index <n>, --new-owner <uuid>.
+Decision flags: --question <text>, --decision <id>, --action <value>, --report-index <n>, --new-owner <uuid>, --choice <id>.
 Autonomous: --gate <id>, --approach <id>, --evidence <ref>, --additional <n>.
 Use --data for mandates, approach details, items, steps, dependency edges and escalation scope objects.
 Same machine only. WOLFPACK_SESSION_ID identifies an agent, not a human.`;
@@ -21,7 +21,7 @@ const FLAGS: Readonly<Record<string, string>> = {
   "--attempt": "attemptId", "--result-ref": "resultRef", "--digest": "digest", "--task": "taskId", "--ref": "ref",
   "--decision": "decisionId", "--action": "action", "--report-index": "reportIndex", "--new-owner": "newSessionId",
   "--gate": "gateId", "--approach": "approachId", "--additional": "additional", "--evidence": "evidence",
-  "--state": "state", "--reason": "reason", "--question": "question", "--op-id": "opId", "--expect-revision": "expectRevision",
+  "--state": "state", "--reason": "reason", "--question": "question", "--choice": "choiceId", "--op-id": "opId", "--expect-revision": "expectRevision",
 };
 export function continuationHelp(verb?: string): string {
   const read = verb === "show" || verb === "get" || verb === "list";
@@ -62,11 +62,13 @@ export function continuationHelp(verb?: string): string {
   if (["create", "add", "approach", "recover", "assess", "complete"].includes(verb)) lines.push(
     "Autonomous only: approach first, then add gateId and approachId to each item and step. Use --expect-revision for approach, recover, assess and complete. Keep each approach field within 128 JSON bytes.",
     "Diagnose before recover (3 safe recoveries per approach). Assess passed, failed (evidenced disproof), or blocked (technical, no charge). Complete with --status success|exhausted --evidence <ref>.");
-  if (verb === "decide") lines.push("Gate reassessment: --expect-revision N --ref <reason> --action extend --additional N, or redirect, accept_limitation, stop without --additional.");
+  if (verb === "decide") lines.push("Answer an owner question that lists choices: --action answer --choice <choice-id> --expect-revision N. The only other action is abandon. An answer approves and retries nothing.", "Gate reassessment: --expect-revision N --ref <reason> --action extend --additional N, or redirect, accept_limitation, stop without --additional.");
   if (verb === "start" || verb === "add") lines.push(
     "Started steps without a background wait for delegated items with a future deadline.",
     `To set the background later on a pending or started step: wolfpack continuation add <id> --data '{"backgrounds":[{"stepId":"check","itemId":"ci"}]}'`);
-  if (verb === "escalate") lines.push("Escalate only when a human must choose. Put the choice in --question; do not escalate to block work or report a wait.");
+  if (verb === "escalate") lines.push("Escalate only when a human must choose. Put the choice in --question; do not escalate to block work or report a wait.",
+    'For owner_request, offer 2 to 6 choices in --data: {"scope":{"kind":"record"},"choices":[{"id":"beta","label":"Beta","detail":"Invite the external testers"}, …]}. The human can send one from the dashboard.',
+    "Read decisions[].resolution.choiceId for the answer. It answers this question only. It approves no step. A failed safe step that the question covered stays blocked until a human retries or skips it.");
   if (["withdraw", "complete", "set-state"].includes(verb)) lines.push("For obsolete pending branches, withdraw the step and its dependents. Then complete the record, or use set-state --state abandoned if a failed step prevents bounded completion. Autonomous owners must reassess instead.");
   if (verb === "decide") lines.push("Human approval: use env -u WOLFPACK_SESSION_ID as above, or the dashboard session row decision actions (Approve / Reject). No approval ahead of readiness.");
   return lines.join("\n");

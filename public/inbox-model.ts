@@ -1,7 +1,10 @@
-import { sessionTier } from "../src/agent-runtime-ui";
-import { AGENT_STATUS_FRESHNESS } from "../src/agent-status-contract";
-import { sessionIdentityId, type DelegationSessionLike } from "./delegation-sessions";
-import { compareSessionAttention, sessionAttention } from "./session-triage";
+import type { sessionRuntimeState } from "../src/agent-runtime-ui";
+import type { AGENT_STATUS_FRESHNESS } from "../src/agent-status-contract";
+import type { DelegationSessionLike } from "./delegation-sessions";
+import { sessionIdentityId } from "./session-reference";
+import type { compareSessionAttention, sessionAttention } from "./session-triage";
+
+const FRESH: typeof AGENT_STATUS_FRESHNESS.FRESH = "fresh";
 
 export type InboxSession = DelegationSessionLike & {
   readonly runtimeState?: DelegationSessionLike["runtimeState"] & { readonly changedAt?: unknown };
@@ -47,24 +50,35 @@ export function resolveTarget(groups: readonly InboxGroup[], target: InboxTarget
   return session ? { status: "live", session, group } : { status: "gone", group };
 }
 
-export function attentionKind(session: InboxSession): RequestKind | null;
-export function attentionKind(session: InboxSession, includeViewed: true): AttentionKind | null;
-export function attentionKind(session: InboxSession, includeViewed = false): AttentionKind | null {
-  if (sessionAttention(session, includeViewed)) return (session.continuation?.openDecisions ?? 0) > 0 ? "decision" : "input";
-  // Keep diagnostic labels in a manually opened brief without creating a request.
-  if (!includeViewed) return null;
-  const state = session.continuation?.state;
-  if (state === "blocked" || state === "stalled") return state;
-  return sessionTier(session) === "fail" ? "failure" : null;
+/** The app already bundles the one status classification and order. The lazy Inbox borrows them. */
+export interface InboxClassification {
+  readonly compareSessionAttention: typeof compareSessionAttention;
+  readonly sessionAttention: typeof sessionAttention;
+  readonly sessionRuntimeState: typeof sessionRuntimeState;
 }
 
-/** Sessions without a UUID cannot be targeted safely, so they are never offered here. */
-export function attentionItems(groups: readonly InboxGroup[]): AttentionItem[] {
-  return groups.filter(group => group.online).flatMap(group => group.sessions.flatMap(session => {
-    const kind = attentionKind(session);
-    const sessionId = sessionIdentityId(session);
-    return kind && sessionId ? [{ kind, session, sessionId, machine: machineUrl(group), machineName: group.machine.name }] : [];
-  })).sort((left, right) => compareSessionAttention(left.session, right.session));
+export function createInboxModel({ compareSessionAttention, sessionAttention, sessionRuntimeState }: InboxClassification) {
+  function attentionKind(session: InboxSession): RequestKind | null;
+  function attentionKind(session: InboxSession, includeViewed: true): AttentionKind | null;
+  function attentionKind(session: InboxSession, includeViewed = false): AttentionKind | null {
+    if (sessionAttention(session, includeViewed)) return (session.continuation?.openDecisions ?? 0) > 0 ? "decision" : "input";
+    // Keep diagnostic labels in a manually opened brief without creating a request.
+    if (!includeViewed) return null;
+    const state = session.continuation?.state;
+    if (state === "blocked" || state === "stalled") return state;
+    return sessionRuntimeState(session) === "failed" ? "failure" : null;
+  }
+
+  /** Sessions without a UUID cannot be targeted safely, so they are never offered here. */
+  function attentionItems(groups: readonly InboxGroup[]): AttentionItem[] {
+    return groups.filter(group => group.online).flatMap(group => group.sessions.flatMap(session => {
+      const kind = attentionKind(session);
+      const sessionId = sessionIdentityId(session);
+      return kind && sessionId ? [{ kind, session, sessionId, machine: machineUrl(group), machineName: group.machine.name }] : [];
+    })).sort((left, right) => compareSessionAttention(left.session, right.session));
+  }
+
+  return { attentionKind, attentionItems };
 }
 
 /** A new request on a session that was already visited is a new stop. */
@@ -121,7 +135,7 @@ function timestamp(value: unknown): number | null {
 }
 
 export function hasFreshStatus(session: InboxSession): boolean {
-  return session.runtimeState?.freshness === AGENT_STATUS_FRESHNESS.FRESH && session.runtimeState.stale === false;
+  return session.runtimeState?.freshness === FRESH && session.runtimeState.stale === false;
 }
 
 export function statusTime(session: InboxSession): number | null {

@@ -1,6 +1,9 @@
 import { sessionRuntimeState, sessionTier, type SessionTier } from "../src/agent-runtime-ui";
-import { AGENT_STATUS_STATE } from "../src/agent-status-contract";
+import { AGENT_STATUS_FRESHNESS, AGENT_STATUS_STATE } from "../src/agent-status-contract";
 import type { SessionOrganizationProjection } from "../src/session-organization-contract";
+import { sessionIdentityId, sessionParentReference, sessionReviewed } from "./session-reference";
+
+export { sessionIdentityId, sessionParentReference, sessionReviewed };
 
 export interface DelegationParentReference {
   readonly wolfpackSessionId: string;
@@ -21,6 +24,10 @@ export interface DelegationRuntimeState {
   readonly source?: string;
   readonly stale?: boolean;
   readonly unseen?: boolean;
+  /** Reported by the program itself. Absent for screen-derived states. */
+  readonly inputKind?: string;
+  readonly message?: string;
+  readonly laterSequence?: number;
   readonly transitionSequence?: number;
   readonly acknowledgedSequence?: number;
 }
@@ -59,6 +66,8 @@ export interface DelegationChildSummary {
   readonly total: number;
   /** Current known status of all descendants, excluding the parent itself. */
   readonly status: DelegationDescendantStatus;
+  /** Every descendant once, as words: "1 needs you · 2 working". */
+  readonly text: string;
 }
 
 export type DelegationRowRole = "root" | "child" | "orphan";
@@ -70,24 +79,31 @@ export interface DelegationSessionRow<TSession extends DelegationSessionLike> {
   readonly childSummary: DelegationChildSummary | null;
 }
 
-export function sessionIdentityId(session: DelegationSessionLike): string | null {
-  const id = session.identity?.wolfpackSessionId;
-  return typeof id === "string" && id ? id : null;
-}
-
-export function sessionParentReference(session: DelegationSessionLike): DelegationParentReference | null {
-  const parent = session.identity?.parentSession;
-  if (!parent || typeof parent !== "object") return null;
-  if (!("wolfpackSessionId" in parent) || !("wolfpackSessionName" in parent)) return null;
-  const id = parent.wolfpackSessionId;
-  const name = parent.wolfpackSessionName;
-  if (typeof id !== "string" || !id) return null;
-  if (typeof name !== "string" || !name) return null;
-  return { wolfpackSessionId: id, wolfpackSessionName: name };
-}
-
 function childSort<TSession extends DelegationSessionLike>(a: TSession, b: TSession): number {
   return String(a.name).localeCompare(String(b.name));
+}
+
+/** Only an explicit human decision or fresh input request belongs in the Inbox.
+ * Completion, failure and lack of progress are status, not requests. */
+export function sessionAttention(session: DelegationSessionLike, includeViewed = false): "need" | null {
+  if ((session.continuation?.openDecisions ?? 0) > 0) return "need";
+  if (!includeViewed && sessionReviewed(session)) return null;
+  return sessionRuntimeState(session) === AGENT_STATUS_STATE.NEEDS_INPUT ? "need" : null;
+}
+
+/** Most urgent first. Unseen by the reader and not yet answered are different facts. */
+const DESCENDANT_LABELS = ["needs you", "still waiting", "failed", "working", "done", "idle", "unavailable"] as const;
+function descendantLabel(session: DelegationSessionLike): typeof DESCENDANT_LABELS[number] {
+  const state = sessionRuntimeState(session);
+  const tier = sessionTier(session);
+  if (sessionAttention(session)) return "needs you";
+  if (tier === "need") return "still waiting";
+  if (tier === "fail") return "failed";
+  if (tier === "work") return "working";
+  if (state === AGENT_STATUS_STATE.DONE) return "done";
+  // A report that is no longer fresh says nothing about now.
+  const { stale, freshness = AGENT_STATUS_FRESHNESS.FRESH } = session.runtimeState ?? {};
+  return stale || freshness !== AGENT_STATUS_FRESHNESS.FRESH || state === AGENT_STATUS_STATE.UNKNOWN ? "unavailable" : "idle";
 }
 
 const DESCENDANT_STATUS_PRIORITY: Record<DelegationDescendantStatus, number> = {
@@ -104,7 +120,12 @@ export function summarizeDelegationChildren(
       ? "unavailable" : sessionTier(descendant);
     if (DESCENDANT_STATUS_PRIORITY[candidate] > DESCENDANT_STATUS_PRIORITY[status]) status = candidate;
   }
-  return { total: sessions.length, status };
+  const labels = descendants.map(descendantLabel);
+  const text = DESCENDANT_LABELS.flatMap(label => {
+    const count = labels.filter(candidate => candidate === label).length;
+    return count ? [`${count} ${label === "needs you" && count > 1 ? "need you" : label}`] : [];
+  }).join(" · ");
+  return { total: sessions.length, status, text };
 }
 
 export function delegationChildSummaryText(summary: DelegationChildSummary): string {

@@ -940,7 +940,21 @@ describe("control api schema compatibility samples", () => {
     }, artifact)).toEqual([]);
   });
 
+  test("item report selectors reject unpaired conflict fields and client paths", () => {
+    const request = httpRequest("continuation_artifact");
+    const id = Bun.randomUUIDv7();
+    const fields = { id, owner: id, revision: 1, itemId: "result", status: "completed", digest: "a".repeat(64) };
+    expect(validate(request, fields, artifact)).toEqual([]);
+    expect(validate(request, { ...fields, decisionId: id, reportIndex: 0 }, artifact)).toEqual([]);
+    for (const extra of [{ decisionId: id }, { reportIndex: 0 }, { resultRef: "/tmp/result" }]) {
+      expect(validate(request, { ...fields, ...extra }, artifact)).not.toEqual([]);
+    }
+  });
+
   test("agent runtime acknowledgement request is typed", () => {
+    const keep = { sessionId: Bun.randomUUIDv7(), transitionSequence: 3, keep: true };
+    expect(validate(httpRequest("ackAgentRuntimeState"), keep, artifact)).toEqual([]);
+    expect(validate(httpRequest("ackAgentRuntimeState"), { ...keep, sessionId: "broker-child" }, artifact)).not.toEqual([]);
     expect(validate(httpRequest("ackAgentRuntimeState"), {
       sessionId: "broker-child",
       transitionSequence: 3,

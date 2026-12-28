@@ -45,13 +45,16 @@ const GIT_STATUS_MAX_OUTPUT = 1024 * 1024;
 interface AgentRuntimeAckBody extends Record<string, unknown> {
   sessionId: string;
   transitionSequence: number;
+  keep?: boolean;
 }
 
 function isAgentRuntimeAckBody(body: Record<string, unknown>): body is AgentRuntimeAckBody {
-  const allowedKeys = new Set(["sessionId", "transitionSequence"]);
+  const allowedKeys = new Set(["sessionId", "transitionSequence", "keep"]);
   return Object.keys(body).every(key => allowedKeys.has(key))
     && typeof body.sessionId === "string"
     && body.sessionId.length > 0
+    && (body.keep === undefined || (typeof body.keep === "boolean"
+      && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(body.sessionId)))
     && typeof body.transitionSequence === "number"
     && Number.isInteger(body.transitionSequence)
     && body.transitionSequence > 0;
@@ -99,10 +102,16 @@ return {
   "GET /api/sessions": async (_req, res) => {
     const sessions = await ctx.sessionObservation.observeDashboardSessions();
     const continuations = await projectSessionContinuations(ctx, sessions.flatMap(s => s.identity ? [s.identity.wolfpackSessionId] : []));
-    json(res, { sessions: sessions.map(session => ({ ...session,
-      ...(session.identity && { continuation: continuations.get(session.identity.wolfpackSessionId) }),
-      organization: session.identity ? ctx.sessionOrganization.project(session.identity.wolfpackSessionId) : { status: "unavailable" },
-    })) });
+    json(res, { sessions: sessions.map(session => {
+      const id = session.identity?.wolfpackSessionId;
+      // A cached observation can predate a review or Later edit. Do not mix transitions.
+      const current = id ? ctx.agentRuntimeStateStore.get(id) : undefined;
+      return { ...session,
+        ...(current && current.runId === id && current.transitionSequence === session.runtimeState.transitionSequence && { runtimeState: current }),
+        ...(id && { continuation: continuations.get(id) }),
+        organization: id ? ctx.sessionOrganization.project(id) : { status: "unavailable" },
+      };
+    }) });
   },
 
   "POST /api/agent-runtime-state/ack": async (req, res) => {
@@ -111,7 +120,9 @@ return {
     if (!isAgentRuntimeAckBody(body)) {
       return json(res, { error: "sessionId and positive integer transitionSequence required" }, 400);
     }
-    const runtimeState = ctx.agentRuntimeStateStore.acknowledge(body.sessionId, body.transitionSequence);
+    const runtimeState = body.keep === undefined
+      ? ctx.agentRuntimeStateStore.acknowledge(body.sessionId, body.transitionSequence)
+      : ctx.agentRuntimeStateStore.setLater(body.sessionId, body.transitionSequence, body.keep);
     if (!runtimeState) return json(res, { error: "runtime state not found" }, 404);
     json(res, { ok: true, runtimeState });
   },

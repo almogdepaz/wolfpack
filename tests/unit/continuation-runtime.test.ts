@@ -86,6 +86,59 @@ async function stalledAttempt(outcome: "submitted" | "pasted_not_submitted" | "u
   return { ...f, write, backend, stalled, pointers, key: pointers[0]!.key };
 }
 
+test("a structured answer survives restart and frees only the ordinary owner wake", async () => {
+  const f = await fixture();
+  const choices = [{ id: "internal", label: "Internal" }, { id: "beta", label: "Beta", detail: "Invite the testers" }];
+  await f.command("escalate", { reason: "owner_request", scope: { kind: "record" }, question: "Which track?", choices });
+  await f.advance(61_000);
+  expect(await f.runtime.take(f.owner, f.now())).toEqual([]);
+  const asked = await f.store.get(f.id);
+  const answer = { id: f.id, decisionId: asked.decisions[0]!.id, action: "answer", choiceId: "beta", expectRevision: asked.revision, opId: Bun.randomUUIDv7() };
+  // An agent, including the owner that asked, cannot answer for the human.
+  await expect(f.gateway.execute("decide", { ...answer, callerSession: f.owner })).rejects.toMatchObject({ status: 403 });
+  await expect(f.gateway.execute("decide", { ...answer, expectRevision: asked.revision - 1 })).rejects.toMatchObject({ status: 409 });
+  await expect(f.gateway.execute("decide", { ...answer, text: "Nightly" })).rejects.toMatchObject({ status: 400 });
+  expect(await f.store.get(f.id)).toEqual(asked);
+  f.calls.length = 0;
+  await f.gateway.execute("decide", answer);
+  await f.runtime.idle();
+  // The owner reads the exact choice, also after a server restart.
+  const [decision] = (await new ContinuationStore(f.root).get(f.id)).decisions;
+  expect(decision).toMatchObject({ choices, question: "Which track?", resolution: { action: "answer", choiceId: "beta", by: "human" } });
+  expect(f.calls).toEqual([f.owner]);
+  const pointers = await f.runtime.take(f.owner, f.now());
+  expect(pointers.map(p => [p.reason, p.nodeId])).toEqual([["approved_step", "check"]]);
+  expect((await f.store.get(f.id)).steps[0]).toMatchObject({ status: "pending", attempt: null });
+});
+
+test("an answer never wakes the owner to repeat failed work; an explicit retry does", async () => {
+  const f = await fixture();
+  const attemptId = Bun.randomUUIDv7();
+  await f.command("start", { stepId: "check", opId: attemptId });
+  await f.command("finish", { stepId: "check", attemptId, status: "failed" });
+  await f.command("escalate", { reason: "owner_request", scope: { kind: "record" }, question: "Which track?", choices: [{ id: "a", label: "A" }, { id: "b", label: "B" }] });
+  const human = async (verb: string, fields: Record<string, unknown>) => {
+    await f.gateway.execute(verb, { id: f.id, opId: Bun.randomUUIDv7(), ...fields });
+    await f.runtime.idle();
+  };
+  const asked = await f.store.get(f.id);
+  await human("decide", { decisionId: asked.decisions[0]!.id, action: "answer", choiceId: "b", expectRevision: asked.revision });
+  await human("set-state", { state: "paused" });
+  await human("set-state", { state: "active" });
+  await f.advance(61_000);
+  await f.advance(3_600_000);
+  expect(await f.runtime.take(f.owner, f.now())).toEqual([]);
+  const held = await new ContinuationStore(f.root).get(f.id);
+  expect(held.steps[0]).toMatchObject({ status: "failed", attempt: { id: attemptId, n: 1 } });
+  expect(held.decisions[0]).toMatchObject({ resolution: { action: "answer", choiceId: "b" } });
+  // The human sees one blocked step, not a silent stop.
+  const open = held.decisions.filter(d => !d.resolution);
+  expect(open).toMatchObject([{ reason: "no_progress_after_wake", scope: { kind: "step", id: "check" } }]);
+  await human("decide", { decisionId: open[0]!.id, action: "retry" });
+  const pointers = await f.runtime.take(f.owner, f.now());
+  expect(pointers.map(p => [p.reason, p.nodeId])).toEqual([["approved_step", "check"]]);
+});
+
 test("only submitted viewer text on the owner retires a stalled attempt without skipping verification", async () => {
   const f = await stalledAttempt();
   f.write("\r");

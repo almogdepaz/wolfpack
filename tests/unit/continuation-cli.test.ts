@@ -64,3 +64,15 @@ test("human creation and JSON add support the full declared graph without identi
   expect(() => parseContinuationCommand(["report", "record", "--unknown", "value"], owner)).toThrow();
   expect(() => parseContinuationCommand(["show", "--machine", "peer"], owner)).toThrow();
 });
+
+test("answers and offered choices parse only where they belong", () => {
+  const session = Bun.randomUUIDv7();
+  expect(parseContinuationCommand(["decide", "record", "--decision", "d", "--action", "answer", "--choice", "beta", "--expect-revision", "7"], undefined).body)
+    .toMatchObject({ id: "record", decisionId: "d", action: "answer", choiceId: "beta", expectRevision: 7 });
+  const choices = [{ id: "internal", label: "Internal" }, { id: "beta", label: "Beta" }];
+  expect(parseContinuationCommand(["escalate", "record", "--question", "Which?", "--reason", "owner_request", "--data", JSON.stringify({ scope: { kind: "record" }, choices })], session).body)
+    .toMatchObject({ callerSession: session, choices });
+  expect(() => parseContinuationCommand(["escalate", "record", "--choice", "beta"], session)).toThrow("--choice not valid");
+  expect(continuationHelp("escalate")).toContain("choices");
+  expect(continuationHelp("decide")).toContain("--choice");
+});

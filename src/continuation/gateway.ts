@@ -1,7 +1,7 @@
 import { createAutonomy } from "./autonomy.js";
 import { createHash } from "node:crypto";
 import { createContinuation, mutateContinuation, operationHash, runnableSteps, continuationSummary, ContinuationError, type Continuation, type MutationResult } from "./domain.js";
-import { canonicalContinuationArtifactPath, inspectContinuationArtifact } from "./digest.js";
+import { canonicalContinuationArtifactPath, inspectContinuationArtifact, readContinuationReport } from "./digest.js";
 import { ContinuationStore } from "./store.js";
 import { projectContinuationOwner } from "./projection.js";
 import { continuationDue } from "./evaluator.js";
@@ -9,11 +9,11 @@ import { continuationDue } from "./evaluator.js";
 export const CONTINUATION_MUTATION_FIELDS: Readonly<Record<string, readonly string[]>> = {
   create: ["ownerSessionId", "goal", "items", "steps", "autonomy"], add: ["items", "steps", "edges", "backgrounds"], bind: ["itemId", "taskId"],
   withdraw: ["stepId"], start: ["stepId"], finish: ["stepId", "attemptId", "status", "ref"], report: ["itemId", "status", "resultRef"],
-  consume: ["itemId", "status", "digest"], escalate: ["reason", "scope", "question"],
+  consume: ["itemId", "status", "digest"], escalate: ["reason", "scope", "question", "choices"],
   approach: ["gateId", "approachId", "hypothesis", "difference", "test", "evidence"],
   recover: ["gateId", "approachId", "diagnosis", "evidence"],
   assess: ["gateId", "approachId", "status", "evidence", "lessons", "direction", "cost", "risks"],
-  decide: ["decisionId", "action", "reportIndex", "newSessionId", "stepId", "additional", "ref"],
+  decide: ["decisionId", "action", "reportIndex", "newSessionId", "stepId", "additional", "ref", "choiceId"],
   "set-state": ["state"], complete: ["status", "evidence"],
 };
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -44,6 +44,35 @@ export class ContinuationGateway {
       due: continuationDue(record, { now: (this.options.now ?? Date.now)(), dead }), ...(result && { result }) };
   }
   async get(id: string): Promise<ContinuationView> { return this.view(await this.options.store.get(id)); }
+  private artifactRoots(owner: string, child?: string): string[] {
+    return [this.options.session(owner)?.projectPath, child ? this.options.session(child)?.projectPath : undefined]
+      .filter((path): path is string => !!path);
+  }
+
+  /** Hold the record lock across selection and inspection, without changing the record. */
+  async readReport(query: URLSearchParams): Promise<Buffer> {
+    const { id, owner, itemId, revision, status, digest, decisionId, reportIndex } = Object.fromEntries(query);
+    const fields = ["id", "owner", "itemId", "revision", "status", "digest"];
+    if (decisionId !== undefined) fields.push("decisionId", "reportIndex");
+    if (query.size !== fields.length || !fields.every(key => query.get(key))
+      || !id || !UUID.test(id) || !owner || !UUID.test(owner) || !digest || !/^[a-f0-9]{64}$/.test(digest)
+      || (reportIndex !== undefined && !/^(0|[1-9]\d?)$/.test(reportIndex))) {
+      throw new ContinuationError(400, "CONTINUATION_INVALID", "invalid report selector");
+    }
+    return this.options.store.transact(id, record => {
+      const item = record.items.find(i => i.id === itemId);
+      const outcome = decisionId === undefined ? item?.outcome : record.decisions.find(d =>
+        d.id === decisionId && !d.resolution && d.reason === "conflicting_outcome"
+        && d.scope.kind === "item" && d.scope.id === itemId)?.reports?.[Number(reportIndex)];
+      if (record.id !== id || record.owner.sessionId !== owner || String(record.revision) !== revision
+        || !item || !outcome?.resultRef || outcome.digest !== digest || outcome.status !== status) {
+        throw new ContinuationError(409, "CONTINUATION_CONFLICT", "report no longer current");
+      }
+      const roots = this.artifactRoots(owner, outcome.by === "child" ? item.childSessionId : undefined);
+      return readContinuationReport(outcome.resultRef, roots, digest);
+    });
+  }
+
   async list(owner?: string) {
     const result = await this.options.store.list();
     const records = result.records.filter(r => owner === undefined || r.owner.sessionId === owner);
@@ -145,7 +174,7 @@ export class ContinuationGateway {
         const requestHash = record.autonomy && verb === "report" ? operationHash(command, caller) : undefined;
         if (verb === "report" && body.resultRef !== undefined) {
           if (typeof body.resultRef !== "string") throw new ContinuationError(400, "CONTINUATION_INVALID", "invalid resultRef");
-          const roots = [this.options.session(record.owner.sessionId)?.projectPath, reportingChild ? this.options.session(caller!)?.projectPath : undefined].filter((p): p is string => !!p);
+          const roots = this.artifactRoots(record.owner.sessionId, reportingChild ? caller! : undefined);
           let declared: string | undefined;
           try {
             Object.assign(command, inspectContinuationArtifact(body.resultRef, roots));

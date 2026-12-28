@@ -22,6 +22,8 @@ test("explicit JWT configs isolate HTTP enforcement and operational health", asy
       });
     })));
     expect((await fetch(`http://127.0.0.1:${ports[0]}/api/sessions`)).status).toBe(401);
+    expect((await fetch(`http://127.0.0.1:${ports[0]}/api/continuations/v1/artifact`)).status).toBe(401);
+    expect((await fetch(`http://127.0.0.1:${ports[0]}/api/agent-runtime-state/ack`, { method: "POST" })).status).toBe(401);
     expect((await fetch(`http://127.0.0.1:${ports[1]}/api/sessions`)).status).toBe(200);
     expect(operationalHealth(contexts[0]).auth).toEqual({ mode: "jwt" });
     expect(operationalHealth(contexts[1]).auth).toEqual({ mode: "none" });

@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { digestContinuationArtifact } from "../../src/continuation/digest.js";
+import { digestContinuationArtifact, readContinuationReport } from "../../src/continuation/digest.js";
 
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
@@ -35,6 +35,23 @@ test("digest rejects relative, outside, directory, final symlink and ancestor es
   for (const path of ["result", join(outside, "result"), project, join(project, "link"), join(project, "escape/result")]) {
     expect(() => digestContinuationArtifact(path, [project])).toThrow();
   }
+});
+
+test("View report rejects binary and oversized bytes even when their digest matches", () => {
+  const { project } = fixture();
+  const path = join(project, "report");
+  const limit = 256 * 1024;
+  for (const bytes of [Buffer.from([0xff]), Buffer.from("hello\0"), Buffer.from("escape\x1b"), Buffer.alloc(limit + 1, 65)]) {
+    writeFileSync(path, bytes);
+    const digest = digestContinuationArtifact(path, [project]);
+    expect(() => readContinuationReport(path, [project], digest)).toThrow();
+  }
+  const bytes = Buffer.alloc(limit, 65);
+  writeFileSync(path, bytes);
+  const digest = digestContinuationArtifact(path, [project]);
+  expect(readContinuationReport(path, [project], digest)).toEqual(bytes);
+  expect(() => readContinuationReport(path, [], digest)).toThrow();
+  expect(() => readContinuationReport(path, [project], "0".repeat(64))).toThrow();
 });
 
 test("digest rejects an artifact over 16 MiB", () => {

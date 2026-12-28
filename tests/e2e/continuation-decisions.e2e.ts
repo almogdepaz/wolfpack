@@ -617,7 +617,7 @@ test("decision brief identifies the owner, permission, branch and reported evide
 });
 
 test("decision brief distinguishes absent evidence from conflicting reports", async ({ page }) => {
-  const dialog = await openRecords(page, [{ ...quietRecord("review"), decisions: [
+  const dialog = await openRecords(page, [{ ...quietRecord("review"), owner: { sessionId: "owner" }, decisions: [
     { id: "unknown", reason: "ambiguous_side_effect", scope: { kind: "step", id: "4" } },
     { id: "conflict", reason: "conflicting_outcome", scope: { kind: "item", id: "result" }, reports: [
       { by: "child", status: "completed", resultRef: "/private/report", digest: "a".repeat(64) }, { by: "owner", status: "failed" },
@@ -633,6 +633,47 @@ test("decision brief distinguishes absent evidence from conflicting reports", as
   await expect(reports.getByRole("listitem").first()).toContainText(/completed.*child.*digest/i);
   await expect(reports.getByRole("listitem").last()).toContainText(/failed.*owner/);
   await expect(dialog).not.toContainText("/private/report");
+  const request = page.waitForRequest("**/api/continuations/v1/artifact?*");
+  await page.route("**/api/continuations/v1/artifact?*", route => route.fulfill({ contentType: "text/plain", body: "First report" }));
+  await reports.getByText("View report").click();
+  const query = new URL((await request).url()).searchParams;
+  expect(query.get("decisionId")).toBe("conflict");
+  expect(query.get("reportIndex")).toBe("0");
+  await expect(reports.locator("pre")).toHaveText("First report");
+});
+
+test("decision brief: an answered question leaves its failed step blocked behind an explicit retry", async ({ page }) => {
+  const failed = { id: "4", title: "Review screenshots", status: "failed", rerun: "safe", gate: "approved", after: [] };
+  const record = { ...quietRecord("review"), owner: { sessionId: "owner" }, steps: [failed], decisions: [
+    { id: "ask", reason: "owner_request", question: "Which track?", scope: { kind: "record" }, choices: [{ id: "a", label: "Internal" }, { id: "b", label: "Beta" }] },
+  ] as Record<string, unknown>[] };
+  const posts: Record<string, unknown>[] = [];
+  await page.route("**/api/continuations/v1/decide", route => {
+    posts.push(route.request().postDataJSON());
+    record.revision++;
+    // The server's result: the answer is resolved, and the failed step keeps its own blocker.
+    record.decisions = posts.length > 1 ? [] : [{ id: "hold", reason: "no_progress_after_wake", scope: { kind: "step", id: "4" } }];
+    return route.fulfill({ json: { record } });
+  });
+  const dialog = await openRecords(page, [record], "needs_decision");
+  await expect(dialog).toContainText("It approves and retries nothing");
+  await expect(dialog.getByRole("button", { name: /Resume|Approve|Retry/, includeHidden: true })).toHaveCount(0);
+  await dialog.getByRole("radio", { name: "Beta" }).check();
+  await dialog.getByRole("button", { name: "Send answer" }).click();
+  await expect(dialog.getByRole("status")).toHaveText("No open decisions.");
+  await expect(dialog.getByRole("heading", { name: "Plan blocked" })).toBeVisible();
+  // No reminder was ever sent for this step. Say what is true: it failed.
+  await expect(dialog).toContainText("This work failed. It stays blocked until you choose what to do.");
+  await expect(dialog).not.toContainText("after reminders");
+  await expect(dialog.getByRole("button", { name: "Wake again", includeHidden: true })).toHaveCount(0);
+  expect(posts).toHaveLength(1);
+  expect(posts[0]).toMatchObject({ decisionId: "ask", action: "answer", choiceId: "b", expectRevision: 2 });
+  await dialog.getByText("More actions").click();
+  await dialog.getByRole("button", { name: "Retry step" }).click();
+  expect(posts).toHaveLength(1);
+  await page.locator("#app-dialog-confirm").click();
+  await expect.poll(() => posts.length).toBe(2);
+  expect(posts[1]).toMatchObject({ decisionId: "hold", action: "retry", expectRevision: 3 });
 });
 
 test("decision brief withholds the snapshot if a plan changed owners", async ({ page }) => {
@@ -682,9 +723,13 @@ test("plan reassessment shows the evidence and grants only the confirmed increme
     approaches: [{ id: "first", status: "failed", hypothesis: "Preserve <script>reports</script>", test: "Replay",
       recoveries: [{ diagnosis: "Timeout", evidence: "offline" }],
       result: { evidence: "Lost two", lessons: "Invalid sibling", direction: "Try per-finding validation", cost: "offline", risks: "false positives" } }] };
-  const dialog = await openRecords(page, [{ ...quietRecord("review"), autonomy: { gates: [gate] },
+  const outcome = { status: "completed", by: "child", digest: "a".repeat(64), resultRef: "/private/checks" };
+  const dialog = await openRecords(page, [{ ...quietRecord("review"), autonomy: { gates: [gate] }, owner: { sessionId: "owner" },
+    items: [{ id: "checks", gateId: gate.id, outcome }, { id: "other", gateId: "elsewhere", outcome }],
     decisions: [{ id: "budget", reason: "gate_reassessment", scope: { kind: "gate", id: gate.id } }] }], "needs_decision");
   await expect(dialog.getByRole("heading", { name: "Reassess approach" })).toBeVisible();
+  await expect(dialog.getByText("View report")).toHaveCount(1);
+  await expect(dialog.locator(".continuation-evidence")).toContainText("checks");
   await expect(dialog.getByText("Try per-finding validation")).toBeVisible();
   await expect(dialog.getByText(/1 of 1 failed/).first()).toBeVisible();
   await dialog.getByText("Approach history").click();
@@ -989,7 +1034,9 @@ for (const [name, plan, title, pill, stepLabel] of [
     const card = dialog.getByRole("article");
     await expect(dialog.getByRole("status")).toHaveText("No open decisions.");
     await expect(card.getByRole("heading")).toHaveText(title);
-    await expect(card).toContainText("No progress recorded after reminders.");
+    // Failed work was never reminded. Only a real stall says that reminders ran.
+    await expect(card).toContainText(title === "Plan blocked" ? "This work failed. It stays blocked until you choose what to do." : "No progress recorded after reminders.");
+    if (title === "Plan blocked") await expect(card).not.toContainText("reminders");
     await expect(dialog.locator(".continuation-state")).toHaveText(pill);
     await expect(dialog.getByRole("listitem").filter({ hasText: "Build" })).toContainText(stepLabel);
     await expect(dialog).not.toContainText("Needs decision");

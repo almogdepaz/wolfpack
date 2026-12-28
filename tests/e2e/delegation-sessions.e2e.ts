@@ -117,12 +117,13 @@ test("descendant status colors existing controls without changing parent state o
   const dashboard = page.locator('#session-list .machine-group:not(.needs-you)');
   const parentCard = dashboard.locator('[data-session-order-id="parent-id"]');
   const toggle = parentCard.locator('.delegation-sidebar-toggle');
-  await expect(toggle).toHaveAttribute("aria-label", "Expand 1 child agent; a descendant failed");
-  await expect(toggle).toHaveAttribute("title", "Expand 1 child agent; a descendant failed");
+  await expect(toggle).toHaveAttribute("aria-label", "Expand 1 child agent: 1 failed · 1 done");
+  await expect(toggle).toHaveAttribute("title", "Expand 1 child agent: 1 failed · 1 done");
   await expect(parentCard).toHaveClass(/tier-idle/);
-  await expect(toggle).toHaveText("1 agent");
+  await expect(toggle).toHaveText("1 failed · 1 done");
   await expect(dashboard.locator('.sub-session-card')).toHaveCount(0);
-  const size = await toggle.boundingBox();
+  // The text counts states, so its width follows the words. The row must not move.
+  const size = await toggle.boundingBox(), rowSize = await parentCard.boundingBox();
   await toggle.focus();
   await page.keyboard.press("Enter");
   await expect(toggle).toHaveAttribute("aria-expanded", "true");
@@ -164,8 +165,9 @@ test("descendant status colors existing controls without changing parent state o
     expect(colors.actual).toBe(colors.expected);
     expect(colors.contrast).toBeGreaterThanOrEqual(4.5);
     const box = await toggle.boundingBox();
-    expect(box!.width).toBeCloseTo(size!.width, 0);
     expect(box!.height).toBeCloseTo(size!.height, 0);
+    const row = await parentCard.boundingBox();
+    expect([row!.width, row!.height]).toEqual([rowSize!.width, rowSize!.height]);
   }
   sessions[2] = trustedSession("grandchild", "failed", { id: "child-id", name: "child" });
   await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
@@ -180,7 +182,7 @@ test("descendant status colors existing controls without changing parent state o
     await page.locator('#session-chip').click();
     const drawerToggle = page.locator('#drawer-list .drawer-item[data-val="parent"] + .delegation-sidebar-toggle');
     await expect(drawerToggle).toHaveClass(/descendant-fail/);
-    await expect(drawerToggle).toHaveAttribute("aria-label", "Expand 1 child agent; a descendant failed");
+    await expect(drawerToggle).toHaveAttribute("aria-label", "Expand 1 child agent: 1 failed · 1 done");
   }
 });
 
@@ -714,7 +716,7 @@ test("expanded child cards stay compact and inside the session list", async ({ p
   const soloCard = list.locator('.card[data-session-order-machine=""][data-session-order-id="solo-id"]');
   const toggle = parentCard.locator(".delegation-sidebar-toggle");
   await expect(parentCard).toBeVisible();
-  await expect(toggle).toHaveText(/1 agent$/);
+  await expect(toggle).toHaveText(testInfo.project.name === "desktop" ? /1 agent$/ : "1 idle");
   const collapsedChevron = await toggle.locator(".delegation-sidebar-toggle-icon")
     .evaluate(element => {
       const style = getComputedStyle(element);
@@ -752,7 +754,7 @@ test("expanded child cards stay compact and inside the session list", async ({ p
   expect(Math.abs(collapsedParentBox!.height - soloBox!.height)).toBeLessThanOrEqual(1);
   await toggle.click();
   await expect(toggle).toHaveAttribute("aria-expanded", "true");
-  await expect(toggle).toHaveText(/1 agent$/);
+  await expect(toggle).toHaveText(testInfo.project.name === "desktop" ? /1 agent$/ : "1 idle");
   await expect.poll(() => toggle.locator(".delegation-sidebar-toggle-icon")
     .evaluate(element => getComputedStyle(element).transform)).not.toBe(collapsedChevron.transform);
 
@@ -799,7 +801,7 @@ test("mobile drawer groups child sessions directly under their parent", async ({
 
   const parentItem = drawer.locator('.drawer-item[data-val="parent"]');
   const toggle = parentItem.locator("..").locator(".delegation-sidebar-toggle");
-  await expect(toggle).toHaveAttribute("aria-label", "Expand 1 child agent; all descendants idle");
+  await expect(toggle).toHaveAttribute("aria-label", "Expand 1 child agent: 1 idle");
   await expect(toggle).toHaveAttribute("aria-expanded", "false");
   const toggleBox = await toggle.boundingBox();
   expect(toggleBox).not.toBeNull();
@@ -838,13 +840,13 @@ test("dashboard delegation cards hide children until toggled and visibly nest ex
   const children = dashboard.locator(".sub-session-card");
   await expect(parentCard).toBeVisible();
 
-  const toggle = parentCard.getByRole("button", { name: "Expand 2 child agents; all descendants idle", exact: true });
-  await expect(toggle).toHaveText("2 agents");
+  const toggle = parentCard.getByRole("button", { name: "Expand 2 child agents: 2 idle", exact: true });
+  await expect(toggle).toHaveText("2 idle");
   await expect(toggle).toHaveAttribute("aria-expanded", "false");
   await expect(children).toHaveCount(0);
 
   await toggle.click();
-  const collapse = parentCard.getByRole("button", { name: "Collapse 2 child agents; all descendants idle", exact: true });
+  const collapse = parentCard.getByRole("button", { name: "Collapse 2 child agents: 2 idle", exact: true });
   await expect(collapse).toHaveAttribute("aria-expanded", "true");
   await expect(children).toHaveCount(2);
   await expect(page.locator("#sessions-view")).toBeVisible();
@@ -945,14 +947,14 @@ test("dashboard delegation cards hide children until toggled and visibly nest ex
   }
 
   await collapse.click();
-  await expect(parentCard.getByRole("button", { name: "Expand 2 child agents; all descendants idle", exact: true })).toHaveAttribute("aria-expanded", "false");
+  await expect(parentCard.getByRole("button", { name: "Expand 2 child agents: 2 idle", exact: true })).toHaveAttribute("aria-expanded", "false");
   await expect(children).toHaveCount(0);
   await expect(page.locator("#sessions-view")).toBeVisible();
   if (testInfo.project.name === "desktop") {
     await collapseInitialSessionMenu(page);
     const sidebar = page.locator("#sidebar-session-list");
     await expect(sidebar.locator(".sub-session-card")).toHaveCount(0);
-    await sidebar.getByRole("button", { name: "Expand 2 child agents; all descendants idle", exact: true }).click();
+    await sidebar.getByRole("button", { name: "Expand 2 child agents: 2 idle", exact: true }).click();
     await expect(sidebar.locator(".sub-session-card")).toHaveCount(2);
     await page.locator("#sidebar-expand-btn").click();
     await expect(collapse).toHaveAttribute("aria-expanded", "true");
