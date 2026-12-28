@@ -1,4 +1,4 @@
-import { realpathSync, statSync } from "node:fs";
+import { realpathSync, statSync, type BigIntStats } from "node:fs";
 import { createInterface } from "node:readline";
 import { Readable } from "node:stream";
 import { discoverPiPackageDir } from "../chatgpt/approval.js";
@@ -174,10 +174,13 @@ export async function openPiModelTrial({ projectDir, provider, model, signal, pa
   const ready = Promise.withResolvers<PiModelEntry & { id: string }>();
   ready.promise.catch(() => undefined);
   let gone = false;
+  let closeTrial: (() => void) | undefined;
   const lines = createInterface({ input: Readable.fromWeb(helper.stdout as never) });
   lines.on("line", line => {
     if (line.length > MAX_LINE) return helper.kill("SIGKILL");
-    const message = JSON.parse(line) as { ready?: PiModelEntry & { id: string }; turn?: number; event?: Record<string, unknown>; end?: true };
+    let message: { ready?: PiModelEntry & { id: string }; turn?: number; event?: Record<string, unknown>; end?: true };
+    // Killed in the middle of a line, or something printed there: this helper is of no use any more. Its exit ends the turn.
+    try { message = JSON.parse(line); } catch { return helper.kill("SIGKILL"); }
     if (message.ready) return ready.resolve(message.ready);
     const turn = turns.get(message.turn!);
     if (message.event) turn?.event(message.event);
@@ -188,6 +191,8 @@ export async function openPiModelTrial({ projectDir, provider, model, signal, pa
     if (code !== 0 && code !== null) log.warn("the Pi model helper stopped", { provider, code, reason });
     ready.reject(new HelperGone());
     for (const turn of [...turns.values()]) turn.end(new HelperGone());
+    // Also when idle, so Settings does not show access that is gone. Graceful: the last answer is still being written.
+    closeTrial?.();
   });
   /** A helper that has just died cannot be written to; its exit ends the turn. */
   const tell = (message: object) => {
@@ -249,9 +254,17 @@ export async function openPiModelTrial({ projectDir, provider, model, signal, pa
     failed: message => ({ type: "error", reason: "error", usage: NO_USAGE, errorMessage: message }),
     dispose,
   };
-  const { dev, ino } = statSync(projectDir, { bigint: true });
-  const pkg = statSync(realpathSync(piPackageDir), { bigint: true });
+  let dev: bigint, ino: bigint, pkg: BigIntStats;
+  try {
+    ({ dev, ino } = statSync(projectDir, { bigint: true }));
+    pkg = statSync(realpathSync(piPackageDir), { bigint: true });
+  } catch (error) {
+    dispose();
+    throw error;
+  }
   const trial = openModelTrial({ projectDir, model, profile: `Pi · ${PROVIDER_NAMES[known]}`, limits: { entry }, signal, api: "pi-messages" }, dialect);
+  closeTrial = () => trial.close(true);
+  if (gone) closeTrial();
   return { trial, binding: { ...trial.claim(), piPackageDir, projectIdentity: `${dev}:${ino}`, packageIdentity: `${pkg.dev}:${pkg.ino}` } };
 }
 const NO_USAGE = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };

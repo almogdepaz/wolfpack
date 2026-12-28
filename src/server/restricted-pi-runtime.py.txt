@@ -1,8 +1,9 @@
 # Embedded as data in the server binary. On the host, `scan` reads metadata before launch and `sweep`
 # only renames HEAD of repositories created since; everything else runs only after bwrap isolation.
-import errno, json, os, pty, re, select, shutil, socket, socketserver, stat, subprocess, sys, termios, threading, time, tty
+import errno, json, os, pty, re, select, shutil, signal, socket, socketserver, stat, subprocess, sys, termios, threading, time, tty
 
 MODEL_SOCKET = '/run/model.sock'
+PARENT = 3  # Read end of the launcher's pipe; readable only once the launcher has ended.
 NODE = '/usr/bin/node'
 CLI = '/opt/pi/dist/bundle/cli.js'
 NULL_DEVICE = os.makedev(1, 3)
@@ -448,6 +449,8 @@ def relay(child, master):
             except BlockingIOError:
                 pass
             return os.waitstatus_to_exitcode(status)
+        if select.select([PARENT], [], [], 0)[0]:
+            return 1  # The launcher outside is gone, and with it the session.
         current = termios.tcgetwinsize(0)
         if current != size:
             termios.tcsetwinsize(master, current)
@@ -478,6 +481,8 @@ def terminal(program, argv, start=lambda: None):
     child, master = pty.fork()
     if child == 0:
         termios.tcsetwinsize(0, size)
+        for name in (signal.SIGPIPE, signal.SIGXFSZ):
+            signal.signal(name, signal.SIG_DFL)  # Python ignores them, and a program would inherit that.
         os.execv(program, argv)
     start()
     try:
@@ -509,6 +514,7 @@ if __name__ == '__main__':
                 sys.exit('Restricted Pi: the model socket is unavailable.')
         sys.exit(0)
 
+    os.set_inheritable(PARENT, False)
     if json.loads(sys.argv[4]).get('shell'):
         os.umask(0o022)
         with open('/home/pi/.bashrc', 'x') as f:

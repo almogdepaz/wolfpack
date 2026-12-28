@@ -473,6 +473,29 @@ async function restrictedSkills(owner: bigint, mounts: string[], list: string): 
   return { args, names };
 }
 
+/**
+ * The parent of the sandbox; it lives exactly as long as the session, because the broker's kill or a PTY hangup
+ * ends it. It has one thread: --die-with-parent follows the *thread* that forked bwrap, and the broker's own
+ * forking thread exits after 10 s idle. That signal alone is not enough: a parent that dies before bwrap has asked
+ * for it leaves the sandbox running. So this process also holds the only write end of a pipe, and the runtime in the
+ * sandbox, which inherits the read end as fd 3, stops when that closes. bwrap gets an empty environment.
+ */
+const LAUNCH = `
+import os, signal, sys
+read, write = os.pipe()
+child = os.fork()
+if child == 0:
+    for name in ('SIGINT', 'SIGPIPE', 'SIGXFSZ'):
+        signal.signal(getattr(signal, name), signal.SIG_DFL)
+    os.dup2(read, 3)
+    os.set_inheritable(3, True)
+    os.execve(sys.argv[1], sys.argv[1:], {})
+os.close(read)
+signal.signal(signal.SIGINT, signal.SIG_DFL)
+code = os.waitstatus_to_exitcode(os.waitpid(child, 0)[1])
+sys.exit(code if code >= 0 else 128 - code)
+`;
+
 async function command(projectDir: string, binding?: LaunchBinding | typeof SHELL, admit?: (baseline: ProjectBaseline) => Promise<void>): Promise<string[]> {
   const shell = binding === SHELL;
   const { piPackageDir, modelSocket, model, mask, identity, gitProblem } = await loadPolicy(projectDir, binding);
@@ -517,13 +540,8 @@ async function command(projectDir: string, binding?: LaunchBinding | typeof SHEL
   await runHelper([...base, "check"], "Restricted Pi sandbox, checkout or model socket unavailable.");
   // Only once every check passed, and before the broker can run Pi: later repositories are the session's own.
   await admit?.({ root: identity[0], repositories });
-  // --die-with-parent follows the *thread* that forked bwrap. The broker forks on a tokio blocking
-  // thread that exits after 10 s idle, which killed live sessions. A single-threaded shell parent
-  // lives exactly as long as the session: the broker's kill or a PTY hangup ends it, then bwrap's
-  // parent-death signal tears down the sandbox. The trailing `exit` keeps sh from exec'ing bwrap.
-  // sh exports PWD (the host path), which bwrap's PID 1 would expose in /proc/1/environ.
   const [env, clear, ...sandbox] = base;
-  return [env, clear, "/bin/sh", "-c", 'unset PWD; "$@"; exit $?', "sh", ...sandbox, "run", model, binding && !shell ? binding.api ?? "openai-responses" : "openai-completions"];
+  return [env, clear, "/usr/bin/python3", "-I", "-S", "-B", "-c", LAUNCH, ...sandbox, "run", model, binding && !shell ? binding.api ?? "openai-responses" : "openai-completions"];
 }
 
 export async function restrictedPiCommand(projectDir: string, binding?: LaunchBinding, admit?: (baseline: ProjectBaseline) => Promise<void>): Promise<string[]> {

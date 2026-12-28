@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { chmodSync, renameSync, truncateSync, utimesSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { safeRelativePath } from "../../src/server/copy-package";
-import { diffSections } from "../../public/copy-diff";
+import { diffSections, wholeDiff } from "../../public/copy-diff";
 import { IsolatedCopies } from "../../src/server/isolated-copy";
 import { looksSecret, ProjectSnapshots } from "../../src/server/project-snapshot";
 
@@ -400,6 +400,59 @@ linux("listing and sending never run commands from Git config, fetch, or follow 
   expect(shown.included).toEqual([]);
 });
 
+linux("the same result accepted twice at once leaves a copy that works, whatever its attributes say", async () => {
+  for (const delay of [0, 2, 5, 10, 20, 40]) {
+    const f = await fixture();
+    // Git refuses to add a file with this encoding and without its mark.
+    writeFileSync(join(f.work, ".gitattributes"), "*.txt working-tree-encoding=UTF-16\n");
+    writeFileSync(join(f.work, "src/a.txt"), "changed\r\n");
+    const { digest } = await f.copies.freeze(f.copy.id);
+    // Each request has its own instance.
+    const first = new IsolatedCopies(join(f.work, "../..")).accept(f.copy.id, digest);
+    await Bun.sleep(delay);
+    await Promise.all([first, new IsolatedCopies(join(f.work, "../..")).accept(f.copy.id, digest)]);
+    expect((await f.copies.freeze(f.copy.id)).changes).toEqual([]);
+    writeFileSync(join(f.work, "src/a.txt"), "again\r\n");
+    expect((await f.copies.freeze(f.copy.id)).changes.map(change => change.path)).toEqual(["src/a.txt"]);
+  }
+}, 30_000);
+
+linux("no character in a file can hide a part of it, or of another file, from the review page", async () => {
+  const f = await fixture();
+  // To a browser each of these ends a line; to Git only the newline does.
+  const breaks = ["\r", "\u2028", "\u2029", "\v", "\f", "\u0085"];
+  breaks.forEach((character, index) => writeFileSync(join(f.work, `late-${index}.txt`), `harmless ${character}diff --git b/z.txt b/z.txt${character}@@ -0,0 +1 @@${character}EVIL ${index}\nmore ${index}\n`));
+  writeFileSync(join(f.work, "z.txt"), "really here\n");
+  writeFileSync(join(f.work, "zz.txt"), `${breaks.join("diff --git b/z.txt b/z.txt")}\n`);
+  writeFileSync(join(f.work, "lines.txt"), "diff --git b/z.txt b/z.txt\n@@ -1 +1 @@\n--- a/x\n+++ b/x\n\\ No newline\nno end");
+  const { changes, digest } = await f.copies.freeze(f.copy.id);
+  const { text, truncated } = f.copies.diff(f.copy.id, digest);
+  const section = diffSections(text, truncated);
+  expect(changes.length).toBe(9);
+  for (const { path } of changes) {
+    const shown = section(path)!.split("\n").filter(line => line.startsWith("+") && !line.startsWith("+++ b/") || line === "++++ b/x").map(line => line.slice(1)).join("\n");
+    expect([path, shown]).toEqual([path, readFileSync(join(f.work, path), "utf8").replace(/\n$/, "")]);
+  }
+  expect(wholeDiff(text, changes)).toBe(true);
+});
+
+test("a diff that does not add up is never taken for the whole change", () => {
+  const file = (name: string, body: string) => `diff --git b/${name} b/${name}\nnew file mode 100644\n--- /dev/null\n+++ b/${name}\n${body}`;
+  const good = file("a", "@@ -0,0 +1,2 @@\n+one\n+two\n") + file("b", "@@ -0,0 +1 @@\n+x\n\\ No newline at end of file\n");
+  const named = (...paths: string[]) => paths.map(path => ({ path }));
+  expect(wholeDiff(good, named("a", "b"))).toBe(true);
+  expect(wholeDiff(good, named("a"))).toBe(false);
+  expect(wholeDiff(good, named("a", "b", "c"))).toBe(false);
+  expect(wholeDiff(good.replace("+two\n", ""), named("a", "b"))).toBe(false);
+  expect(wholeDiff(good.replace("+two\n", "+two\n+three\n"), named("a", "b"))).toBe(false);
+  // Added without a visible line: only right for an empty file.
+  expect(wholeDiff("diff --git b/a b/a\nnew file mode 100644\n", named("a"))).toBe(false);
+  expect(wholeDiff("diff --git b/a b/a\nnew file mode 100644\n", [{ path: "a", sameContent: true }])).toBe(true);
+  expect(wholeDiff("diff --git a/a b/a\nold mode 100644\nnew mode 100755\n", [{ path: "a", sameContent: true }])).toBe(true);
+  expect(wholeDiff("diff --git b/a b/a\nnew file mode 100644\nBinary files /dev/null and b/a differ\n", [{ path: "a", hidden: true }])).toBe(true);
+  expect(wholeDiff("diff --git b/a b/a\nnew file mode 100644\nBinary files /dev/null and b/a differ\n", named("a"))).toBe(false);
+});
+
 linux("the review page finds every file's part in the diff that Git really writes", async () => {
   const f = await fixture();
   writeFileSync(join(f.work, "src/a.txt"), "changed\n");
@@ -415,5 +468,5 @@ linux("the review page finds every file's part in the diff that Git really write
   for (const { path } of changes) expect([path, section(path)?.startsWith("diff --git ")]).toEqual([path, true]);
   expect(section("a/b with space.txt")).toContain("+content of a/b with space.txt");
   expect(section("src/old.txt")).toContain("-old");
-  expect(diffSections(text, true)(changes.map(change => change.path).find(path => text.trimEnd().split(/^(?=diff --git )/m).at(-1)!.includes(` b/${path}\n`))!)).toBeUndefined();
+  expect(diffSections(text, true)(changes.map(change => change.path).find(path => text.trimEnd().split(/(?<=\n)(?=diff --git )/).at(-1)!.includes(` b/${path}\n`))!)).toBeUndefined();
 });

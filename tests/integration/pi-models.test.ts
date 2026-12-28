@@ -46,6 +46,9 @@ export class ModelRuntime {
     const message = (content, extra) => ({ role: "assistant", content, usage, stopReason: "stop", api: "SECRET", headers: "SECRET", ...extra });
     yield { type: "start", partial: message([]) };
     if (text.includes("crash")) process.exit(3);
+    if (text.includes("halfway")) { process.stdout.write('{"turn":3,"event":{"type":"text_de'); process.kill(process.pid, "SIGKILL"); }
+    if (text.includes("print")) process.stdout.write("a library says hello\\n");
+    if (text.includes("soon")) setTimeout(() => process.exit(4), 100);
     if (text.includes("hang")) { await new Promise(done => options.signal.addEventListener("abort", done)); log({ aborted: true }); return; }
     if (text.includes("fail")) { yield { type: "error", reason: "error", error: message([], { errorMessage: text.slice(text.indexOf("fail") + 5) + " SECRET-DETAIL" }) }; return; }
     if (last.role === "user" && text.includes("use ")) {
@@ -166,6 +169,22 @@ node("cancelling stops the provider call; a dead helper ends access; closing let
   expect((await f.events([system, user("crash")])).at(-1).errorMessage).toContain("Model access for this session has ended");
   await until(() => f.trial.closed);
 
+  // Killed in the middle of a line, or a line that is not ours: an error of this session, never of the server.
+  for (const word of ["halfway", "print"]) {
+    const next = await active();
+    expect((await next.events([system, user(word)])).at(-1).errorMessage).toContain("Model access for this session has ended");
+    await until(() => next.trial.closed);
+  }
+  // Also while nobody asks: nothing may show access that is gone.
+  const idle = await active();
+  expect((await idle.events([system, user("soon")])).at(-1).type).toBe("done");
+  await until(() => idle.trial.closed);
+
+  const gone = await fixture();
+  rmSync(gone.projectDir, { recursive: true });
+  await expect(gone.open()).rejects.toThrow();
+  await until(() => existsSync(join(gone.root, "saved")));
+
   const other = await fixture();
   const { trial } = await other.open();
   trial.close();
@@ -232,14 +251,27 @@ test.skipIf(!installedPi)("restricted Pi: installed Pi edits an isolated copy th
   cleanups.push(() => client.close());
   await until(() => client.isConnected());
   const identities = new SessionIdentityStore(undefined, "memory");
-  const backend = new BrokerBackend(client, undefined, { sessionIdentityStore: () => identities, piPackageDir: () => f.packageDir });
+  let forgotten = 0;
+  const copyAsks = { forget: () => { forgotten++; }, receive: () => ({}), list: () => [] };
+  const backend = new BrokerBackend(client, undefined, { sessionIdentityStore: () => identities, piPackageDir: () => f.packageDir, copyAsks: copyAsks as never });
   cleanups.push(() => backend.revokeRestrictedPlan());
   const settings = () => ({ agentCmd: "pi" });
   const piModel = { provider: "anthropic", model };
   // Never for a host session or a live project.
   await expect(backend.createSession("host", f.root, "pi", settings, { piModel })).rejects.toThrow("only for isolated copies");
   await expect(backend.createSession("live", f.root, "pi", settings, { piModel, restricted: true })).rejects.toThrow("only for isolated copies");
-  const { wolfpackSessionId } = await backend.createSession("copy", work, "pi", settings, { piModel, restricted: true });
+  // A second start at any moment of the first one is refused, and takes nothing from it.
+  let started = false;
+  const first = backend.createSession("copy", work, "pi", settings, { piModel, restricted: true }).finally(() => { started = true; });
+  let refused = 0;
+  while (!started) {
+    await expect(backend.createSession("copy", work, "pi", settings, { piModel, restricted: true })).rejects.toThrow("already being started");
+    refused++;
+    await Bun.sleep(20);
+  }
+  const { wolfpackSessionId } = await first;
+  expect(refused).toBeGreaterThan(5);
+  writeFileSync(join(work, "../incoming/kept"), "");
   let output = "";
   const screen = () => Bun.stripANSI(output);
   client.subscribeOutput(wolfpackSessionId, frame => { output += Buffer.from(frame.data).toString(); });
@@ -253,6 +285,7 @@ test.skipIf(!installedPi)("restricted Pi: installed Pi edits an isolated copy th
   // Never two in one copy, but others side by side, each with its own answers.
   await expect(backend.createSession("second", work, "pi", settings, { piModel, restricted: true })).rejects.toThrow("already running in this copy, in session copy");
   expect(backend.restrictedPlanAccess()).toHaveLength(1);
+  expect([forgotten, existsSync(join(work, "../incoming/kept"))]).toEqual([1, true]);
   const others = await Promise.all(["one", "two"].map(async name => {
     const dir = copy();
     const { wolfpackSessionId: id } = await backend.createSession(name, dir, "pi", settings, { piModel, restricted: true });

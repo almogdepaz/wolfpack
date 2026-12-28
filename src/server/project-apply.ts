@@ -22,6 +22,8 @@ interface ApplyRecord {
   readonly staged: boolean;
   /** Indexes of changes not at rest yet. */
   readonly pending: readonly number[];
+  /** What undoing it left for the owner to look at. */
+  readonly checks?: readonly Check[];
 }
 
 /** A file the owner should look at. Only `unreachable` ones are tried again. */
@@ -58,11 +60,17 @@ function writeNew(path: string, content: Uint8Array): void {
   try { writeFileSync(fd, content); fsyncSync(fd); } finally { closeSync(fd); }
 }
 
+const isCheck = (value: unknown): value is Check => {
+  const { path, why } = (value ?? {}) as Record<string, unknown>;
+  return typeof path === "string" && (why === "yours" || why === "missing" || why === "unreachable");
+};
+
 function isRecord(value: unknown): value is ApplyRecord {
-  const { state, tag, digest, changes, folders, staged, pending } = (value && typeof value === "object" ? value : {}) as Record<string, unknown>;
+  const { state, tag, digest, changes, folders, staged, pending, checks } = (value && typeof value === "object" ? value : {}) as Record<string, unknown>;
   return (state === "applying" || state === "applied" || state === "undone") && typeof tag === "string" && COPY_ID.test(tag) && typeof digest === "string"
     && Array.isArray(changes) && changes.every(isFileChange) && typeof staged === "boolean"
     && Array.isArray(folders) && folders.every(folder => typeof folder === "string")
+    && (checks === undefined || (Array.isArray(checks) && checks.every(isCheck)))
     && Array.isArray(pending) && pending.every(index => Number.isSafeInteger(index) && index >= 0 && index < changes.length);
 }
 
@@ -155,7 +163,7 @@ export class ProjectApply {
     });
     if (record.state !== "applied") for (const folder of [...record.folders].reverse()) this.removeEmpty(folder);
     this.sync(record);
-    writePrivateJsonFile(this.recordFile, { ...record, pending, ...(record.state === "applying" && !pending.length && { state: "undone" as const }) } satisfies ApplyRecord);
+    writePrivateJsonFile(this.recordFile, { ...record, pending, ...(checks.length && record.state !== "applied" && { checks }), ...(record.state === "applying" && !pending.length && { state: "undone" as const }) } satisfies ApplyRecord);
     if (checks.length) log.warn("an Apply left files to check", { projectDir: this.projectDir, state: record.state, originals: this.originals, checks: checks.slice(0, 100) });
     return checks;
   }
@@ -247,7 +255,11 @@ export class ProjectApply {
       }
     }
     // When the owner saved a newer version meanwhile, that stays and the one before it is kept in `later/`.
-    if (find(old) && !this.putBack(old, target)) this.release(record, index, old);
+    if (find(old) && !this.putBack(old, target)) {
+      this.release(record, index, old);
+      // It may be an edit of what Apply had written, so the owner has to look at it.
+      yours = true;
+    }
     rmSync(staged, { force: true });
     if (yours) return "yours";
     // Its folder was moved away, and took what Apply had put there along.

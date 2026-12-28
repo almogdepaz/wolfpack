@@ -125,6 +125,13 @@ export class ProjectSnapshots {
     return this.applies(id).map(apply => apply.record()).findLast(record => record?.state === "applied")?.digest ?? START;
   }
 
+  /** What the owner still has to look at because the last Apply was undone, for example after a crash. */
+  note(id: string): string | undefined {
+    const last = this.applies(this.get(id).id).at(-1);
+    const record = last?.record();
+    return record?.state === "undone" && record.checks?.length ? `Your last Apply was undone. ${last!.describe(record.checks)}` : undefined;
+  }
+
   /** Writes the approved result into the project: every file, or none. Runs no Git, hooks or project code. */
   apply(id: string, resultFile: string, digest: string): { applied: number; originals: string } {
     const { projectDir, root } = this.get(id);

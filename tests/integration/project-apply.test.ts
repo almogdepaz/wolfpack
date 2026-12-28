@@ -156,6 +156,27 @@ test("a file added to a folder that is moved away meanwhile is reported, not cal
   }
 });
 
+test("an edit made between a crash and the next start stays, and the owner is told", () => {
+  const f = fixture();
+  // Everything is in place, but the Apply is not final yet.
+  const crash = new Error("crash");
+  let links = 0;
+  const steps = { rename: renameSync, unlink: () => { throw crash; }, link: (from: string, to: string) => { linkSync(from, to); if (++links === 3) throw crash; } } as ApplySteps;
+  expect(() => f.apply(steps).run("digest", CHANGES, CONTENTS)).toThrow();
+  const record = join(f.directory, "apply.json");
+  writeFileSync(record, JSON.stringify({ ...JSON.parse(readFileSync(record, "utf8")), state: "applying", pending: CHANGES.map((_, index) => index) }));
+  // Editors save by replacing the file.
+  rmSync(join(f.project, "a.txt"), { force: true });
+  save(f.project, "a.txt", "a new, edited");
+  const checks = f.apply().settle();
+  expect(checks).toContainEqual({ path: "a.txt", why: "yours" });
+  expect(readFileSync(join(f.project, "a.txt"), "utf8")).toBe("a new, edited");
+  expect(f.originals()["a.txt"]).toBe("a old");
+  // Remembered, so the review page can still say it later.
+  expect(f.apply().record()).toMatchObject({ state: "undone", checks: [{ path: "a.txt", why: "yours" }] });
+  expect(f.apply().describe(checks)).toContain("a.txt (has your latest edit)");
+});
+
 test("killed at any step, the next start restores everything or finishes; killed again while undoing, too", () => {
   const script = (project: string, directory: string, action: string, at: number) => Bun.spawnSync([process.execPath, "-e", `
     import { linkSync, renameSync, unlinkSync } from "node:fs";

@@ -1,8 +1,8 @@
 import { call, discardCopy, el, findMachines, LONG_MS, message, MINUTES, sessionPath, visible, type Copy } from "./copies-shared";
 import { askView } from "./copy-ask";
-import { diffSections } from "./copy-diff";
+import { diffSections, wholeDiff } from "./copy-diff";
 
-interface Change { path: string; kind: "added" | "changed" | "deleted"; runsAutomatically: boolean; hidden?: true }
+interface Change { path: string; kind: "added" | "changed" | "deleted"; runsAutomatically: boolean; hidden?: true; sameContent?: true }
 interface Review { digest: string; unsupported: string[]; diff: string; diffTruncated: boolean; appliedBefore: boolean; changes: Change[] }
 
 const REFRESH_MS = 3_000;
@@ -62,6 +62,8 @@ export async function showReview(page: HTMLElement, id: string): Promise<void> {
   page.replaceChildren(top, state, request, content, bar);
   let copy: Copy | undefined;
   let shown: Review | undefined;
+  /** What the last Apply left for the owner to look at. */
+  let lastApply: string | undefined;
   let applying = false;
   let newer = false;
 
@@ -97,8 +99,8 @@ export async function showReview(page: HTMLElement, id: string): Promise<void> {
 
   const drawActions = () => {
     if (!shown) return;
-    const { changes, unsupported, diffTruncated, digest } = shown;
-    const possible = changes.length > 0 && !unsupported.length && !diffTruncated;
+    const { changes, unsupported, diff, diffTruncated, digest } = shown;
+    const possible = changes.length > 0 && !unsupported.length && !diffTruncated && wholeDiff(diff, changes);
     actions.replaceChildren(
       ...(newer ? [act("Show the latest changes", load, possible ? "" : "main")] : []),
       ...(possible ? [act(`Apply ${files(changes.length)} to ${copy!.project}${copy!.from ? ` on ${copy!.from}` : ""}`, async () => {
@@ -130,10 +132,12 @@ export async function showReview(page: HTMLElement, id: string): Promise<void> {
     const first = changes.filter(change => change.runsAutomatically || change.hidden);
     const views = [...first, ...changes.filter(change => !first.includes(change))].map(change => fileView(change, section(change.path)));
     content.replaceChildren(
+      ...(lastApply ? [el("p", { className: "warn", textContent: lastApply })] : []),
       el("p", {}, changes.length ? `${files(changes.length)} changed. Your project changes only when you apply.` : appliedBefore ? "Nothing new since your last Apply." : "No changes yet."),
       ...(first.length ? [el("p", { className: "warn", textContent: `Read the first ${first.length === 1 ? "one" : first.length} carefully: marked files can run by themselves, instruct your tools, or have content that is not shown.` })] : []),
       ...(unsupported.length ? [el("p", { className: "warn", textContent: `This result cannot be applied. It has links, special or very large files, nested repositories, or a file replaced by a folder: ${unsupported.map(visible).join(", ")}` })] : []),
       ...(diffTruncated ? [el("p", { className: "warn", textContent: "The changes are too long to show in full, so they cannot be applied from here." })] : []),
+      ...(!diffTruncated && !wholeDiff(diff, changes) ? [el("p", { className: "warn", textContent: "Wolfpack cannot show all of these changes correctly, so they cannot be applied. Please report this, and do not trust what is shown below." })] : []),
       ...views,
       ...(changes.length ? [el("p", { className: "soft", textContent: "The marks are hints, not a complete list: source files and tests run too. Files that Git ignores are not included." })] : []));
   };
@@ -141,6 +145,8 @@ export async function showReview(page: HTMLElement, id: string): Promise<void> {
   async function load(): Promise<void> {
     const reply = await call<unknown>("/copies/review", { id }, "", 2 * MINUTES);
     if (!isReview(reply)) throw new Error("The answer was incomplete. Try again.");
+    // From the project's machine. An older Wolfpack there does not know this question.
+    lastApply = await call<{ note?: string }>("/copies/note", { id }, copy?.from ?? "").then(answer => answer.note, () => undefined);
     shown = reply;
     newer = false;
     note.textContent = "";

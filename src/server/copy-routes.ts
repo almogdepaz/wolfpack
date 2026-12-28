@@ -15,7 +15,7 @@ import type { ServerContext } from "./context.js";
 import { installDependencies } from "./copy-dependencies.js";
 import { copiesRoot, isInsideCopies } from "./copy-location.js";
 import { availableSkills, chooseSkills, chosenSkills } from "./copy-skills.js";
-import { COPY_LIMITS, IsolatedCopyError, MACHINE_NAME, START } from "./copy-package.js";
+import { COPY_LIMITS, IsolatedCopyError, MACHINE_NAME, sha256, START } from "./copy-package.js";
 import { DEV_DIR } from "./dev-dir.js";
 import { DuplicateSessionError } from "./backend-contract.js";
 import { hasOnlyKeys, json, parseObjectBody } from "./http.js";
@@ -32,6 +32,7 @@ const PACKAGE_TYPE = "application/octet-stream";
 const MAX_PACKAGE_BYTES = COPY_LIMITS.historyBytes + COPY_LIMITS.totalBytes + 16 * 1024 * 1024;
 const TRANSFER_TIMEOUT_MS = 10 * 60_000;
 const HANDSHAKE_TIMEOUT_MS = 8_000;
+const NO_CONTENT = sha256("");
 const STOP_TIMEOUT_MS = 10_000;
 
 const AUTOMATIC_FOLDERS = /(^|\/)(\.github|\.gitlab|\.circleci|\.husky|\.githooks|hooks|\.claude|\.codex|\.cursor|\.gemini|\.pi|\.agents|\.vscode|\.idea|\.zed|\.devcontainer|\.cargo|\.yarn|\.mvn|gradle)\//i;
@@ -265,6 +266,7 @@ export function createCopyRoutes(ctx: Pick<ServerContext, "devDir"> & Partial<Pi
         json(res, outcome);
       } finally { removeFile(received); }
     }),
+    "POST /api/copies/note": command(["id"], async (body, res) => json(res, { note: origin.note(text(body.id)) })),
     "POST /api/copies/forget": command(["id"], async (body, res) => { await origin.discard(text(body.id)); json(res, { ok: true }); }),
 
     // ── The copy's machine ──
@@ -295,6 +297,8 @@ export function createCopyRoutes(ctx: Pick<ServerContext, "devDir"> & Partial<Pi
         digest, unsupported, diff, diffTruncated, appliedBefore: base !== START,
         changes: changes.map(({ path, before, after, mode, beforeMode, hidden }) => ({
           path, kind: before === null ? "added" : after === undefined ? "deleted" : "changed", runsAutomatically: runsAutomatically(path, mode ?? beforeMode ?? undefined), ...(hidden && { hidden }),
+          // Only then is a part without any line right, for example an empty file or a new permission.
+          ...((before ?? NO_CONTENT) === (after ?? NO_CONTENT) && { sameContent: true }),
         })),
       });
     }),

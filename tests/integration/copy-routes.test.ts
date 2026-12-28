@@ -1,8 +1,9 @@
 import { afterEach, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join, resolve } from "node:path";
+import { wholeDiff } from "../../public/copy-diff";
 import { BrokerClient } from "../../src/broker/client";
 import { BrokerBackend } from "../../src/server/broker-backend";
 import { copiesRoot } from "../../src/server/copy-location";
@@ -11,6 +12,7 @@ import { installDependencies } from "../../src/server/copy-dependencies";
 import { createCopyRoutes, runsAutomatically, type CopyRouteOptions } from "../../src/server/copy-routes";
 import { IsolatedCopies } from "../../src/server/isolated-copy";
 import { openProjectGit } from "../../src/server/project-git";
+import { restrictedShellCommand } from "../../src/server/restricted-pi";
 import { ProjectSnapshots } from "../../src/server/project-snapshot";
 import { SessionIdentityStore } from "../../src/server/session-identity";
 
@@ -89,6 +91,22 @@ linux("a project goes to another machine, is changed there and comes back only a
   expect((await host.call("discard", { id })).body).toEqual({ ok: true });
   expect((await mac.call("forget", { id })).body).toEqual({ ok: true });
   expect(existsSync(projectDir)).toBe(false);
+});
+
+linux("every kind of change adds up on the review page", async () => {
+  const root = temporary();
+  const host = await machine(root, "linux");
+  const { dir } = project(host.devDir, "app", { "gone.txt": "1\n2\n", "gone-empty.txt": "", "mode.sh": "x\n", "both.sh": "x\n", "bin.dat": "\0a", "fill.txt": "", "drain.txt": "x\n", "end.txt": "no end" });
+  const { id } = (await host.call("create", { project: "app", fingerprint: (await host.call("preview", { project: "app" })).body.fingerprint })).body;
+  const work = (await host.call("folder", { id })).body.projectDir;
+  for (const path of ["gone.txt", "gone-empty.txt"]) rmSync(join(work, path));
+  for (const [path, content] of Object.entries({ "both.sh": "y\n", "bin.dat": "\0b", "fill.txt": "now\n", "drain.txt": "", "end.txt": "no end\n", "new-empty.txt": "", "new.txt": Array.from({ length: 50 }, (_, line) => line).join("\n"), "a.txt": "\r\n\u2028diff --git b/new.txt b/new.txt\n" })) writeFileSync(join(work, path), content);
+  for (const path of ["mode.sh", "both.sh"]) chmodSync(join(work, path), 0o755);
+  const review = (await host.call("review", { id })).body;
+  expect(review.changes.length).toBe(11);
+  expect(review.changes.filter((change: any) => change.sameContent).map((change: any) => change.path)).toEqual(["gone-empty.txt", "mode.sh", "new-empty.txt"]);
+  expect(wholeDiff(review.diff, review.changes)).toBe(true);
+  expect(existsSync(join(dir, "new.txt"))).toBe(false);
 });
 
 linux("a machine that returns something else than what was reviewed changes nothing", async () => {
@@ -303,6 +321,42 @@ setInterval(() => {}, 1000);`);
   expect(existsSync(projectDir)).toBe(true);
   expect((await host.call("discard", { id })).body).toEqual({ ok: true });
   expect(existsSync(projectDir)).toBe(false);
+}, 30_000);
+
+test.skipIf(!sandbox || !broker)("a session ended at any moment of its start leaves nothing running", async () => {
+  const root = temporary();
+  const work = join(root, "dev/.wolfpack-copies", crypto.randomUUID(), "work");
+  mkdirSync(work, { recursive: true });
+  writeFileSync(join(work, "../copy.json"), "{}");
+  Bun.spawnSync(["/usr/bin/git", "init", "-q", work]);
+  const socketPath = join(root, "broker.sock");
+  const proc = Bun.spawn([broker!], { cwd: root, env: { WOLFPACK_BROKER_SOCKET: socketPath, WOLFPACK_BROKER_LOG: "warn", HOME: root, PATH: "/usr/bin" }, stdout: "ignore", stderr: "inherit" });
+  cleanups.push(async () => { proc.kill(); await proc.exited; });
+  const until = async (ready: () => boolean) => { for (let i = 0; !ready(); i++) { if (i > 600) throw Error(`timeout: ${ready}`); await Bun.sleep(10); } };
+  await until(() => existsSync(socketPath));
+  const client = new BrokerClient({ socketPath });
+  client.start();
+  cleanups.push(() => client.close());
+  await until(() => client.isConnected());
+  const command = await restrictedShellCommand(work);
+  // bwrap and the runtime both have the folder's identity or path among their arguments.
+  const related = () => readdirSync("/proc").filter(pid => /^\d+$/.test(pid)).filter(pid => {
+    try { const line = readFileSync(`/proc/${pid}/cmdline`, "utf8"); return line.includes(work) || line.includes(identity); } catch { return false; }
+  });
+  const { dev, ino } = statSync(work, { bigint: true });
+  const identity = `${dev}:${ino}`;
+  // Killed before it has set up its first mapping, bwrap itself waits forever: nothing is mounted and nothing has
+  // started in it, or ever will. Everything else that is left could still write to the copy.
+  const running = () => related().filter(pid => { try { return readFileSync(`/proc/${pid}/comm`, "utf8") !== "bwrap\n"; } catch { return false; } });
+  const ends: Promise<unknown>[] = [];
+  for (let index = 0; index < 60; index++) {
+    const reply = await client.request("create_session", { command, name: `s${index}`, cwd: work, env: [], cols: 80, rows: 24 });
+    const { id } = reply.payload!.session as { id: string };
+    await Bun.sleep(index % 30);
+    ends.push(client.request("kill_session", { session_id: id, signal: 1 }));
+  }
+  await Promise.all(ends);
+  try { await until(() => running().length === 0); } finally { for (const pid of related()) process.kill(Number(pid), "SIGKILL"); }
 }, 30_000);
 
 linux("a model of the owner's Pi starts only from this host's own page, for one existing copy", async () => {

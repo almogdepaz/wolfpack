@@ -48,6 +48,9 @@ function isCopy(value: unknown): value is IsolatedCopy {
  * agent may change freely, and `base`, which it never sees. The host never runs Git on `work`, whose
  * config is hostile; an offline sandbox reads it and returns plain data.
  */
+/** The last `accept` of each copy, by folder. */
+const accepting = new Map<string, Promise<unknown>>();
+
 export class IsolatedCopies {
   constructor(private readonly directory: string) {}
 
@@ -163,6 +166,16 @@ export class IsolatedCopies {
    * built beside the old one and takes effect with one write, so a crash leaves one or the other.
    */
   async accept(id: string, digest: string): Promise<void> {
+    // Apply can be confirmed from two tabs, and each request has its own instance of this class.
+    const folder = join(this.directory, id);
+    const before = accepting.get(folder) ?? Promise.resolve();
+    const mine = before.then(() => this.acceptNext(id, digest));
+    const settled = mine.catch(() => undefined);
+    accepting.set(folder, settled);
+    try { await mine; } finally { if (accepting.get(folder) === settled) accepting.delete(folder); }
+  }
+
+  private async acceptNext(id: string, digest: string): Promise<void> {
     const copy = this.get(id);
     if (copy.revision === digest) return;
     const result = openPackage(join(this.result(id, digest), "result"), isResultHeader);
@@ -174,6 +187,9 @@ export class IsolatedCopies {
       const base = join(root, name);
       await rm(base, { recursive: true, force: true });
       await cp(join(root, copy.base), base, { recursive: true, verbatimSymlinks: true, preserveTimestamps: true });
+      // Bytes as they were applied: attributes from the result could make Git refuse or convert them. This base never becomes a work folder.
+      mkdirSync(join(base, ".git", "info"), { recursive: true });
+      writeFileSync(join(base, ".git", "info", "attributes"), "* !text !eol !crlf !ident !filter !working-tree-encoding\n");
       await this.record(base, changes.map(({ path, mode }, index) => ({ path, mode, content: result.content(index) })), "Applied to your project");
       writePrivateJsonFile(join(root, "copy.json"), { ...copy, revision: digest, base: name } satisfies IsolatedCopy);
       await rm(join(root, copy.base), { recursive: true, force: true });

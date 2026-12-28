@@ -39,7 +39,7 @@ test("a copy starts from the files that were shown and changes the project only 
       case "create": return reply({ error: "Restricted Pi is unavailable." }, 503);
       case "chatgpt": return reply(body.action === "models" ? { profile: "personal", models: ["gpt-test"] } : { id: "approval", model: "gpt-test" });
       case "copies/review": return reply({ digest, unsupported: [], diffTruncated: false, diff: [
-        `diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n-old\n--- a/x\n same\r\n+<b>new</b>\n+ok();${" ".repeat(3000)}evil();\n+a\u3164b\u00a0c\n+crlf\r\n`,
+        `diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1,3 +1,5 @@\n-old\n--- a/x\n same\r\n+<b>new</b>\n+ok();${" ".repeat(3000)}evil();\n+a\u3164b\u00a0c\n+crlf\r\n`,
         "diff --git a/package.json b/package.json\n--- a/package.json\n+++ b/package.json\n@@ -1 +1 @@\n-1\n+2\n",
         `diff --git b/src/long.ts b/src/long.ts\nnew file mode 100644\n@@ -0,0 +1,300 @@\n${"+line\n".repeat(300)}`,
         "diff --git a/x.js b/x.js\nBinary files a/x.js and b/x.js differ\n"].join(""),
@@ -160,6 +160,41 @@ test("the review follows Pi: it says when Pi is done, and never swaps what you a
   await expect(state).toHaveText("Pi is still working", { timeout: 8000 });
   files = 0; working = false;
   await expect(page.locator("#page")).toContainText("Nothing new since your last Apply.", { timeout: 8000 });
+});
+
+test("code cannot hide behind other line breaks, and a diff that does not add up offers no Apply", async ({ page }) => {
+  const added = (path: string, ...lines: string[]) => `diff --git b/${path} b/${path}\nnew file mode 100644\n--- /dev/null\n+++ b/${path}\n@@ -0,0 +1,${lines.length} @@\n${lines.map(line => `+${line}\n`).join("")}`;
+  const changes: object[] = [{ path: "a.ts", kind: "added", runsAutomatically: false }, { path: "b.ts", kind: "added", runsAutomatically: false }];
+  const hiding = "// fine\rdiff --git b/b.ts b/b.ts\u2028diff --git b/b.ts b/b.ts";
+  let diff = added("a.ts", hiding, "EVIL_A();") + added("b.ts", "EVIL_B();");
+  let note: string | undefined;
+  await page.route(/\/api\/copies/, route => {
+    const action = new URL(route.request().url()).pathname.slice("/api/copies".length);
+    return route.fulfill({ json: action === "/review" ? { digest: "d", unsupported: [], diff, diffTruncated: false, changes } : action === "/note" ? { note } : { copies: [{ id, project: "app", createdAt: 1 }] } });
+  });
+  await page.goto(`${server.baseUrl}/copies.html?review=${id}`);
+  const apply = page.getByRole("button", { name: "Apply 2 files to app" });
+  await expect(apply).toBeVisible();
+  const parts = page.locator("details.change .diff");
+  await expect(parts.nth(0)).toContainText("+// fine<U+000D>diff --git b/b.ts b/b.ts<U+2028>diff --git b/b.ts b/b.ts");
+  await expect(parts.nth(0)).toContainText("+EVIL_A();");
+  await expect(parts.nth(1)).toHaveText("@@ -0,0 +1,1 @@\n+EVIL_B();\n");
+
+  // Whatever the reason, a missing line, file or explanation is said, and nothing can be applied.
+  const whole = diff;
+  for (const broken of [whole.replace("+EVIL_A();\n", ""), added("a.ts", hiding, "EVIL_A();"), whole.replace(/@@ -0,0 \+1,1 @@\n\+EVIL_B\(\);\n/, "")]) {
+    expect(broken).not.toBe(whole);
+    diff = broken;
+    await page.reload();
+    await expect(page.locator("#page")).toContainText("Wolfpack cannot show all of these changes correctly, so they cannot be applied.");
+    await expect(page.getByRole("button", { name: /^Apply/ })).toHaveCount(0);
+  }
+  // What a crash during the last Apply left for the owner is said here, too.
+  diff = whole;
+  note = "Your last Apply was undone. Please check: a.ts (has your latest edit).";
+  await page.reload();
+  await expect(page.locator("#page")).toContainText(note);
+  await expect(apply).toBeVisible();
 });
 
 test("what Pi asks for is shown with its reason and answered in one place", async ({ page }, info) => {

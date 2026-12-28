@@ -669,7 +669,7 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
   private readonly claudeTaskIntegration: () => boolean;
   /** Model access of sandboxed sessions, one entry each. Closed ones are dropped when the set is read. */
   private readonly modelTrials = new Set<RestrictedPlanTrial>();
-  /** Launches that are still opening their access, by project folder. */
+  /** Sandboxed Pi that are still starting, by project folder. */
   private readonly pendingModels = new Map<string, AbortController>();
   private identityStore?: SessionIdentityStore;
   readonly childEvents: ReturnType<typeof createChildEvents>;
@@ -982,27 +982,36 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
     return true;
   }
 
-  private claimPlan(cwd: string, id: string) {
+  private claimPlan(cwd: string, id: string, signal: AbortSignal) {
     const host = this.options.restrictedPlanHost;
     if (!host || process.platform !== "linux") throw new RestrictedPiError("ChatGPT launches are unavailable on this server.");
-    return this.claimModel(cwd, signal => openApprovedPlan(cwd, id, host, signal));
+    return this.claimModel(openApprovedPlan(cwd, id, host, signal));
   }
 
-  private async claimModel<T extends { trial: RestrictedPlanTrial }>(cwd: string, open: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  private async claimModel<T extends { trial: RestrictedPlanTrial }>(opening: Promise<T>): Promise<T> {
+    const opened = await opening;
+    if (opened.trial.closed) throw new RestrictedPiError("The launch was cancelled.");
+    this.modelTrials.add(opened.trial);
+    return opened;
+  }
+
+  /**
+   * Holds the project for one starting Pi until the broker lists its session or the launch failed; before that
+   * nothing else shows it. Two in one folder would overwrite each other's work and share what the owner allows.
+   */
+  private async reservePi(cwd: string): Promise<{ signal: AbortSignal; release: () => void }> {
     if (this.pendingModels.has(cwd)) throw new RestrictedPiError("Pi is already being started in this project.");
     // Reserve before the first await; a disconnect also cancels a launch waiting on the keyring.
     const pending = new AbortController();
     this.pendingModels.set(cwd, pending);
+    const release = () => { this.pendingModels.delete(cwd); };
     try {
-      // Two of them would overwrite each other's work, and share one folder for what the owner allows.
       const running = isCopyWork(cwd) ? (await this.brokerSessions()).find(session => session.alive && session.cwd === cwd && brokerSessionAgentKind(session) !== AGENT_KIND.SHELL.id) : undefined;
       if (running) throw new RestrictedPiError(`Pi is already running in this copy, in session ${running.name}. Stop it before starting another.`);
-      const opened = await open(pending.signal);
-      if (opened.trial.closed) throw new RestrictedPiError("The launch was cancelled.");
-      this.modelTrials.add(opened.trial);
-      return opened;
-    } finally {
-      this.pendingModels.delete(cwd);
+      return { signal: pending.signal, release };
+    } catch (error) {
+      release();
+      throw error;
     }
   }
 
@@ -1028,11 +1037,22 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
     if (isInsideCopies(cwd) && !(options?.restricted && isCopyWork(cwd))) {
       throw new RestrictedPiError("An isolated copy can only be opened by restricted Pi or a sandboxed shell.");
     }
-    // Requests of an earlier session in this copy have nobody waiting for them.
-    if (!shell) this.options.copyAsks?.forget(cwd);
+    if (!options?.restricted || shell) return this.launchClaimed(name, cwd, cmd, loadSettings, options, shell);
+    const { signal, release } = await this.reservePi(cwd);
+    try {
+      // Requests of an earlier session in this copy have nobody waiting for them.
+      this.options.copyAsks?.forget(cwd);
+      return await this.launchClaimed(name, cwd, cmd, loadSettings, options, shell, signal);
+    } finally { release(); }
+  }
+
+  private async launchClaimed(
+    name: string, cwd: string, cmd: string | undefined, loadSettings: () => { agentCmd: string },
+    options: SessionLaunchOptions | undefined, shell: boolean, signal: AbortSignal = new AbortController().signal,
+  ): Promise<PublicSessionIdentity> {
     // Only the caller that claimed this capability can revoke it on a failed launch.
-    const approved = options?.chatgptApproval !== undefined ? await this.claimPlan(cwd, options.chatgptApproval)
-      : options?.piModel ? await this.claimModel(cwd, signal => openPiModelTrial({ projectDir: cwd, ...options.piModel!, signal, ...(this.options.piPackageDir && { packageDir: this.options.piPackageDir }) })) : undefined;
+    const approved = options?.chatgptApproval !== undefined ? await this.claimPlan(cwd, options.chatgptApproval, signal)
+      : options?.piModel ? await this.claimModel(openPiModelTrial({ projectDir: cwd, ...options.piModel, signal, ...(this.options.piPackageDir && { packageDir: this.options.piPackageDir }) })) : undefined;
     const trial = approved?.trial ?? (options?.restricted && !shell ? this.options.restrictedPlanTrial : undefined);
     const binding = approved?.binding ?? trial?.claim();
     let created: BrokerSessionInfo | undefined;
