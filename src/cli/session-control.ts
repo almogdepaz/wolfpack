@@ -1,7 +1,7 @@
 import { isSessionOrganization, normalizeOrganizationUpdate, SESSION_ORGANIZATION_ID, SessionOrganizationError } from "../session-organization-contract.ts";
 import { readFile } from "node:fs/promises";
 import { isAbsolute, resolve } from "node:path";
-import { AGENT_KIND, isCreatableHarness, isKnownAgentKind } from "../agent-kind.js";
+import { AGENT_KIND, isCreatableHarness, isKnownAgentKind, supportsAutonomy } from "../agent-kind.js";
 import type { CreatableHarness } from "../agent-kind.js";
 import {
   isOpenableHarness,
@@ -96,13 +96,17 @@ type SessionAction = "organization" | "create" | "open" | "status" | "read" | "s
 const HELP_ALIASES = new Set(["--help", "-h", "help"]);
 
 export function sessionCreateUsage(): string {
-  return `Usage: wolfpack session create <project> [--harness <agent>] [--prompt|--prompt-file|--plan <value>] [--json]
-       wolfpack session create --project-dir <path> [--harness <agent>] [--prompt|--prompt-file|--plan <value>] [--task-worker [--task-worker-policy-file <path>] [--task-worker-dry-run] [--readiness-timeout-ms <1..60000>]] [--json]
+  return `Usage: wolfpack session create <project> [--harness <agent>] [--autonomous|--no-autonomous] [--prompt|--prompt-file|--plan <value>] [--json]
+       wolfpack session create --project-dir <path> [--harness <agent>] [--autonomous|--no-autonomous] [--prompt|--prompt-file|--plan <value>] [--task-worker [--task-worker-policy-file <path>] [--task-worker-dry-run] [--readiness-timeout-ms <1..60000>]] [--json]
 
 Global selector: wolfpack --machine <short-name-or-fqdn> session create ...
 
 Creates a top-level session. A project name selects under WOLFPACK_DEV_DIR;
 --project-dir selects an existing directory and is resolved to an absolute path.
+New Pi, Claude or Codex sessions use the selected host's autonomous follow-through default.
+--no-autonomous turns it off for this session. --autonomous requests the autonomy skill.
+Without a prompt or plan this still starts a turn, asking the agent to wait for your objective.
+It grants no permissions and cannot be combined with --task-worker.
 The server owns validation, naming, identity, and launch.`;
 }
 
@@ -147,7 +151,7 @@ export function sessionUsage(): string {
 Global selector: wolfpack --machine <short-name-or-fqdn> session <supported-command> ...
 
 Commands:
-  wolfpack session create <project> [--harness <agent>] [--prompt|--prompt-file|--plan <value>] [--json]
+  wolfpack session create <project> [--harness <agent>] [--autonomous|--no-autonomous] [--prompt|--prompt-file|--plan <value>] [--json]
   wolfpack session organization <session-or-id> [--group <label>|--clear-group] [--add-tag <label>] [--remove-tag <label>] [--revision <n>] [--json]
   wolfpack session status <session-or-id> [--json]
   wolfpack session inbox <session-or-id> [--since <seq>] [--json]
@@ -171,6 +175,7 @@ export type ParsedSessionCommand =
     readonly action: "create";
     readonly selector: ExistingProjectSelector;
     readonly harness: CreatableHarness | undefined;
+    readonly autonomous?: boolean;
     readonly prompt: string | undefined;
     readonly promptFile?: string;
     readonly plan?: string;
@@ -353,6 +358,8 @@ const LAUNCH_KNOWN_OPTIONS = new Set([
   "--harness",
   "--message",
   "--project-dir",
+  "--autonomous",
+  "--no-autonomous",
   "--task-worker",
   "--task-worker-policy-file",
   "--task-worker-dry-run",
@@ -416,6 +423,9 @@ function parseLaunchSessionCommand(action: LaunchSessionAction, args: string[], 
   const modelValue = action === "open" ? consumeLaunchValue(args, "--model") : null;
   const notifyParent = consumeFlag(args, "--notify-parent");
   const outliveParent = consumeFlag(args, "--outlive-parent");
+  const optIn = consumeFlag(args, "--autonomous");
+  const optOut = consumeFlag(args, "--no-autonomous");
+  const autonomous = optIn ? true : optOut ? false : undefined;
   const taskWorker = consumeFlag(args, "--task-worker");
   const taskWorkerPolicyFileValue = consumeLaunchValue(args, "--task-worker-policy-file");
   const taskWorkerDryRun = consumeFlag(args, "--task-worker-dry-run");
@@ -450,6 +460,12 @@ function parseLaunchSessionCommand(action: LaunchSessionAction, args: string[], 
   const validPromptSources = promptSources.length <= 1 && validPromptFile && validPlan;
   const validHarness = harnessValue === null
     || (harness !== undefined && (action === "create" || isOpenableHarness(harness)));
+  if (autonomous !== undefined && ((optIn && optOut) || args.includes("--autonomous") || args.includes("--no-autonomous"))) {
+    return { ok: false, message: "choose at most one of --autonomous and --no-autonomous" };
+  }
+  if (autonomous !== undefined && (action !== "create" || taskWorker || (harness && !supportsAutonomy(harness)))) {
+    return { ok: false, message: "autonomy overrides require a top-level Pi, Claude or Codex session, not a worker" };
+  }
   const validNotify = action !== "create" || (!notifyParent && !outliveParent);
   const selector = parseExistingProjectSelector(project, projectDir);
   const readinessTimeoutMs = readinessTimeoutValue === null ? undefined : Number(readinessTimeoutValue);
@@ -485,6 +501,7 @@ function parseLaunchSessionCommand(action: LaunchSessionAction, args: string[], 
       action,
       selector,
       harness,
+      ...(autonomous !== undefined && { autonomous }),
       prompt,
       ...(promptFile !== undefined && { promptFile }),
       ...(plan !== undefined && { plan }),
@@ -1312,6 +1329,7 @@ async function runSessionCreate(
       method: "POST",
       body: JSON.stringify({
         ...projectSelectorRequest(parsed.selector),
+        ...(parsed.autonomous !== undefined && { autonomous: parsed.autonomous }),
         ...(parsed.harness !== undefined && { harness: parsed.harness }),
         ...(parsed.taskWorker && { taskWorker: true }),
         ...(taskWorkerPolicy !== undefined && { taskWorkerPolicy }),

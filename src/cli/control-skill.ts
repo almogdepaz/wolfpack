@@ -3,11 +3,10 @@ import {
   closeSync, constants, fstatSync, lstatSync, mkdirSync, mkdtempSync, opendirSync, openSync,
   readSync, renameSync, rmSync, rmdirSync, writeFileSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { createLogger } from "../log.js";
-import { WOLFPACK_PI_CONTROL_SKILL_FILES as files } from "./pi-skill.js";
+import { WOLFPACK_AUTONOMY_SKILL_FILES, WOLFPACK_PI_CONTROL_SKILL_FILES } from "./pi-skill.js";
 
-const NAME = "wolfpack-tailnet-control";
 const MAX_FILE_BYTES = 64 * 1024;
 
 // Exact released bundles, not version strings or user-writable ownership markers.
@@ -23,16 +22,27 @@ const previousBundles = new Set([
   "41be7b94b5ad40ca8d143cf5f348d345378d35fcbb79bf753740dba0a2ea02fd", // 1.6.29
   "60bbd68e14d4141d7fd67f2f33a6d7775676a7d53aa57c52e8f1a7b82cb88eca", // 1.7.0
   "1d74a3a6bd0bf072578f189da38cee57ebd2dc9d264cc3faefbb3d68f01e7978", // #497 before skill setup
+  "d22b965540b9dff293380f48ea8fdb946d8521a1cbe82bd5ea87916f61141109", // #497 before autonomy opt-in
 ]);
 
-const current = createHash("sha256").update(files.map(file => file.content).join("\0")).digest("hex");
-export type ControlSkillState = "missing" | "current" | "outdated" | "custom" | "linked" | "unreadable";
-
-export function controlSkillPath(agentDirectory: string): string {
-  return join(agentDirectory, "skills", NAME);
+function bundle(name: string, files: readonly { filename: string; content: string }[], previous: ReadonlySet<string>) {
+  const current = createHash("sha256").update(files.map(file => file.content).join("\0")).digest("hex");
+  return { name, files, current, previous };
 }
 
-function inspectDirectory(directory: string): ControlSkillState {
+const bundles = {
+  control: bundle("wolfpack-tailnet-control", WOLFPACK_PI_CONTROL_SKILL_FILES, previousBundles),
+  autonomy: bundle("wolfpack-autonomy", WOLFPACK_AUTONOMY_SKILL_FILES, new Set<string>()),
+};
+export type SkillKind = keyof typeof bundles;
+export type ControlSkillState = "missing" | "current" | "outdated" | "custom" | "linked" | "unreadable";
+
+export function bundledSkillPath(agentDirectory: string, kind: SkillKind): string {
+  return join(agentDirectory, "skills", bundles[kind].name);
+}
+
+function inspectDirectory(directory: string, kind: SkillKind): ControlSkillState {
+  const { files, current, previous } = bundles[kind];
   const stat = lstatSync(directory, { throwIfNoEntry: false });
   if (!stat) return "missing";
   if (stat.isSymbolicLink()) return "linked";
@@ -70,18 +80,23 @@ function inspectDirectory(directory: string): ControlSkillState {
   }
   const digest = hash.digest("hex");
   if (digest === current) return "current";
-  return previousBundles.has(digest) ? "outdated" : "custom";
+  return previous.has(digest) ? "outdated" : "custom";
 }
 
-export function inspectControlSkill(agentDirectory: string): ControlSkillState {
-  const path = controlSkillPath(agentDirectory);
+export function inspectSkill(agentDirectory: string, kind: SkillKind): ControlSkillState {
+  const path = bundledSkillPath(agentDirectory, kind);
   try {
-    for (const parent of [agentDirectory, dirname(path)]) {
+    const parents = [agentDirectory, dirname(path)];
+    // The Pi autonomy destination also has a .pi directory above the agent root.
+    // Other roots sit in the home or a chosen directory, which can be a link.
+    const above = dirname(agentDirectory);
+    if (kind === "autonomy" && basename(above) === ".pi") parents.unshift(above);
+    for (const parent of parents) {
       const stat = lstatSync(parent, { throwIfNoEntry: false });
       if (stat?.isSymbolicLink()) return "linked";
       if (stat && !stat.isDirectory()) return "unreadable";
     }
-    return inspectDirectory(path);
+    return inspectDirectory(path, kind);
   } catch {
     return "unreadable";
   }
@@ -93,44 +108,47 @@ export type ControlSkillFailure =
 
 // Stage outside skill discovery. Never delete the directory moved from the
 // public path, even if another writer changes it between inspection and rename.
-export function installControlSkill(
+export function installSkill(
   agentDirectory: string,
+  kind: SkillKind,
   expected: "missing" | "outdated",
 ): { status: "installed"; backup?: string } | ControlSkillFailure {
-  const skillPath = controlSkillPath(agentDirectory);
-  if (inspectControlSkill(agentDirectory) !== expected) return { status: "skill_exists", skillPath };
+  const { name, files } = bundles[kind];
+  const skillPath = bundledSkillPath(agentDirectory, kind);
+  const inspect = () => inspectSkill(agentDirectory, kind);
+  if (inspect() !== expected) return { status: "skill_exists", skillPath };
 
   let work: string | undefined;
   let backup: string | undefined;
   try {
     mkdirSync(dirname(skillPath), { recursive: true });
     work = mkdtempSync(join(agentDirectory, ".wolfpack-skill-"));
-    const staged = join(work, NAME);
+    const staged = join(work, name);
     mkdirSync(staged);
     for (const { filename, content } of files) {
       writeFileSync(join(staged, filename), content, { flag: "wx" });
     }
-    if (inspectDirectory(staged) !== "current" || inspectControlSkill(agentDirectory) !== expected) {
-      throw new Error("control skill changed during setup");
+    if (inspectDirectory(staged, kind) !== "current" || inspect() !== expected) {
+      throw new Error("skill changed during setup");
     }
     if (expected === "outdated") {
       const previous = join(work, "previous");
       renameSync(skillPath, previous);
       backup = previous;
-      if (inspectDirectory(previous) !== "outdated") throw new Error("control skill changed during upgrade");
+      if (inspectDirectory(previous, kind) !== "outdated") throw new Error("skill changed during upgrade");
     }
-    if (inspectControlSkill(agentDirectory) !== "missing") throw new Error("control skill destination occupied");
+    if (inspect() !== "missing") throw new Error("skill destination occupied");
     renameSync(staged, skillPath);
   } catch {
     if (!work) return { status: "skill_write_failed", skillPath };
     try {
       if (backup) {
-        if (inspectControlSkill(agentDirectory) !== "missing") {
+        if (inspect() !== "missing") {
           return { status: "skill_write_failed", skillPath, recoveryPath: work };
         }
         renameSync(backup, skillPath);
       }
-      rmSync(join(work, NAME), { recursive: true, force: true });
+      rmSync(join(work, name), { recursive: true, force: true });
       rmdirSync(work);
     } catch {
       return { status: "skill_write_failed", skillPath, recoveryPath: work };
@@ -146,3 +164,8 @@ export function installControlSkill(
   }
   return { status: "installed" };
 }
+
+export const controlSkillPath = (directory: string) => bundledSkillPath(directory, "control");
+export const inspectControlSkill = (directory: string) => inspectSkill(directory, "control");
+export const installControlSkill = (directory: string, expected: "missing" | "outdated") =>
+  installSkill(directory, "control", expected);

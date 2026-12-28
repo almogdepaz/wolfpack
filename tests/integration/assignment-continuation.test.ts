@@ -90,7 +90,7 @@ async function fixture(options: { typedNotes?: boolean } = {}) {
     return existsSync(path) ? readFileSync(path, "utf8").trim().split("\n").map(line => JSON.parse(line)).filter(note => note.line.includes("continuation")) : [];
   };
   async function crash() { server!.kill("SIGKILL"); await until(() => server!.signalCode !== null, "server crash"); }
-  return { root, state, rpc, post, get, control, parent, notes, start, crash,
+  return { root, state, rpc, post, get, control, parent, notes, start, crash, get port() { return port; },
     waitCrash: () => until(() => server!.signalCode === "SIGKILL", "named crash") };
 }
 
@@ -359,6 +359,18 @@ integration("A4: ignored real PTY wake opens a durable no-progress decision with
   await Bun.sleep(500); await f.rpc("advance", { ms: 601_000 });
   await until(async () => (await f.get(created.record.id)).record.decisions.some((d: { reason: string }) => d.reason === "no_progress_after_wake"), "no-progress decision");
   expect(f.notes()).toHaveLength(1);
+
+  const viewer = new WebSocket(`ws://127.0.0.1:${f.port}/ws/pty?session=owner`);
+  try {
+    await until(() => viewer.readyState === WebSocket.OPEN, "owner terminal connected");
+    viewer.send(JSON.stringify({ type: "attach", cols: 80, rows: 24, prefillMode: "none" }));
+    viewer.send(Buffer.from("go\r"));
+    await until(async () => (await f.get(created.record.id)).record.decisions[0]?.resolution?.source === "viewer_submission", "viewer supersession");
+    const resumed = (await f.get(created.record.id)).record;
+    expect(resumed.steps).toEqual(created.record.steps);
+    expect(resumed.decisions).toMatchObject([{ resolution: { by: "server", action: "superseded_by_progress" } }]);
+    expect(f.notes()).toHaveLength(1);
+  } finally { viewer.close(); }
 }, 30_000);
 
 integration("A4: a failed Enter preserves the pasted note without retyping", async () => {

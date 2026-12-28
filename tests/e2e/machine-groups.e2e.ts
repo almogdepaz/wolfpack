@@ -243,6 +243,120 @@ for (const width of [320, 375, 390]) {
   });
 }
 
+test("Autonomous follow-through persists on this host and restores the confirmed value on failure", async ({ page }) => {
+  let enabled = false;
+  const writes: unknown[] = [];
+  await page.route("**/api/settings", route => {
+    if (route.request().method() === "POST") {
+      const body = route.request().postDataJSON();
+      writes.push(body);
+      if (writes.length === 2) return route.fulfill({ status: 500, json: { error: "not saved" } });
+      enabled = body.autonomousDefault;
+    }
+    return route.fulfill({ json: { settings: { autonomousDefault: enabled }, effective: { cmds: ["pi"] } } });
+  });
+  await page.goto(`${server.baseUrl}#settings-agents`);
+  const toggle = page.getByRole("checkbox", { name: "Autonomous follow-through" });
+  await expect(toggle).toBeEnabled();
+  await expect(toggle).not.toBeChecked();
+  await toggle.check();
+  await expect.poll(() => writes).toEqual([{ autonomousDefault: true }]);
+  await page.reload();
+  await expect(toggle).toBeChecked();
+  // A rejected save can restore the checked value before the click returns.
+  await toggle.click();
+  await expect(page.getByText(/Could not save autonomous follow-through/)).toBeVisible();
+  await expect(toggle).toBeChecked();
+  expect(writes).toEqual([{ autonomousDefault: true }, { autonomousDefault: false }]);
+  await toggle.uncheck();
+  await expect(page.getByText("Saved for new sessions.")).toBeVisible();
+  await page.reload();
+  await expect(toggle).toBeEnabled();
+  await expect(toggle).not.toBeChecked();
+});
+
+test("Autonomous applies only to one supported Start on the selected machine", async ({ page }, info) => {
+  await installMachineFixture(page);
+  const peer = "https://peer.example.ts.net";
+  const headers = { "Access-Control-Allow-Origin": "*" };
+  const posts: unknown[] = [];
+  const unsupported = ["shell", "pi --flag", "/bin/claude", "gemini"];
+  let cmds = [...unsupported, "claude", "pi", "codex"];
+  let autonomousDefault: boolean | undefined;
+  await page.route(`${peer}/api/projects`, route => route.fulfill({ headers, json: { projects: ["example"] } }));
+  await page.route(`${peer}/api/settings`, route => route.fulfill({ headers, json: { settings: { autonomousDefault }, effective: { cmds, agentCmd: "shell" } } }));
+  await page.route(`${peer}/api/next-session-name**`, route => route.fulfill({ headers, json: { name: "peer-new" } }));
+  await page.route("**/api/create", route => {
+    posts.push({ url: route.request().url(), method: route.request().method(), body: route.request().postDataJSON() });
+    return route.fulfill({ headers, status: 400, json: { error: "unknown field: autonomous" } });
+  });
+
+  await page.goto(server.baseUrl);
+  await openProjectPickerFromUi(page, peerIdentity);
+  const project = page.getByRole("button", { name: "Open project example" });
+  const autonomous = page.getByRole("checkbox", { name: "Autonomous", exact: true });
+  const start = (cmd: string) => page.getByRole("button", { name: `Start ${cmd}`, exact: true });
+  await project.click();
+  await expect(autonomous).toBeVisible();
+  await expect(autonomous).not.toBeChecked();
+  await expect(autonomous).toHaveAccessibleDescription(/approved work.*no new permissions/i);
+  const desktop = info.project.name === "desktop";
+  if (desktop) {
+    await page.keyboard.press("ArrowDown");
+    await expect(start("shell")).toHaveClass(/keyboard-selected/);
+    await autonomous.press("Space");
+    await expect(start("shell")).not.toHaveClass(/keyboard-selected/);
+  } else {
+    await autonomous.check();
+  }
+  for (const cmd of unsupported) await expect(start(cmd)).toBeDisabled();
+  for (const cmd of ["pi", "claude", "codex"]) await expect(start(cmd)).toBeEnabled();
+  if (desktop) {
+    await page.keyboard.press("ArrowDown");
+    await expect(start("claude")).toHaveClass(/keyboard-selected/);
+    await page.keyboard.press("Enter");
+  } else {
+    await start("codex").click();
+  }
+  await expect(page.locator("#agent-create-error")).toHaveText(/Failed to create session: .*unknown field: autonomous/);
+  const request = { url: `${peer}/api/create`, method: "POST" };
+  const fields = { project: "example", sessionName: "peer-new" };
+  expect(posts).toEqual([{ ...request, body: { ...fields, cmd: desktop ? "claude" : "codex", autonomous: true } }]);
+  await expect(autonomous).toBeChecked();
+
+  cmds = ["shell", "pi"];
+  await page.keyboard.press("Escape");
+  await project.click();
+  await expect(autonomous).not.toBeChecked();
+  await autonomous.check();
+  await expect(start("shell")).toBeDisabled();
+  await autonomous.uncheck();
+  await expect(start("shell")).toBeEnabled();
+  await start("pi").click();
+  await expect(page.locator("#agent-create-error")).toBeVisible();
+  expect(posts).toHaveLength(2);
+  expect(posts[1]).toEqual({ ...request, body: { ...fields, cmd: "pi" } });
+
+  autonomousDefault = true;
+  await page.keyboard.press("Escape");
+  await project.click();
+  await expect(autonomous).toBeChecked();
+  await expect(start("shell")).toBeDisabled();
+  await autonomous.uncheck();
+  await start("pi").click();
+  await expect(page.locator("#agent-create-error")).toBeVisible();
+  expect(posts[2]).toEqual({ ...request, body: { ...fields, cmd: "pi", autonomous: false } });
+  await page.keyboard.press("Escape");
+  await project.click();
+  await expect(autonomous).toBeChecked();
+
+  cmds = unsupported;
+  await page.keyboard.press("Escape");
+  await project.click();
+  await expect(start("shell")).toBeEnabled();
+  await expect(autonomous).toBeHidden();
+});
+
 test("desktop Settings Back never restores another machine's retired agent form", async ({ page }, info) => {
   test.skip(info.project.name !== "desktop", "only desktop exposes Settings during selection");
   await installMachineFixture(page, true);
@@ -1049,6 +1163,8 @@ test("outside machine drop cancels a previously valid preview", async ({ page },
   const peerHandle = mainGroup(page).locator(".machine-name-handle");
   const localGroup = page.locator('#session-list .machine-group[data-machine=""]');
   await expect(localGroup).toBeVisible();
+  // The peer's arrival repaints the list and detaches the group measured below.
+  await expect(peerHandle).toBeVisible();
   const localBox = await localGroup.boundingBox();
   expect(localBox).not.toBeNull();
   await peerHandle.hover();
@@ -1161,6 +1277,8 @@ test("machine names expose drag-only reordering and Escape cancels a pending dra
   const handle = group.locator(".machine-name-handle");
   const localGroup = page.locator('#session-list .machine-group[data-machine=""]');
   await expect(localGroup).toBeVisible();
+  // The peer's arrival repaints the list and detaches the group measured below.
+  await expect(handle).toBeVisible();
   const localBox = await localGroup.boundingBox();
   expect(localBox).not.toBeNull();
   await expect(group.locator(".machine-order-options, [data-machine-menu-offset]")).toHaveCount(0);

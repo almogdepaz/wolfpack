@@ -3,6 +3,7 @@ import { AGENT_KIND } from "./agent-kind.js";
 import { detectInstalledProviderCommands } from "./provider-readiness.js";
 
 export interface InitialProviderSettings {
+  readonly autonomousDefault?: boolean;
   readonly agentCmd: typeof AGENT_KIND.SHELL.id;
   readonly cmds: ReadonlyArray<{
     readonly cmd: string;
@@ -12,6 +13,7 @@ export interface InitialProviderSettings {
 
 export interface InitialProviderSettingsOptions {
   readonly settingsPath: string;
+  readonly autonomousDefault?: boolean;
   readonly pathValue: string | undefined;
 }
 
@@ -20,6 +22,7 @@ export function initializeProviderSettingsFile(
 ): InitialProviderSettings | null {
   const settings: InitialProviderSettings = {
     agentCmd: AGENT_KIND.SHELL.id,
+    ...(options.autonomousDefault && { autonomousDefault: true }),
     cmds: [
       { cmd: AGENT_KIND.SHELL.id, enabled: true },
       ...detectInstalledProviderCommands(options.pathValue).map(cmd => ({

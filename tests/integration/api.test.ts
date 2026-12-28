@@ -2715,6 +2715,49 @@ describe("agent-native top-level session control", () => {
     process.env.WOLFPACK_DEV_DIR = TEST_DEV_DIR;
   });
 
+  for (const [path, field] of [["/api/create", "cmd"], ["/api/session-create", "harness"]] as const) {
+    test(`${path} passes explicit autonomy separately from the prompt`, async () => {
+      const body = { project: "my-app", [field]: "codex", initialPrompt: "review only" };
+      const response = await post(path, { ...body, autonomous: true });
+      expect(response.status).toBe(200);
+      expect(mockBackend.lastCreateArgs).toMatchObject({ autonomous: true, initialPrompt: body.initialPrompt });
+      expect((await post(path, { ...body, [field]: "claude" })).status).toBe(200);
+      expect(mockBackend.lastCreateArgs?.autonomous).toBeUndefined();
+    });
+
+    test(`${path} applies the host autonomy default only to eligible launches and honors opt-out`, async () => {
+      expect((await (await get("/api/settings")).json()).settings.autonomousDefault).toBe(false);
+      expect((await post("/api/settings", { autonomousDefault: "true" })).status).toBe(400);
+      try {
+        const saved = await post("/api/settings", { autonomousDefault: true });
+        expect(saved.status).toBe(200);
+        expect((await saved.json()).settings.autonomousDefault).toBe(true);
+        expect((await post("/api/settings", { agentCmd: "pi" })).status).toBe(200);
+        expect(JSON.parse(readFileSync(TEST_SETTINGS_PATH, "utf8")).autonomousDefault).toBe(true);
+        for (const cmd of [undefined, "pi", "claude", "codex", "shell", "gemini"]) {
+          const body = { project: "my-app", [field]: cmd };
+          expect((await post(path, body)).status).toBe(200);
+          expect(mockBackend.lastCreateArgs?.autonomous).toBe(cmd === "shell" || cmd === "gemini" ? undefined : true);
+          if (cmd === "shell" || cmd === "gemini") continue;
+          expect((await post(path, { ...body, autonomous: false })).status).toBe(200);
+          expect(mockBackend.lastCreateArgs?.autonomous).toBeUndefined();
+        }
+        expect((await (await get("/api/settings")).json()).settings.autonomousDefault).toBe(true);
+      } finally {
+        expect((await post("/api/settings", { autonomousDefault: false, agentCmd: "shell" })).status).toBe(200);
+      }
+    });
+
+    test(`${path} rejects invalid autonomy before creating anything`, async () => {
+      for (const override of [{ autonomous: "true" }, { autonomous: null }, { [field]: "shell" },
+        { [field]: "gemini" }, { parentSession: "wolf-1" }, { taskWorker: true }]) {
+        const res = await post(path, { projectDir: TEST_DEV_DIR, [field]: "pi", autonomous: true, ...override });
+        expect(res.status).toBe(400);
+        expect(mockBackend.lastCreateArgs).toBeNull();
+      }
+    });
+  }
+
   test("creates a top-level session with one opaque launch prompt and stable id", async () => {
     const initialPrompt = "execute .plans/000-publish-branchout.md";
     const res = await post("/api/session-create", {
@@ -3098,6 +3141,7 @@ describe("agent-native top-level session control", () => {
       });
     });
     try {
+      expect((await post("/api/settings", { autonomousDefault: true })).status).toBe(200);
       for (const [path, body, operation] of [
         ["/api/session-create", { projectDir: root, harness: "pi", taskWorker: true, readinessTimeoutMs: 500 }, "createTopLevelSession"],
         ["/api/session-open", { projectDir: root, parentSession: "pi-parent", taskWorker: true, readinessTimeoutMs: 500 }, "openSession"],
@@ -3109,6 +3153,7 @@ describe("agent-native top-level session control", () => {
         const responseBody = await response.json();
         expect(response.ok, JSON.stringify(responseBody)).toBeTruthy();
         expect(validateSchema(responseSchema(operation), responseBody, controlApiSchema)).toEqual([]);
+        expect(mockBackend.lastCreateArgs?.autonomous).toBeUndefined();
         expect(responseBody).toMatchObject({ ok: true, harness: "pi", taskEndpoint: { relay: "wolfpack-pi-tasks-v2" } });
       }
 
@@ -3138,6 +3183,7 @@ describe("agent-native top-level session control", () => {
         });
       }
     } finally {
+      await post("/api/settings", { autonomousDefault: false });
       mockBackend.setOnBeforeCreate(null);
       if (priorExecutable === undefined) delete process.env.WOLFPACK_TASK_WORKER_PI_EXECUTABLE;
       else process.env.WOLFPACK_TASK_WORKER_PI_EXECUTABLE = priorExecutable;
@@ -3321,6 +3367,17 @@ describe("POST /api/create", () => {
       parentSession: "wolf-1",
       session: "wolf-1-sub-agent",
     });
+  });
+
+  test("children do not inherit the host autonomy default", async () => {
+    try {
+      expect((await post("/api/settings", { autonomousDefault: true })).status).toBe(200);
+      const response = await post("/api/create", { project: "my-app", cmd: "pi", parentSession: "wolf-1" });
+      expect(response.status).toBe(200);
+      expect(mockBackend.lastCreateArgs?.autonomous).toBeUndefined();
+    } finally {
+      await post("/api/settings", { autonomousDefault: false });
+    }
   });
 
   test("creates the child when the parent has no attached viewer", async () => {

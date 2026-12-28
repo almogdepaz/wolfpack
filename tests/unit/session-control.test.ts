@@ -767,6 +767,25 @@ describe("session control cli parsing", () => {
     }
   });
 
+  test("autonomy is opt-in for top-level coordinators, never for children or workers", () => {
+    for (const harness of ["pi", "claude", "codex"]) {
+      expect(parseSessionCommand(["create", "demo", "--harness", harness, "--autonomous", "--prompt", "review"]))
+        .toMatchObject({ ok: true, autonomous: true, harness, prompt: "review" });
+    }
+    expect(parseSessionCommand(["create", "demo", "--autonomous"])).toMatchObject({ ok: true, autonomous: true });
+    expect(parseSessionCommand(["create", "demo"])).not.toHaveProperty("autonomous");
+    expect(parseSessionCommand(["create", "demo", "--no-autonomous"])).toMatchObject({ ok: true, autonomous: false });
+    for (const args of [["create", "demo", "--autonomous"], ["create", "demo", "--no-autonomous"],
+      ["create", "demo", "--prompt"], ["open", "demo"], ["create", "--project-dir", "/tmp", "--task-worker"]]) {
+      expect(parseSessionCommand([...args, "--no-autonomous"]).ok).toBe(false);
+    }
+    for (const args of [
+      ["open", "demo"], ["create", "--project-dir", "/worktree", "--task-worker"],
+      ["create", "demo", "--harness", "shell"], ["create", "demo", "--harness", "gemini"],
+      ["create", "demo", "--prompt"], ["create", "demo", "--autonomous"],
+    ]) expect(parseSessionCommand([...args, "--autonomous"]).ok).toBe(false);
+  });
+
   test("open performs exactly one server-owned session-open request", () => {
     const script = `
       process.env.WOLFPACK_SESSION_NAME = "pi-main";

@@ -125,6 +125,14 @@ describe("loadSettings — defaults", () => {
     });
   });
 
+  test("only a stored boolean true enables autonomy, including with legacy commands", () => {
+    for (const value of [true, false, "true", 1, null, undefined]) {
+      withSettingsFile({ autonomousDefault: value }, () => {
+        expect(loadSettings().autonomousDefault).toBe(value === true);
+      });
+    }
+  });
+
   test("returns defaults when the file is malformed JSON", () => {
     const dir = mkdtempSync(join(tmpdir(), "wolfpack-settings-test-"));
     const path = join(dir, "settings.json");

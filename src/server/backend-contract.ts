@@ -50,6 +50,7 @@ export interface SessionLaunchOptions {
   readonly parentSession?: ParentSessionIdentity;
   readonly model?: string;
   readonly initialPrompt?: string;
+  readonly autonomous?: true;
   readonly taskWorker?: TaskWorkerLaunch;
 }
 

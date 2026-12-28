@@ -1,4 +1,4 @@
-import { AGENT_KIND, CREATABLE_HARNESSES } from "../agent-kind.ts";
+import { AGENT_KIND, AUTONOMOUS_HARNESSES, CREATABLE_HARNESSES } from "../agent-kind.ts";
 import { continuationDefinitions, continuationHttp } from "../continuation/schema.js";
 import { EXTENSION_BLOB_LIMITS } from "../extensions/blob-store.ts";
 import { EXTENSION_PEER_ERROR } from "../extensions/selected-host-contract.ts";
@@ -235,9 +235,12 @@ const sessionPlanPathSchema: JsonSchema = {
   description: "Plan file path; relative paths resolve against the selected project directory.",
 };
 
+const autonomousOptIn = boolean("Override the selected host default for one top-level Pi, Claude or Codex session. Enabling starts a turn; no permission changes.");
+
 function sessionCreateRequestSchema(): JsonSchema {
   const ordinaryProperties = {
     harness: ref("CreatableHarness"),
+    autonomous: autonomousOptIn,
     initialPrompt: {
       type: "string",
       minLength: 1,
@@ -273,6 +276,7 @@ function sessionCreateRequestSchema(): JsonSchema {
     },
     additionalProperties: false,
     not: { required: ["plan", "initialPrompt"] },
+    dependentSchemas: { autonomous: { properties: { harness: { enum: AUTONOMOUS_HARNESSES } } } },
     oneOf: [
       existingProjectSelectorSchema(ordinaryProperties),
       object(taskWorkerProperties, ["projectDir", "taskWorker"]),
@@ -768,6 +772,7 @@ export const controlApiSource: ControlApiSource = {
       agentCmd: string(),
       cmds: arrayOf(ref("CmdEntry")),
       quietAlerts: ref("QuietAlertPolicy"),
+      autonomousDefault: boolean("Autonomous follow-through for new supported top-level sessions on this host. Defaults to false."),
     }, ["agentCmd", "cmds", "quietAlerts"]),
     TaskWorkerExtensionPolicySettings: object({
       extensionPolicy: { enum: ["inherit", "isolated"] },
@@ -1517,6 +1522,7 @@ export const controlApiSource: ControlApiSource = {
           newProject: ref("ProjectName"),
           newProjectParent: ref("ProjectDirectory"),
           cmd: ref("Command"),
+          autonomous: autonomousOptIn,
           sessionName: ref("SessionName"),
           parentSession: ref("SessionName"),
           initialPrompt: {
@@ -1531,6 +1537,9 @@ export const controlApiSource: ControlApiSource = {
           ],
         }),
         dependentRequired: { newProjectParent: ["newProject"] },
+        dependentSchemas: {
+          autonomous: { properties: { cmd: { enum: AUTONOMOUS_HARNESSES } }, not: { required: ["parentSession"] } },
+        },
       },
       response: object({
         ok: boolean(),
@@ -1613,6 +1622,7 @@ export const controlApiSource: ControlApiSource = {
           enabled: boolean(),
         }, ["cmd", "enabled"]),
         quietAlerts: ref("QuietAlertPolicy"),
+        autonomousDefault: boolean(),
       }),
       response: object({
         ok: boolean(),

@@ -78,6 +78,7 @@ export function wakeAttempt(record: Continuation, pointer: ContinuationPointer) 
 }
 /** Recheck after preparation and immediately before each guarded PTY write. */
 export function wakeStillCurrent(record: Continuation, pointer: ContinuationPointer, facts: EvaluationFacts): boolean {
+  if (record.wake.keys[pointer.key]?.viewerResumed) return false;
   if (record.autonomy && pointer.key === "dead:complete" && !wakeAttempt(record, pointer)) return false;
   return record.state === "active" && facts.owner.alive && facts.owner.status === "settled" && facts.owner.rootPresent
     && facts.typedNotes && facts.now >= facts.quietUntil
@@ -142,15 +143,18 @@ export function evaluateContinuation(record: Continuation, facts: EvaluationFact
       if (key.at > now) continue;
       const ledger = wake.keys[key.key];
       if (ledger?.attempts && (ledger.settledMsSinceAttempt >= CONTINUATION_LIMITS.NO_PROGRESS_MS
-        || (ledger.attempts >= CONTINUATION_LIMITS.MAX_WAKES && facts.owner.status === "settled" && ledger.episode < wake.owner.episode))) {
+        || (!ledger.viewerResumed && ledger.attempts >= CONTINUATION_LIMITS.MAX_WAKES && facts.owner.status === "settled" && ledger.episode < wake.owner.episode))) {
         open("no_progress_after_wake", wakeNodeId(key.key));
       }
     }
     if (record.decisions.length === before) break;
     available = candidates(record, facts);
   }
-  const unblocked = available.filter(key => key.at <= now);
-  if (unblocked.length && !facts.owner.rootPresent) open("wake_undelivered", undefined, "no_program_status");
+  // A submitted viewer prompt replaces the need for delivery, not the need
+  // for progress. Count fresh settled time even across episodes and restarts.
+  const due = available.filter(key => key.at <= now);
+  if (due.length && !facts.owner.rootPresent) open("wake_undelivered", undefined, "no_program_status");
+  const unblocked = due.filter(key => !wake.keys[key.key]?.viewerResumed);
   const writable = facts.typedNotes && now >= facts.quietUntil;
   if (unblocked.length && !writable) {
     if (undeliveredWasCounting !== false) wake.undelivered.settledMs += elapsed;
@@ -168,6 +172,7 @@ export function evaluateContinuation(record: Continuation, facts: EvaluationFact
     const ledger = wake.keys[key.key];
     if (ledger) ledger.counting = true;
     if (ledger?.attempts) schedule(now + CONTINUATION_LIMITS.NO_PROGRESS_MS - ledger.settledMsSinceAttempt);
+    if (ledger?.viewerResumed) continue;
     if (!writable) {
       schedule(now + CONTINUATION_LIMITS.UNDELIVERED_MS - wake.undelivered.settledMs);
       if (facts.typedNotes) schedule(facts.quietUntil);

@@ -214,7 +214,10 @@ function decisionCard(record: Continuation, decision: Decision, decide: Decide, 
 }
 
 /** Uses the selected machine's authenticated transport, without a session identity. */
-export function showPlan(invoker: HTMLButtonElement, request: Request, showAppDialog: typeof confirmDialog): Promise<void> {
+export function showPlan(
+  invoker: HTMLButtonElement, request: Request, showAppDialog: typeof confirmDialog,
+  registerRefresh: (reload: () => void) => void,
+): Promise<void> {
   return new Promise(resolve => {
     const machine = invoker.dataset.machine ?? "";
     const ids = (invoker.dataset.continuationRecords ?? "").split(",").filter(Boolean);
@@ -271,7 +274,7 @@ export function showPlan(invoker: HTMLButtonElement, request: Request, showAppDi
               const fields = decision.reason === "gate_reassessment" ? [{ name: "ref", label: "Reason or direction" }] : [];
               if (action === "extend") fields.unshift({ name: "additional", label: "Additional approaches" });
               const confirmed = await showAppDialog({ fields, title: `${label} decision?`, message: context, confirmLabel: label, destructive: destructiveActions.has(action) });
-              if (!dialog.open) return;
+              if (!isCurrent()) return;
               if (!confirmed) {
                 if (control.isConnected) control.focus();
                 return;
@@ -300,6 +303,11 @@ export function showPlan(invoker: HTMLButtonElement, request: Request, showAppDi
           !ids.length && invoker.dataset.state === "unavailable" ? "Plan details unavailable." : "No open decisions.");
       } catch (error) { if (isCurrent()) reportError(error); }
     };
+    registerRefresh(() => {
+      // A save owns its own reload. Invalidate an outstanding confirmation
+      // before it can submit a decision against a superseded snapshot.
+      if (dialog.open && !records.disabled) void load();
+    });
     void load();
   });
 }

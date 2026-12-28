@@ -23,6 +23,45 @@ test("open decisions count once per session and include an otherwise idle sessio
   }
 });
 
+test("terminal continuation retires the reminder in Needs you and an already open Plan", async ({ page }, info) => {
+  let resumed = false;
+  let decisionsPosted = 0;
+  const id = "build-plan";
+  await page.route("**/api/sessions", route => route.fulfill({ json: { sessions: [{
+    name: "builder", identity: { wolfpackSessionId: "builder-id" },
+    continuation: { state: resumed ? "active" : "needs_decision", openDecisions: resumed ? 0 : 1, records: [{ id }] },
+  }] } }));
+  await page.route("**/api/continuations/v1/get?*", route => route.fulfill({ json: { record: {
+    id, revision: resumed ? 8 : 7, state: "active", goal: "Fix the picker",
+    steps: [{ id: "build", title: "Build", status: "started" }],
+    decisions: [{ id: "stalled", reason: "no_progress_after_wake", scope: { kind: "step", id: "build" },
+      ...(resumed && { resolution: { action: "superseded_by_progress", by: "server", source: "viewer_submission" } }) }],
+  } } }));
+  await page.route("**/api/continuations/v1/decide", route => { decisionsPosted++; return route.abort(); });
+  await page.goto(server.baseUrl);
+  await page.locator("#session-list .needs-you .continuation-badge").click();
+  const dialog = page.locator(".continuation-dialog");
+  await expect(dialog.getByRole("button", { name: "Wake again" })).toBeVisible();
+  const racingConfirmation = info.project.name === "desktop";
+  if (racingConfirmation) {
+    await dialog.getByText("More actions", { exact: true }).click();
+    await dialog.getByRole("button", { name: "Skip step" }).click();
+    await expect(page.getByRole("dialog", { name: "Skip step decision?" })).toBeVisible();
+  }
+  resumed = true;
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await expect(page.locator("#session-summary strong")).toHaveText("0 need you", { timeout: 12_000 });
+  await expect(dialog.getByRole("status")).toHaveText("No open decisions.");
+  await expect(dialog.getByRole("button", { name: "Wake again" })).toHaveCount(0);
+  if (racingConfirmation) {
+    const confirmation = page.getByRole("dialog", { name: "Skip step decision?" });
+    await confirmation.getByRole("button", { name: "Skip step" }).click();
+    await expect(confirmation).toBeHidden();
+    await expect(dialog.getByRole("status")).toHaveText("No open decisions.");
+  }
+  expect(decisionsPosted).toBe(0);
+});
+
 test("sidebar gives session names and continuation controls separate space", async ({ page }, info) => {
   test.skip(info.project.name !== "desktop", "desktop sidebar");
   const states = ["needs_decision", "unavailable", "paused", "active", "none"];

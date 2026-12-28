@@ -133,6 +133,20 @@ export class ContinuationStore {
     return record;
   }
 
+  /** A terminal submission has no Plan ID. Pin the only possible record at
+   * input time and recheck under its lock; runtime indexes can lag a commit. */
+  viewerResumeTarget(owner: string): Pick<Continuation, "id" | "revision"> | undefined {
+    if (this.uncertain.size) return;
+    let match: Continuation | undefined;
+    for (const record of this.records.values()) {
+      if (record.owner.sessionId !== owner || record.terminalAt) continue;
+      if (match || record.state !== "active") return;
+      match = record;
+    }
+    if (!match?.decisions.some(d => !d.resolution && d.reason === "no_progress_after_wake")) return;
+    return { id: match.id, revision: match.revision };
+  }
+
   async get(id: string): Promise<Continuation> {
     this.prune();
     return this.snapshot(id);

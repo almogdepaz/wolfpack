@@ -43,11 +43,12 @@ Dashboard/control projections include the same additive `organization` value. Co
 ## Create a top-level session
 
 ```bash
-wolfpack session create <project> [--harness <agent>] [--prompt|--prompt-file|--plan <value>] [--json]
-wolfpack session create --project-dir <path> [--harness <agent>] [--prompt|--prompt-file|--plan <value>] [--json]
+wolfpack session create <project> [--harness <agent>] [--autonomous|--no-autonomous] [--prompt|--prompt-file|--plan <value>] [--json]
+wolfpack session create --project-dir <path> [--harness <agent>] [--autonomous|--no-autonomous] [--prompt|--prompt-file|--plan <value>] [--json]
 ```
 
 - performs one `POST /api/session-create` request.
+- `--autonomous` requests [the autonomy skill](agent-skills.md#opt-in-autonomy) for a top-level Pi, Claude Code or Codex session only. The selected host prefixes a short instruction to the initial user message. Without an objective it still starts a turn. It grants no permissions. Use `--no-autonomous` to opt out once. Both creation APIs accept a boolean `autonomous` override. Omit it to use the selected host's **Settings → Agents → Autonomous follow-through** preference (`settings.autonomousDefault` from `/api/settings`, initially false). Child sessions, task workers and other commands never inherit it and do not accept overrides.
 - accepts exactly one project selector: an exact direct-child name under `WOLFPACK_DEV_DIR`, or `--project-dir` for an existing directory anywhere on the server host.
 - resolves a relative CLI `--project-dir` against the CLI process working directory before sending it. The HTTP API accepts absolute paths only.
 - rejects missing paths, files, final-component symlinks, overlong paths, and ambiguous requests containing both selectors. The server canonicalizes accepted paths before launch.

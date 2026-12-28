@@ -70,6 +70,7 @@ import {
   AGENT_KIND,
   detectAgentKindFromCommandArgs,
   resolveAgentCommand,
+  supportsAutonomy,
   supportsModelSelection,
 } from "../agent-kind.js";
 import { SHELL } from "./shell.js";
@@ -824,6 +825,9 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
     if (options?.model !== undefined && !supportsModelSelection(agentCmd)) {
       throw new Error("model selection requires the pi or claude harness");
     }
+    if (options?.autonomous && (!supportsAutonomy(agentCmd) || taskWorker || options.parentSession)) {
+      throw new Error("autonomy requires a top-level Pi, Claude or Codex coordinator");
+    }
     const workerHarness = taskWorker === undefined ? undefined : taskWorkerHarness(taskWorker);
     if (taskWorker !== undefined && (agentCmd !== workerHarness || options?.initialPrompt !== undefined)) {
       throw new Error("task worker requires a matching Pi or Claude harness without an initial prompt");
@@ -871,7 +875,12 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
       const channelsArg = claudeChannels ? ` --channels ${positional(CLAUDE_INTEGRATION.channelSpec)}` : "";
       // claude's --channels takes several values; `--` keeps it from consuming the prompt.
       const endOfOptions = claudeChannels ? " --" : "";
-      const promptArg = options?.initialPrompt !== undefined ? `${endOfOptions} ${positional(options.initialPrompt)}` : "";
+      // One ordinary user message: no system overrides, skill body, or extra turn before the objective.
+      const prompt = options?.autonomous
+        ? "Autonomous mode enabled. Use wolfpack-autonomy if not already loaded. If unavailable, run `wolfpack autonomy` and follow its output. No new permissions.\n\n"
+          + (options.initialPrompt ?? "Wait for my objective.")
+        : options?.initialPrompt;
+      const promptArg = prompt !== undefined ? `${endOfOptions} ${positional(prompt)}` : "";
       shellCmd = `{ setopt nonotify nomonitor 2>/dev/null; set +m 2>/dev/null; } ; clear; ${launchCmd}${modelArg}${channelsArg}${promptArg}; exec ${SHELL}`;
     }
 
@@ -1045,10 +1054,17 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
     unwrap(await this.client.request("resize", { session_id: id, cols, rows }));
   }
 
+  /** A later viewer Enter must not be attributed to text from before a
+   * programmatic write, including a separately submitted Enter. */
+  private writeNonViewerInput(id: string, text: string): void {
+    this.viewerInput.discardDraft(id);
+    this.client.writeInput(id, TEXT_ENCODER.encode(text));
+  }
+
   async send(name: string, text: string, noEnter?: boolean): Promise<void> {
     const id = await this.resolveId(name);
     if (!id) return;
-    const writeSingle = () => this.client.writeInput(id, TEXT_ENCODER.encode(noEnter ? text : text + ENTER_INPUT));
+    const writeSingle = () => this.writeNonViewerInput(id, noEnter ? text : text + ENTER_INPUT);
     if (!this.separateEnter(id)) {
       writeSingle();
       return;
@@ -1058,9 +1074,9 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
         writeSingle();
         return;
       }
-      this.client.writeInput(id, TEXT_ENCODER.encode(text));
+      this.writeNonViewerInput(id, text);
       await delay(SESSION_SUBMIT_SETTLE_MS);
-      this.client.writeInput(id, TEXT_ENCODER.encode(ENTER_INPUT));
+      this.writeNonViewerInput(id, ENTER_INPUT);
     });
   }
 
@@ -1519,7 +1535,7 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
         observation.inputSent = true;
         if (!separateEnter) observation.inputSentAtMs = Date.now();
         try {
-          this.client.writeInput(sessionId, TEXT_ENCODER.encode(spec.submit && !separateEnter ? spec.input + ENTER_INPUT : spec.input));
+          this.writeNonViewerInput(sessionId, spec.submit && !separateEnter ? spec.input + ENTER_INPUT : spec.input);
         } catch {
           observation.inputSent = false;
           observation.inputSentAtMs = undefined;
@@ -1537,7 +1553,7 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
         if (!(await guardAllows())) return;
         observation.inputSentAtMs = Date.now();
         try {
-          this.client.writeInput(sessionId, TEXT_ENCODER.encode(ENTER_INPUT));
+          this.writeNonViewerInput(sessionId, ENTER_INPUT);
         } catch {
           observation.inputSentAtMs = undefined;
           observation.finish(spec.onWriteError());
@@ -1567,7 +1583,7 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
     if (!id) return;
     const seq = KEY_MAP[key] ?? (key.length === 1 ? key : null);
     if (seq === null) throw new UnsupportedTerminalKeyError(key);
-    this.client.writeInput(id, TEXT_ENCODER.encode(seq));
+    this.writeNonViewerInput(id, seq);
   }
 
   sessionDir(name: string): string | undefined {
@@ -1625,11 +1641,12 @@ export class BrokerBackend implements SessionBackend, PtyBackendMethods, Session
     const id = this.nameToId.get(name);
     if (!id) return false;
     try {
-      this.client.writeInput(id, toBytes(data));
-      // Only interactive viewers use this path; typed child-event notes wait for a quiet viewer.
-      this.viewerInput.noteViewerInput(id);
+      const bytes = toBytes(data);
+      this.client.writeInput(id, bytes);
+      this.viewerInput.noteViewerWrite(id, bytes);
       return true;
     } catch (e: unknown) {
+      this.viewerInput.discardDraft(id);
       log.warn("writeToTerminal failed", { name, error: errMsg(e) });
       return false;
     }

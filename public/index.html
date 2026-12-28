@@ -254,6 +254,14 @@
           aria-describedby="session-name-error" placeholder="session name...">
         <div class="session-name-error" id="session-name-error"></div>
         <div class="session-name-error" id="agent-create-error" role="alert"></div>
+        <label id="autonomous-option" hidden>
+          <input type="checkbox" id="session-autonomous" autocomplete="off"
+            aria-labelledby="autonomous-label" aria-describedby="autonomous-help">
+          <span>
+            <strong id="autonomous-label">Autonomous</strong>
+            <span id="autonomous-help">Follow through on approved work. No new permissions. Starts a turn.</span>
+          </span>
+        </label>
       </div>
       <div id="agent-list" class="list"></div>
     </div>
@@ -361,6 +369,15 @@
           <summary>Agents &amp; tools</summary>
         <div class="settings-section" id="settings-agents">
           <div class="settings-label">Agents</div>
+          <label class="settings-toggle">
+            <input type="checkbox" id="autonomous-default" disabled aria-describedby="autonomous-default-help">
+            Autonomous follow-through
+          </label>
+          <div class="settings-description" id="autonomous-default-help">
+            Ask new Pi, Claude Code and Codex sessions on this machine to use Plans for approved work. Starts a turn even without a prompt. No new permissions. Override per session.
+          </div>
+          <div class="notification-setting-status" id="autonomous-default-status" role="status"></div>
+          <div class="configured-agents-label">Session commands</div>
           <div class="settings-description">
             Commands shown when creating a session. Toggle to enable or remove any command; built-ins can be re-added from provider readiness. If you disable everything, the picker falls back to <code>shell</code>.
           </div>

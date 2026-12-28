@@ -216,6 +216,8 @@ header h1 {
   overflow: hidden;
   touch-action: pan-y; /* let browser handle vertical scroll, we handle horizontal */
 }
+/* Focusing the sliding picker must not scroll the whole workspace sideways. */
+#view-container:has(#agent-view.visible) { overflow: clip; }
 #view-container::after {
   content: '';
   position: absolute;
@@ -695,6 +697,19 @@ body.no-animations, body.no-animations * {
   display: none;
 }
 .session-name-error.visible { display: block; }
+#autonomous-option:not([hidden]) {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 10px;
+  min-height: 44px;
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1.5;
+}
+#session-autonomous { flex: none; width: 20px; height: 20px; accent-color: var(--accent); }
+#autonomous-help { display: block; font-size: 13px; color: var(--text-secondary); }
+#agent-list .card:disabled { cursor: not-allowed; opacity: .5; }
 
 #cmd-palette {
   display: none;

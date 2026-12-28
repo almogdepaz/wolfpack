@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import pkg from "../../package.json";
@@ -16,6 +16,7 @@ interface TailscaleFixture {
 }
 
 interface SetupFlowFixture {
+  readonly skillRoot?: string;
   readonly tailscale?: TailscaleFixture;
   readonly failsTailscaleInstallation?: boolean;
   readonly serviceRunning?: boolean | readonly boolean[];
@@ -24,6 +25,7 @@ interface SetupFlowFixture {
   readonly serviceRestartSucceeded?: boolean;
   readonly providerCommands?: readonly string[];
   readonly setupOptions?: {
+    readonly autonomySkill?: "pi" | "claude" | "codex";
     readonly devDir?: string;
     readonly port?: number;
     readonly deferServiceRestart?: boolean;
@@ -184,8 +186,9 @@ function runSetupFlow(home: string, fixture?: SetupFlowFixture): SetupFlowResult
     env: {
       ...process.env,
       HOME: home,
-      CLAUDE_CONFIG_DIR: join(home, ".claude"),
-      PI_CODING_AGENT_DIR: join(home, ".pi", "agent"),
+      BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
+      CLAUDE_CONFIG_DIR: fixture?.skillRoot ?? join(home, ".claude"),
+      PI_CODING_AGENT_DIR: fixture?.skillRoot ?? join(home, ".pi", "agent"),
       NO_COLOR: "1",
       PATH: providerPath,
     },
@@ -221,7 +224,122 @@ afterEach(() => {
   }
 });
 
+describe("standalone autonomy skill", () => {
+  test.each([
+    ["pi", ".pi/agent"], ["claude", ".claude"], ["codex", ".agents"],
+  ] as const)("installs only the %s skill after explicit consent", (autonomySkill, directory) => {
+    const home = mkdtempSync(join(tmpdir(), "wolfpack-setup-flow-"));
+    temporaryHomes.push(home);
+    const run = (answer: string) => runSetupFlow(home, {
+      setupOptions: { autonomySkill },
+      claude: { interactive: true, answers: { "Wolfpack's autonomy skill": answer } },
+    });
+    const declined = run("");
+    expectSuccessfulSetup(declined);
+    expect(declined.stdout).toContain("PROMPT=Install Wolfpack's autonomy skill");
+    expect(declined.stdout).toContain("[y/N]");
+    expect(readdirSync(home)).toEqual(["provider-bin"]);
+
+    const accepted = run("y");
+    expectSuccessfulSetup(accepted);
+    const skill = "skills/wolfpack-autonomy/SKILL.md";
+    expect(readFileSync(join(home, directory, skill))).toEqual(readFileSync(skill));
+    const files = readdirSync(home, { recursive: true, withFileTypes: true }).filter(entry => !entry.isDirectory());
+    expect(files.map(entry => join(entry.parentPath, entry.name))).toEqual([join(home, directory, skill)]);
+    expect(accepted.stdout).not.toContain("Checking prerequisites");
+    const again = run("y");
+    expectSuccessfulSetup(again);
+    expect(again.stdout).toContain("autonomy skill is current");
+    expect(again.stdout).not.toContain("PROMPT=");
+  });
+
+  test.each(["pi", "claude"] as const)("respects the configured %s skill root", autonomySkill => {
+    const home = mkdtempSync(join(tmpdir(), "wolfpack-setup-flow-"));
+    temporaryHomes.push(home);
+    const skillRoot = join(home, "alternate");
+    const result = runSetupFlow(home, {
+      skillRoot, setupOptions: { autonomySkill },
+      claude: { interactive: true, answers: { "Wolfpack's autonomy skill": "y" } },
+    });
+    expectSuccessfulSetup(result);
+    const path = "skills/wolfpack-autonomy/SKILL.md";
+    expect(readFileSync(join(skillRoot, path))).toEqual(readFileSync(path));
+    expect(readdirSync(home).sort()).toEqual(["alternate", "provider-bin"]);
+  });
+
+  test.each([["claude", ".claude"], ["codex", ".agents"]] as const)("installs the %s skill below a linked home", (autonomySkill, directory) => {
+    const root = mkdtempSync(join(tmpdir(), "wolfpack-setup-flow-"));
+    temporaryHomes.push(root);
+    const home = join(root, "home");
+    mkdirSync(join(root, "volume"));
+    symlinkSync(join(root, "volume"), home);
+    const result = runSetupFlow(home, {
+      setupOptions: { autonomySkill },
+      claude: { interactive: true, answers: { "Wolfpack's autonomy skill": "y" } },
+    });
+    expectSuccessfulSetup(result);
+    const skill = "skills/wolfpack-autonomy/SKILL.md";
+    expect(readFileSync(join(home, directory, skill))).toEqual(readFileSync(skill));
+  });
+
+  test("refuses unattended setup without writing", () => {
+    const home = mkdtempSync(join(tmpdir(), "wolfpack-setup-flow-"));
+    temporaryHomes.push(home);
+    const result = runSetupFlow(home, { setupOptions: { autonomySkill: "pi" } });
+    expect(result.exitCode).not.toBe(0);
+    expect(result.stderr).toContain("requires a TTY");
+    expect(readdirSync(home)).toEqual(["provider-bin"]);
+  });
+
+  test("leaves linked roots and control bundles at the autonomy destination alone", () => {
+    const home = mkdtempSync(join(tmpdir(), "wolfpack-setup-flow-"));
+    temporaryHomes.push(home);
+    const dir = join(home, ".agents/skills/wolfpack-autonomy");
+    mkdirSync(dir, { recursive: true });
+    const original = readFileSync("tests/fixtures/control-skill-v1.6.12.txt");
+    writeFileSync(join(dir, "SKILL.md"), original);
+    symlinkSync(join(home, ".agents"), join(home, ".claude"));
+    symlinkSync(join(home, ".agents"), join(home, ".pi"));
+    for (const autonomySkill of ["codex", "claude", "pi"] as const) {
+      const result = runSetupFlow(home, {
+        setupOptions: { autonomySkill },
+        claude: { interactive: true, answers: { "Wolfpack's autonomy skill": "y" } },
+      });
+      expectSuccessfulSetup(result);
+      expect(result.stdout).toContain(`autonomy skill is ${autonomySkill === "codex" ? "custom" : "linked"}`);
+      expect(result.stdout).not.toContain("PROMPT=");
+      expect(readFileSync(join(dir, "SKILL.md"))).toEqual(original);
+      expect(readdirSync(join(home, ".agents"))).toEqual(["skills"]);
+    }
+  });
+});
+
 describe("first-run setup", () => {
+  test.each(["y", "", "n"])("offers autonomous follow-through separately and defaults off (%s)", answer => {
+    const home = mkdtempSync(join(tmpdir(), "wolfpack-setup-flow-"));
+    temporaryHomes.push(home);
+    const result = runSetupFlow(home, { claude: { interactive: true, answers: { "Enable autonomous follow-through": answer } } });
+    expectSuccessfulSetup(result);
+    expect(result.stdout).toContain("PROMPT=Enable autonomous follow-through");
+    const settings = JSON.parse(readFileSync(join(home, ".wolfpack", "bridge-settings.json"), "utf8"));
+    expect(settings.autonomousDefault === true).toBe(answer === "y");
+    expect(settings.agentCmd).toBe("shell");
+  });
+
+  test("rerunning setup points to Settings without rewriting the instance choice", () => {
+    const home = mkdtempSync(join(tmpdir(), "wolfpack-setup-existing-"));
+    temporaryHomes.push(home);
+    mkdirSync(join(home, ".wolfpack"));
+    const path = join(home, ".wolfpack", "bridge-settings.json");
+    const existing = JSON.stringify({ cmds: [], autonomousDefault: true });
+    writeFileSync(path, existing);
+    const result = runSetupFlow(home, { claude: { interactive: true, answers: { "Enable autonomous follow-through": "n" } } });
+    expectSuccessfulSetup(result);
+    expect(result.stdout).not.toContain("PROMPT=Enable autonomous follow-through");
+    expect(result.stdout).toContain("Settings → Agents → Autonomous follow-through");
+    expect(readFileSync(path, "utf8")).toBe(existing);
+  });
+
   test("prints the canonical positioning in the actual setup banner", () => {
     const home = mkdtempSync(join(tmpdir(), "wolfpack-setup-flow-"));
     temporaryHomes.push(home);
@@ -426,6 +544,7 @@ describe("first-run setup", () => {
     const first = runSetupFlow(home, fixture);
     expectSuccessfulSetup(first);
     expect(first.stdout).toContain("user permissions");
+    expect(first.stdout).not.toContain("autonomy skill");
     expect(first.stdout).toContain("Skipped the optional Claude task integration.");
     expect(first.stdout).not.toContain("Use sudo");
     const skill = "skills/wolfpack-tailnet-control";
