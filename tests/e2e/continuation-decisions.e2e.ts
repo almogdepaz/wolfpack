@@ -16,11 +16,10 @@ test("open decisions count once per session and include an otherwise idle sessio
   const filter = page.locator('#dashboard-session-filter [data-session-card-view="need"]');
   await expect(filter.locator(".n")).toHaveAttribute("data-count", "2");
   await filter.click();
-  for (const group of [".needs-you", ".machine-group:not(.needs-you)"]) {
-    const cards = page.locator(`#session-list ${group} .card-name-text:visible`);
-    await expect(cards).toHaveCount(2);
-    expect((await cards.allTextContents()).sort()).toEqual(["both", "decision-only"]);
-  }
+  const cards = page.locator("#session-list .needs-you .card-name-text:visible");
+  await expect(cards).toHaveCount(2);
+  expect((await cards.allTextContents()).sort()).toEqual(["both", "decision-only"]);
+  await expect(page.locator("#session-list .machine-group:not(.needs-you) .card, #session-list .idle-session-empty")).toHaveCount(0);
 });
 
 test("terminal continuation retires the reminder in Needs you and an already open Plan", async ({ page }, info) => {
@@ -41,20 +40,20 @@ test("terminal continuation retires the reminder in Needs you and an already ope
   await page.goto(server.baseUrl);
   await page.locator("#session-list .needs-you .continuation-badge").click();
   const dialog = page.locator(".continuation-dialog");
-  await expect(dialog.getByRole("button", { name: "Wake again" })).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Continue in terminal" })).toBeVisible();
   const racingConfirmation = info.project.name === "desktop";
   if (racingConfirmation) {
     await dialog.getByText("More actions", { exact: true }).click();
     await dialog.getByRole("button", { name: "Skip step" }).click();
-    await expect(page.getByRole("dialog", { name: "Skip step decision?" })).toBeVisible();
+    await expect(page.getByRole("dialog", { name: "Skip step?" })).toBeVisible();
   }
   resumed = true;
   await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
   await expect(page.locator("#session-summary strong")).toHaveText("0 need you", { timeout: 12_000 });
   await expect(dialog.getByRole("status")).toHaveText("No open decisions.");
-  await expect(dialog.getByRole("button", { name: "Wake again" })).toHaveCount(0);
+  await expect(dialog.getByRole("article")).toHaveCount(0);
   if (racingConfirmation) {
-    const confirmation = page.getByRole("dialog", { name: "Skip step decision?" });
+    const confirmation = page.getByRole("dialog", { name: "Skip step?" });
     await confirmation.getByRole("button", { name: "Skip step" }).click();
     await expect(confirmation).toBeHidden();
     await expect(dialog.getByRole("status")).toHaveText("No open decisions.");
@@ -161,7 +160,7 @@ test("runtime-pinned continuation badges retain 4.5:1 painted contrast", async (
   })) } }));
   await page.goto(server.baseUrl);
   for (const state of states) {
-    const badge = page.locator(`#session-list .pinned-duplicate .continuation-badge[data-state="${state}"]`);
+    const badge = page.locator(`#session-list .needs-you .continuation-badge[data-state="${state}"]`);
     await expect(badge).toBeEnabled();
     // Preserve layout and ancestors; sample solid ink rather than antialiased glyph edges.
     await badge.evaluate(el => {
@@ -383,10 +382,10 @@ test("destructive confirmation names the affected branch or whole continuation",
   await page.keyboard.press("End");
   await expect.poll(() => list.evaluate(el => el.scrollTop + el.clientHeight >= el.scrollHeight - 1)).toBe(true);
   await dialog.getByText("More actions", { exact: true }).click();
-  for (const action of ["Reject", "Skip step", "Abandon"]) {
+  for (const action of ["Reject", "Skip step", "End this plan"]) {
     await dialog.getByRole("button", { name: action, exact: true }).click();
     const confirmation = page.locator("#app-dialog");
-    if (action === "Abandon") {
+    if (action === "End this plan") {
       expect.soft(await confirmation.innerText()).toContain("ends the whole plan");
       expect.soft(await confirmation.innerText()).toContain(goal);
     } else {
@@ -465,7 +464,7 @@ test("late Copy feedback does not replace a decision error", async ({ page }) =>
   await dialog.getByRole("button", { name: "Copy replace owner command" }).click();
   await dialog.getByRole("button", { name: "Approve", exact: true }).click();
   await page.locator("#app-dialog-confirm").click();
-  await expect(status).toHaveText("Saving decision…");
+  await expect(status).toHaveText("Saving…");
   retry.resolve();
   await expect(status).toHaveText("refused: revision changed");
   await page.evaluate(() => (window as unknown as { settleCopy: () => void }).settleCopy());
@@ -476,10 +475,11 @@ test("late Copy feedback does not replace a decision error", async ({ page }) =>
 test("session badge supports keyboard decisions, confirmation, human identity and visible errors", async ({ page, context, isMobile }) => {
   if (isMobile) await page.setViewportSize({ width: 375, height: 844 });
   let preview = "ready";
+  await page.route("**/api/info", route => route.fulfill({ json: { name: "Studio", version: "1.7.0" } }));
   await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: server.baseUrl });
   await page.route("**/api/sessions", route => route.fulfill({ json: { sessions: [{ name: "continuation-owner", triage: "idle", lastLine: preview, identity: { wolfpackSessionId: "owner" }, continuation: { state: "needs_decision", active: 1, paused: 0, openDecisions: 3, unavailable: false, records: [{ id: "record", summary: "needs_decision", openDecisions: 3 }] } }] } }));
   let resolved = false;
-  await page.route("**/api/continuations/v1/get?id=record", route => route.fulfill({ json: { record: { id: "record", state: "active", revision: 3, goal: "Release update", steps: [
+  await page.route("**/api/continuations/v1/get?id=record", route => route.fulfill({ json: { record: { id: "record", state: "active", revision: 3, goal: "Release update", owner: { sessionId: "owner" }, steps: [
     { id: "build", title: "Build update", status: "succeeded" },
     { id: "optional", title: "Optional check", status: "skipped" },
     { id: "publish", title: "Publish release", gate: "human", status: "pending" },
@@ -509,7 +509,8 @@ test("session badge supports keyboard decisions, confirmation, human identity an
   await badge.focus(); await page.keyboard.press("Enter");
   const dialog = page.locator(".continuation-dialog");
   await expect(dialog).toHaveAccessibleName("Release update");
-  await expect(dialog.getByRole("status")).toHaveText("3 open decisions");
+  await expect(dialog).toContainText("Machine: Studio · Owner: continuation-owner · Revision 3");
+  await expect(dialog.getByRole("status")).toHaveText("2 open decisions");
   await expect(dialog.getByRole("heading", { name: "Approval needed" })).toBeVisible();
   const steps = dialog.getByRole("list", { name: "Step progress" });
   await expect.soft(dialog.locator(".continuation-count")).toHaveText("Needs you 2 of 4 done · 1 skipped");
@@ -519,8 +520,8 @@ test("session badge supports keyboard decisions, confirmation, human identity an
   await expect(gate.getByText(/human_gate/)).toBeHidden();
   await gate.getByText("Details", { exact: true }).click();
   await expect(gate.getByText("record record · decision gate · step: publish · human_gate")).toBeVisible();
-  const wake = dialog.getByRole("article").filter({ has: page.getByRole("heading", { name: "Agent did not respond after wake" }) });
-  await expect(wake.getByRole("button", { name: "Wake again" })).toBeVisible();
+  const wake = dialog.getByRole("article").filter({ has: page.getByRole("heading", { name: "Agent stalled" }) });
+  await expect(wake.getByRole("button", { name: "Continue in terminal" })).toBeVisible();
   await expect(wake.getByRole("button", { name: "Skip step" })).toBeHidden();
   await wake.getByText("More actions", { exact: true }).click();
   await expect(wake.getByRole("button", { name: "Skip step" })).toBeVisible();
@@ -576,6 +577,142 @@ const quietRecord = (id: string) => ({ id, state: "active", revision: 2, goal: `
   steps: ["Review feedback", "Update examples", "Check links", "Generate preview", "Review screenshots", "Translate", "Proofread"]
     .map((title, i) => ({ id: String(i), title, status: i < 4 ? "succeeded" : i === 4 ? "started" : "pending" })) });
 
+test("decision brief identifies the owner, permission, branch and reported evidence", async ({ page, isMobile }) => {
+  const size = isMobile ? { width: 320, height: 568 } : { width: 1440, height: 900 };
+  const owner = "owner";
+  const digest = "c".repeat(64);
+  const dialog = await openRecords(page, [{ ...quietRecord("release"), owner: { sessionId: owner },
+    items: [{ id: "checks", outcome: { status: "completed", by: "child", digest, resultRef: "/private/token" } }],
+    steps: [
+      { id: "build", title: "Build <b>412</b>", status: "succeeded", outcome: { status: "succeeded", by: "owner", ref: "secret-ref" } },
+      { id: "publish", title: "Publish to staging", gate: "human", status: "pending", after: ["build", "checks"] },
+      { id: "verify", title: "Smoke test", after: ["publish"], status: "pending" },
+      { id: "announce", title: "Notify team", after: ["verify"], status: "pending" },
+      { id: "other", title: "Unrelated", status: "succeeded", outcome: { status: "succeeded", by: "owner" } },
+    ], decisions: [{ id: "approval", reason: "human_gate", scope: { kind: "step", id: "publish" } }],
+  }], "needs_decision", size);
+  const card = dialog.getByRole("article");
+  await expect(dialog).toContainText(/Machine: .+ · Owner: owner · Revision 2/);
+  await expect(card).toContainText(/permits this step.*does not start/i);
+  await expect(card).toContainText(/reject.*skips/i);
+  await expect(card).toContainText(/Downstream.*Smoke test.*Notify team/);
+  await expect(card).not.toContainText("Unrelated");
+  await expect(card).toContainText(/Evidence.*unverified/i);
+  await expect(card).toContainText(/Build <b>412<\/b>.*succeeded.*owner.*reference/i);
+  await expect(card).toContainText(/checks.*completed.*child.*digest/i);
+  await expect(dialog.locator("b")).toHaveCount(0);
+  for (const value of [digest, "/private/token", "secret-ref"]) await expect(dialog).not.toContainText(value);
+  expect(await dialog.evaluate(el => el.matches(":modal") && el.scrollWidth <= el.clientWidth)).toBe(true);
+  const box = (await dialog.boundingBox())!;
+  if (isMobile) expect(box.y + box.height).toBeCloseTo(size.height, 0);
+  else {
+    expect(box.x).toBeGreaterThan(size.width / 2);
+    expect(await dialog.evaluate(el => getComputedStyle(el, "::backdrop").backdropFilter)).toBe("none");
+  }
+  await card.getByRole("button", { name: "Approve", exact: true }).click();
+  const confirm = page.getByRole("dialog", { name: "Approve decision?" });
+  await expect(confirm).toContainText("Owner: owner");
+  await expect(confirm).toContainText("Publish to staging");
+  await expect(confirm).toContainText(/does not start/i);
+});
+
+test("decision brief distinguishes absent evidence from conflicting reports", async ({ page }) => {
+  const dialog = await openRecords(page, [{ ...quietRecord("review"), owner: { sessionId: "owner" }, decisions: [
+    { id: "unknown", reason: "ambiguous_side_effect", scope: { kind: "step", id: "4" } },
+    { id: "conflict", reason: "conflicting_outcome", scope: { kind: "item", id: "result" }, reports: [
+      { by: "child", status: "completed", resultRef: "/private/report", digest: "a".repeat(64) }, { by: "owner", status: "failed" },
+    ] },
+  ] }], "needs_decision");
+  const cards = dialog.getByRole("article");
+  await expect(cards.first()).toContainText(/Evidence.*no reports/i);
+  await expect(cards.first()).toContainText(/retry.*repeat/i);
+  await expect(cards.last()).toContainText(/unverified/i);
+  await expect(cards.last()).toContainText(/clear.*removes/i);
+  const reports = dialog.getByRole("list", { name: "Reports" });
+  await expect(reports).toHaveAttribute("start", "0");
+  await expect(reports.getByRole("listitem").first()).toContainText(/completed.*child.*digest/i);
+  await expect(reports.getByRole("listitem").last()).toContainText(/failed.*owner/);
+  await expect(dialog).not.toContainText("/private/report");
+  const request = page.waitForRequest("**/api/continuations/v1/artifact?*");
+  await page.route("**/api/continuations/v1/artifact?*", route => route.fulfill({ contentType: "text/plain", body: "First report" }));
+  await reports.getByText("View report").click();
+  const query = new URL((await request).url()).searchParams;
+  expect(query.get("decisionId")).toBe("conflict");
+  expect(query.get("reportIndex")).toBe("0");
+  await expect(reports.locator("pre")).toHaveText("First report");
+});
+
+test("decision brief: an answered question leaves its failed step blocked behind an explicit retry", async ({ page }) => {
+  const failed = { id: "4", title: "Review screenshots", status: "failed", rerun: "safe", gate: "approved", after: [] };
+  const record = { ...quietRecord("review"), owner: { sessionId: "owner" }, steps: [failed], decisions: [
+    { id: "ask", reason: "owner_request", question: "Which track?", scope: { kind: "record" }, choices: [{ id: "a", label: "Internal" }, { id: "b", label: "Beta" }] },
+  ] as Record<string, unknown>[] };
+  const posts: Record<string, unknown>[] = [];
+  await page.route("**/api/continuations/v1/decide", route => {
+    posts.push(route.request().postDataJSON());
+    record.revision++;
+    // The server's result: the answer is resolved, and the failed step keeps its own blocker.
+    record.decisions = posts.length > 1 ? [] : [{ id: "hold", reason: "no_progress_after_wake", scope: { kind: "step", id: "4" } }];
+    return route.fulfill({ json: { record } });
+  });
+  const dialog = await openRecords(page, [record], "needs_decision");
+  await expect(dialog).toContainText("It approves and retries nothing");
+  await expect(dialog.getByRole("button", { name: /Resume|Approve|Retry/, includeHidden: true })).toHaveCount(0);
+  await dialog.getByRole("radio", { name: "Beta" }).check();
+  await dialog.getByRole("button", { name: "Send answer" }).click();
+  await expect(dialog.getByRole("status")).toHaveText("No open decisions.");
+  await expect(dialog.getByRole("heading", { name: "Plan blocked" })).toBeVisible();
+  // No reminder was ever sent for this step. Say what is true: it failed.
+  await expect(dialog).toContainText("This work failed. It stays blocked until you choose what to do.");
+  await expect(dialog).not.toContainText("after reminders");
+  await expect(dialog.getByRole("button", { name: "Wake again", includeHidden: true })).toHaveCount(0);
+  expect(posts).toHaveLength(1);
+  expect(posts[0]).toMatchObject({ decisionId: "ask", action: "answer", choiceId: "b", expectRevision: 2 });
+  await dialog.getByText("More actions").click();
+  await dialog.getByRole("button", { name: "Retry step" }).click();
+  expect(posts).toHaveLength(1);
+  await page.locator("#app-dialog-confirm").click();
+  await expect.poll(() => posts.length).toBe(2);
+  expect(posts[1]).toMatchObject({ decisionId: "hold", action: "retry", expectRevision: 3 });
+});
+
+test("decision brief withholds the snapshot if a plan changed owners", async ({ page }) => {
+  const dialog = await openRecords(page, ["owner", "replacement"].map(sessionId => ({ ...quietRecord(sessionId),
+    owner: { sessionId }, decisions: [{ id: "ask", reason: "owner_request", scope: { kind: "record" } }],
+  })), "needs_decision");
+  await expect(dialog.getByRole("status")).toContainText(/owner changed/i);
+  await expect(dialog.getByRole("article")).toHaveCount(0);
+  await expect(dialog).not.toContainText("replacement");
+  await expect(dialog.getByRole("button", { name: "Close plan details" })).toBeFocused();
+});
+
+test("decision brief uses only exact owner labels and never shows the machine routing key", async ({ page }) => {
+  await page.goto(server.baseUrl);
+  const machine = "node-private:cf704316-53ca-4aaf-b167-d7b944e579d3";
+  for (const mode of ["known", "missing", "no-group"]) {
+    await page.evaluate(async ({ machine, mode }) => {
+      const src = document.querySelector<HTMLMetaElement>('meta[name="wolfpack-plan-src"]')!.content;
+      const { showPlan } = await import(src);
+      const invoker = document.createElement("button");
+      Object.assign(invoker.dataset, { machine, sessionId: "current", continuationRecords: "release" });
+      const group = { machine: { name: "Studio" }, sessions: [
+        { name: "old-owner", identity: { wolfpackSessionId: "old" } },
+        { name: "billing-review", identity: { wolfpackSessionId: mode === "known" ? "current" : "other" } },
+      ] };
+      void showPlan(invoker, async () => ({ record: { id: "release", revision: 7, owner: { sessionId: "current" }, state: "active", steps: [],
+        decisions: [{ id: "ask", reason: "owner_request", scope: { kind: "record" } }],
+      } }), async () => null, mode === "no-group" ? undefined : group);
+    }, { machine, mode });
+    const dialog = page.getByRole("dialog");
+    await expect(dialog).toContainText(`Machine: ${mode === "no-group" ? "remote machine" : "Studio"} · Owner: ${mode === "known" ? "billing-review" : "current"} · Revision 7`);
+    await expect(dialog).not.toContainText(/node-private|cf704316|old-owner/);
+    await expect(dialog).toContainText(/Resume.*without granting approval/);
+    await expect(dialog).not.toContainText(/permits this step/);
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+  }
+});
+
 test("plan reassessment shows the evidence and grants only the confirmed increment", async ({ page }) => {
   const writes: Record<string, unknown>[] = [];
   await page.route("**/api/continuations/v1/decide", route => {
@@ -586,9 +723,13 @@ test("plan reassessment shows the evidence and grants only the confirmed increme
     approaches: [{ id: "first", status: "failed", hypothesis: "Preserve <script>reports</script>", test: "Replay",
       recoveries: [{ diagnosis: "Timeout", evidence: "offline" }],
       result: { evidence: "Lost two", lessons: "Invalid sibling", direction: "Try per-finding validation", cost: "offline", risks: "false positives" } }] };
-  const dialog = await openRecords(page, [{ ...quietRecord("review"), autonomy: { gates: [gate] },
+  const outcome = { status: "completed", by: "child", digest: "a".repeat(64), resultRef: "/private/checks" };
+  const dialog = await openRecords(page, [{ ...quietRecord("review"), autonomy: { gates: [gate] }, owner: { sessionId: "owner" },
+    items: [{ id: "checks", gateId: gate.id, outcome }, { id: "other", gateId: "elsewhere", outcome }],
     decisions: [{ id: "budget", reason: "gate_reassessment", scope: { kind: "gate", id: gate.id } }] }], "needs_decision");
   await expect(dialog.getByRole("heading", { name: "Reassess approach" })).toBeVisible();
+  await expect(dialog.getByText("View report")).toHaveCount(1);
+  await expect(dialog.locator(".continuation-evidence")).toContainText("checks");
   await expect(dialog.getByText("Try per-finding validation")).toBeVisible();
   await expect(dialog.getByText(/1 of 1 failed/).first()).toBeVisible();
   await dialog.getByText("Approach history").click();
@@ -637,6 +778,113 @@ test("at the ceiling, a limitation is explicitly not a measured pass", async ({ 
   await expect.poll(() => writes.length).toBe(1);
   expect(writes[0]).toMatchObject({ decisionId: "limit", action: "accept_limitation", ref: "Keep existing limitations" });
   expect(writes[0]).not.toHaveProperty("additional");
+});
+
+for (const change of ["switch brief", "record replacement", "repaint"] as const) {
+  test(`decision brief: delayed Plan import after ${change}`, async ({ page, isMobile }) => {
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    await page.route("**/plan.bundle.js?*", async route => {
+      started.resolve();
+      await release.promise;
+      await route.continue();
+    });
+    let headline = "Original goal";
+    let firstRecord = "first";
+    await page.route("**/api/sessions", route => route.fulfill({ json: { sessions: ["first", "other"].map(name => ({
+      name, identity: { wolfpackSessionId: `id-${name}` }, continuation: {
+        state: "needs_decision", headline, openDecisions: 1, records: [{ id: name === "first" ? firstRecord : name }],
+      },
+    })) } }));
+    const reads: string[] = [];
+    await page.route("**/api/continuations/v1/get?*", route => {
+      const id = new URL(route.request().url()).searchParams.get("id")!;
+      reads.push(id);
+      const sessionId = id === "other" ? "id-other" : "id-first";
+      return route.fulfill({ json: { record: { ...quietRecord(id), owner: { sessionId } } } });
+    });
+    await page.goto(server.baseUrl);
+    await expect(page.locator("#inbox-recent")).toBeVisible();
+    const row = (name: string) => page.locator(`#session-list .card-open[data-session="${name}"]`);
+    const brief = page.locator(isMobile ? "#inbox-dialog" : "#inbox-detail");
+    const plan = brief.locator(".continuation-badge");
+    await row("first").click();
+    await expect(brief).toContainText(headline);
+    await plan.click();
+    await started.promise;
+    if (change === "switch brief") {
+      if (isMobile) await page.keyboard.press("Escape");
+      await row("other").click();
+      await expect(plan).toHaveAttribute("data-session-id", "id-other");
+      await plan.focus();
+    } else {
+      if (change === "record replacement") firstRecord = "new-record";
+      headline = "Updated goal";
+      await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+      await expect(brief).toContainText(headline);
+    }
+    release.resolve();
+    // Join the same module load, then let the click handler finish its import continuation.
+    await page.evaluate(async () => {
+      const src = document.querySelector<HTMLMetaElement>('meta[name="wolfpack-plan-src"]')!.content;
+      await import(src);
+      await new Promise(requestAnimationFrame);
+    });
+    const dialog = page.locator(".continuation-dialog");
+    if (change !== "repaint") {
+      await expect(dialog).toHaveCount(0);
+      expect(reads).toEqual([]);
+      await expect(plan).toBeFocused();
+      await plan.click(); // The abandoned load must release the single-dialog lock.
+    }
+    const id = change === "switch brief" ? "other" : firstRecord;
+    await expect(dialog).toHaveAccessibleName(`Update guide ${id}`);
+    expect(reads).toEqual([id]);
+    await dialog.getByRole("button", { name: "Close plan details" }).click();
+    await expect(plan).toBeFocused();
+  });
+}
+
+test("decision brief close control stays on the first title line at every title length", async ({ page }) => {
+  let goal = "Fix the picker";
+  await page.route("**/api/sessions", route => route.fulfill({ json: { sessions: [{ name: "owner", continuation: { state: "needs_decision", openDecisions: 1, records: [{ id: "r" }] } }] } }));
+  await page.route("**/api/continuations/v1/get?id=r", route => route.fulfill({ json: { record: {
+    id: "r", state: "active", goal, revision: 1, steps: [{ id: "build", title: "Build", status: "pending" }],
+    decisions: [{ id: "gate", reason: "human_gate", scope: { kind: "step", id: "build" } }],
+  } } }));
+  if (page.viewportSize()!.width < 500) await page.setViewportSize({ width: 320, height: 640 });
+  await page.goto(server.baseUrl);
+  const plan = page.locator("#session-list .continuation-badge").first();
+  const dialog = page.locator(".continuation-dialog");
+  const close = dialog.getByRole("button", { name: "Close plan details" });
+  for (goal of ["Fix the picker", "Migrate every billing account to the new payment provider without downtime ".repeat(2).trim(), "x".repeat(120)]) {
+    await plan.click();
+    await expect(dialog).toHaveAccessibleName(goal);
+    await expect(dialog.getByRole("button", { name: "Reject" })).toBeVisible();
+    await dialog.evaluate(el => { el.scrollTop = el.scrollHeight; });
+    const layout = await close.evaluate(el => {
+      const rect = (target: Element | Range) => target.getBoundingClientRect();
+      const center = (box: DOMRect) => ({ x: box.x + box.width / 2, y: box.y + box.height / 2 });
+      const text = document.createRange();
+      text.selectNodeContents(el.closest("dialog")!.querySelector("h2")!);
+      const box = rect(el);
+      return {
+        width: box.width, height: box.height, button: center(box), icon: center(rect(el.querySelector("svg") ?? el)),
+        firstLine: center(text.getClientRects()[0]!).y, titleRight: rect(text).right, left: box.left, right: box.right,
+        dialogRight: rect(el.closest("dialog")!).right, top: box.top, dialogTop: rect(el.closest("dialog")!).top,
+      };
+    });
+    expect(Math.min(layout.width, layout.height)).toBeGreaterThanOrEqual(44);
+    expect(Math.abs(layout.button.y - layout.firstLine)).toBeLessThanOrEqual(1);
+    expect(Math.abs(layout.icon.x - layout.button.x)).toBeLessThanOrEqual(0.5);
+    expect(Math.abs(layout.icon.y - layout.button.y)).toBeLessThanOrEqual(0.5);
+    expect(layout.titleRight).toBeLessThanOrEqual(layout.left);
+    expect(layout.right).toBeLessThanOrEqual(layout.dialogRight);
+    expect(layout.top).toBeGreaterThanOrEqual(layout.dialogTop); // Sticky while the records scroll.
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await expect(plan).toBeFocused();
+  }
 });
 
 test("plan UI load failure is visible and never submits a request", async ({ page }) => {
@@ -707,4 +955,264 @@ test("a paused record with an open decision still says it is paused", async ({ p
     decisions: [{ id: "ask", reason: "owner_request", question: "Ship now?", scope: { kind: "record" } }] };
   const dialog = await openRecords(page, [paused], "needs_decision");
   await expect(dialog.locator(".continuation-state")).toHaveText("Paused · needs you");
+});
+
+type ReminderPlan = { step?: string; paused?: boolean; acknowledged?: boolean; approval?: boolean; item?: boolean; rerun?: "safe" | "never"; autonomous?: boolean };
+/** Call the shipped Plan bundle directly: its result is the contract the app uses for navigation. */
+async function openReminder(page: Page, plan: ReminderPlan = {}) {
+  const posts: Record<string, unknown>[] = [];
+  const reads = { owner: "owner", count: 0 };
+  const reply = { status: 200, gate: Promise.resolve(), read: Promise.resolve() };
+  await page.route("**/api/sessions", route => route.fulfill({ json: { sessions: [] } }));
+  await page.route("**/api/continuations/v1/get?*", async route => {
+    reads.count++;
+    await reply.read;
+    return route.fulfill({ json: { record: {
+      id: "r", state: plan.paused ? "paused" : "active", revision: 4, goal: "Ship the picker", owner: { sessionId: reads.owner },
+      ...(plan.autonomous && { autonomy: { gates: [], recoveries: [] } }),
+      items: plan.item ? [{ id: "result", consumed: { status: "failed" } }] : [],
+      steps: [{ id: "build", title: "Build", status: plan.step ?? "failed", gate: "approved", rerun: plan.rerun ?? "never" }, { id: "publish", title: "Publish", status: "pending", gate: "human", after: ["build"] }],
+      decisions: [
+        { id: "reminder", reason: "no_progress_after_wake", scope: plan.item ? { kind: "item", id: "result" } : { kind: "step", id: "build" },
+          ...(plan.acknowledged && { acknowledgedAt: "2026-01-01T00:00:00.000Z" }) },
+        ...(plan.approval ? [{ id: "gate", reason: "human_gate", scope: { kind: "step", id: "publish" } }] : []),
+      ],
+    } } });
+  });
+  await page.route("**/api/continuations/v1/decide", async route => {
+    posts.push(route.request().postDataJSON());
+    await reply.gate;
+    await route.fulfill(reply.status === 200 ? { json: { ok: true } } : { status: reply.status, json: { error: { message: "decision refused" } } });
+  });
+  await page.goto(server.baseUrl);
+  await page.evaluate(async () => {
+    const src = document.querySelector<HTMLMetaElement>('meta[name="wolfpack-plan-src"]')!.content;
+    const { showPlan } = await import(src) as typeof import("../../public/continuation-decisions");
+    const invoker = document.createElement("button");
+    Object.assign(invoker.dataset, { machine: "", sessionId: "owner", continuationRecords: "r", state: "blocked" });
+    const request = async (path: string, options?: RequestInit) => {
+      const response = await fetch("/api" + path, options);
+      const data = await response.json();
+      if (!response.ok) throw Object.assign(new Error("request failed"), { data });
+      return data;
+    };
+    const confirm = ({ title, message, confirmLabel }: { title: string; message?: string; confirmLabel: string }) => new Promise<Record<string, string> | null>(resolve => {
+      const dialog = document.createElement("dialog");
+      dialog.id = "test-confirm";
+      dialog.setAttribute("aria-label", title);
+      const text = document.createElement("p"), ok = document.createElement("button"), cancel = document.createElement("button");
+      text.textContent = message ?? ""; ok.textContent = confirmLabel; cancel.textContent = "Cancel";
+      const settle = (value: Record<string, string> | null) => { dialog.close(); dialog.remove(); resolve(value); };
+      ok.onclick = () => settle({}); cancel.onclick = () => settle(null);
+      dialog.append(text, ok, cancel); document.body.append(dialog); dialog.showModal();
+    });
+    const target = window as unknown as { planResult: unknown; refreshPlan?: (sessions: unknown[]) => void };
+    target.planResult = "open";
+    void showPlan(invoker, request, confirm as never, undefined, refresh => { target.refreshPlan = refresh as never; })
+      .then(result => { target.planResult = result; });
+  });
+  const dialog = page.locator(".continuation-dialog");
+  await expect(dialog.getByRole("article").first()).toBeVisible();
+  return {
+    posts, reads, reply, dialog, confirm: page.locator("#test-confirm"),
+    primary: dialog.getByRole("button", { name: "Continue in terminal", exact: true }),
+    result: () => page.evaluate(() => (window as unknown as { planResult: unknown }).planResult),
+    refresh: (continuation: object) => page.evaluate(continuation => {
+      (window as unknown as { refreshPlan?: (sessions: unknown[]) => void }).refreshPlan?.([{ name: "owner", machineUrl: "", identity: { wolfpackSessionId: "owner" }, continuation }]);
+    }, continuation),
+  };
+}
+
+for (const [name, plan, title, pill, stepLabel] of [
+  ["failed step", {}, "Plan blocked", "Blocked", "Failed"],
+  ["failed item", { item: true, step: "pending" }, "Plan blocked", "Blocked", "Pending"],
+  ["started step", { step: "started" }, "Agent stalled", "Stalled", "In progress"],
+  ["paused plan", { paused: true }, "Plan blocked", "Paused · blocked", "Failed"],
+] as const) {
+  test(`reminder: ${name} is not an open decision`, async ({ page }) => {
+    const { dialog, primary } = await openReminder(page, plan);
+    const card = dialog.getByRole("article");
+    await expect(dialog.getByRole("status")).toHaveText("No open decisions.");
+    await expect(card.getByRole("heading")).toHaveText(title);
+    // Failed work was never reminded. Only a real stall says that reminders ran.
+    await expect(card).toContainText(title === "Plan blocked" ? "This work failed. It stays blocked until you choose what to do." : "No progress recorded after reminders.");
+    if (title === "Plan blocked") await expect(card).not.toContainText("reminders");
+    await expect(dialog.locator(".continuation-state")).toHaveText(pill);
+    await expect(dialog.getByRole("listitem").filter({ hasText: "Build" })).toContainText(stepLabel);
+    await expect(dialog).not.toContainText("Needs decision");
+    await expect(primary).toHaveClass(/continuation-primary/);
+    await expect(card.getByRole("button", { name: "End this plan" })).toBeVisible();
+    const wake = card.getByRole("button", { name: "Wake again" });
+    await expect(wake).toBeHidden();
+    await card.getByText("More actions", { exact: true }).click();
+    await expect(wake).toBeVisible();
+    await expect(wake).not.toHaveClass(/continuation-primary/);
+    await expect(card.getByText("Evidence · no reports", { exact: true })).toBeVisible();
+    await expect(card.getByRole("button")).toHaveText(["Continue in terminal", "End this plan", "Pause", "Wake again", ...("item" in plan ? [] : ["Retry step", "Skip step"]), "Dismiss reminder"]);
+    expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  });
+}
+
+test("reminder: only a true decision is counted beside one", async ({ page }) => {
+  const { dialog } = await openReminder(page, { approval: true });
+  await expect(dialog.getByRole("status")).toHaveText("1 open decision");
+  await expect(dialog.locator(".continuation-state")).toHaveText("Needs you");
+  await expect(dialog.getByRole("listitem").filter({ hasText: "Build" })).toContainText("Failed");
+  await expect(dialog.getByRole("listitem").filter({ hasText: "Publish" })).toContainText("Needs decision");
+  await expect(dialog.getByRole("article").getByRole("heading")).toHaveText(["Approval needed", "Plan blocked"]);
+  await expect(dialog.getByRole("button", { name: "Approve", exact: true })).toBeVisible();
+});
+
+test("reminder: Continue in terminal confirms, acknowledges once and requests navigation", async ({ page }) => {
+  const { dialog, primary, confirm, posts, result } = await openReminder(page);
+  await primary.click();
+  await expect(confirm).toHaveAccessibleName("Continue in terminal?");
+  await expect(confirm).toContainText("This only removes the reminder. No work is retried or approved.");
+  await confirm.getByRole("button", { name: "Cancel" }).click();
+  await expect(primary).toBeFocused();
+  expect(posts).toEqual([]);
+  expect(await result()).toBe("open");
+  await primary.click();
+  await confirm.getByRole("button", { name: "Continue in terminal" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect.poll(result).toBe(true);
+  expect(posts).toHaveLength(1);
+  expect(posts[0]).toMatchObject({ id: "r", decisionId: "reminder", action: "acknowledge", expectRevision: 4 });
+});
+
+test("reminder: an acknowledged one stays blocked and continues without a write", async ({ page }) => {
+  const { dialog, primary, confirm, posts, reads, result } = await openReminder(page, { acknowledged: true });
+  await expect(dialog.locator(".continuation-state")).toHaveText("Blocked");
+  await expect(dialog.getByRole("article")).toContainText("Reminder acknowledged. Work is still blocked.");
+  await expect(dialog.getByRole("article")).not.toContainText("removes the reminder");
+  await primary.click();
+  await expect.poll(result).toBe(true);
+  await expect(confirm).toHaveCount(0);
+  expect(posts).toEqual([]);
+  expect(reads.count).toBe(2);
+});
+
+test("reminder: an acknowledged one never follows a replaced owner", async ({ page }) => {
+  const { dialog, primary, reads, result } = await openReminder(page, { acknowledged: true });
+  reads.owner = "replacement";
+  await primary.click();
+  await expect(dialog.getByRole("status")).toHaveText("Plan owner changed. Reopen the plan from its current session.");
+  await expect(primary).toHaveCount(0);
+  expect(await result()).toBe("open");
+  await page.keyboard.press("Escape");
+  await expect.poll(result).toBe(false);
+});
+
+test("reminder: a refused acknowledgement stays in the plan", async ({ page }) => {
+  const { dialog, primary, confirm, reply, result } = await openReminder(page);
+  reply.status = 409;
+  await primary.click();
+  await confirm.getByRole("button", { name: "Continue in terminal" }).click();
+  await expect(dialog.getByRole("status")).toHaveText("decision refused");
+  await expect(primary).toBeEnabled();
+  expect(await result()).toBe("open");
+  await dialog.getByRole("button", { name: "Close plan details" }).click();
+  await expect.poll(result).toBe(false);
+});
+
+test("reminder: closing during the acknowledgement never requests navigation", async ({ page }) => {
+  const { dialog, primary, confirm, reply, posts, result } = await openReminder(page);
+  const held = Promise.withResolvers<void>();
+  reply.gate = held.promise;
+  await primary.click();
+  await confirm.getByRole("button", { name: "Continue in terminal" }).click();
+  await expect.poll(() => posts.length).toBe(1);
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  const saved = page.waitForResponse("**/api/continuations/v1/decide");
+  held.resolve();
+  await (await saved).finished();
+  await expect.poll(result).toBe(false);
+});
+
+test("reminder: Dismiss stays in the Plan and keeps failed work and recovery controls", async ({ page }) => {
+  const plan: ReminderPlan = { rerun: "safe" };
+  const { dialog, confirm, posts, result, primary } = await openReminder(page, plan);
+  const more = dialog.getByText("More actions", { exact: true });
+  const dismiss = dialog.getByRole("button", { name: "Dismiss reminder" });
+  await more.click();
+  await dismiss.click();
+  await expect(confirm).toContainText("No work is retried or approved.");
+  await confirm.getByRole("button", { name: "Cancel" }).click();
+  await expect(dismiss).toBeFocused();
+  expect(posts).toEqual([]);
+  await dismiss.click();
+  plan.acknowledged = true;
+  await confirm.getByRole("button", { name: "Dismiss reminder" }).click();
+  await expect(dialog).toContainText("Reminder acknowledged.");
+  expect(posts).toEqual([{ action: "acknowledge", decisionId: "reminder", expectRevision: 4, id: "r", opId: expect.any(String) }]);
+  expect(await result()).toBe("open");
+  await expect(primary).toBeVisible();
+  await more.click();
+  await expect(dismiss).toHaveCount(0);
+  await expect(dialog.getByRole("button", { name: "Retry step" })).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Wake again" })).toHaveCount(0);
+  await expect(dialog.getByRole("listitem").filter({ hasText: "Build" })).toContainText("Failed");
+});
+
+test("reminder: closing during the owner check never requests navigation", async ({ page }) => {
+  const { dialog, primary, reads, reply, result } = await openReminder(page, { acknowledged: true });
+  const held = Promise.withResolvers<void>();
+  reply.read = held.promise;
+  await primary.click();
+  await expect.poll(() => reads.count).toBe(2);
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  const checked = page.waitForResponse("**/api/continuations/v1/get?*");
+  held.resolve();
+  await (await checked).finished();
+  await expect.poll(result).toBe(false);
+});
+
+for (const [name, plan, offered] of [
+  ["safe failed step", { rerun: "safe" }, false],
+  ["failed step that never reruns", { rerun: "never" }, true],
+  ["stalled safe step", { rerun: "safe", step: "started" }, true],
+  ["failed item", { rerun: "safe", item: true }, true],
+  ["autonomous safe failed step", { rerun: "safe", autonomous: true }, true],
+] as const) test(`reminder: Wake again is ${offered ? "offered" : "withheld"} for a ${name}`, async ({ page }) => {
+  const { dialog } = await openReminder(page, plan);
+  await dialog.getByText("More actions", { exact: true }).click();
+  await expect(dialog.getByRole("button", { name: "Pause", exact: true })).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Wake again" })).toHaveCount(offered ? 1 : 0);
+  await expect(dialog.getByText("Wake again allows another wake attempt.")).toHaveCount(offered ? 1 : 0);
+  if (!offered) await expect(dialog.getByRole("button", { name: "Retry step" })).toBeVisible();
+});
+
+test("reminder: no other action requests navigation", async ({ page }) => {
+  const { dialog, confirm, posts, reads, result } = await openReminder(page);
+  for (const [action, label] of [["abandon", "End this plan"], ["pause", "Pause"], ["retry_wake", "Wake again"], ["retry", "Retry step"], ["skip", "Skip step"]] as const) {
+    const control = dialog.getByRole("button", { name: label, exact: true });
+    if (!(await control.isVisible())) await dialog.getByText("More actions", { exact: true }).click();
+    await control.click();
+    await expect(confirm).toHaveAccessibleName(`${label}?`);
+    await confirm.getByRole("button", { name: label }).click();
+    await expect.poll(() => posts.at(-1)?.action).toBe(action);
+    await expect.poll(() => reads.count).toBe(posts.length + 1); // Reloaded in place.
+    await expect(dialog.getByRole("status")).toHaveText("No open decisions.");
+    expect(await result()).toBe("open");
+  }
+  expect(posts).toHaveLength(5);
+  await page.keyboard.press("Escape");
+  await expect.poll(result).toBe(false);
+});
+
+test("reminder: another viewer's change invalidates an open confirmation", async ({ page }) => {
+  const { dialog, primary, confirm, posts, reads, refresh, result } = await openReminder(page);
+  await refresh({ state: "blocked", openDecisions: 0, unavailable: false });
+  expect(reads.count).toBe(1);
+  await primary.click();
+  await expect(confirm).toBeVisible();
+  await refresh({ state: "active", openDecisions: 0, unavailable: false });
+  await expect.poll(() => reads.count).toBe(2);
+  await expect(dialog.getByRole("status")).toHaveText("No open decisions.");
+  await confirm.getByRole("button", { name: "Continue in terminal" }).click();
+  await expect(confirm).toHaveCount(0);
+  expect(posts).toEqual([]);
+  expect(await result()).toBe("open");
 });

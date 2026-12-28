@@ -24,6 +24,18 @@ Compatibility rules:
 - Breaking changes include removing or renaming stable fields/routes/messages, making optional fields required, changing auth expectations, or tightening stable enum/pattern constraints.
 - Breaking changes need release notes that name the changed operation/message and migration path.
 
+## Inbox review
+
+Send each request to the owning machine. All of them use the normal API authentication policy.
+
+- `GET /api/continuations/v1/artifact` takes `id`, `owner` (session UUID), `revision`, `itemId`, `status` and `digest` as query fields. For a report in an open item conflict, also supply `decisionId` and the zero-based `reportIndex`. The server uses the recorded outcome, never a client path. It rechecks project access and the SHA-256 digest while reading. Success returns uncached `text/plain; charset=utf-8` (maximum 256 KiB), not JSON. A failure does not return file contents, paths or a replacement Plan.
+- `POST /api/agent-runtime-state/ack` without `keep` still acknowledges an update. With `keep: true` or `keep: false`, it saves or removes only an already acknowledged update for the exact broker session UUID and `transitionSequence`. This does not acknowledge or resolve anything. `runtimeState.laterSequence` identifies the saved transition and disappears on removal or a new transition.
+- `POST /api/continuations/v1/escalate` with reason `owner_request` accepts optional `choices`: 2 to 6 objects with `id`, `label` (at most 80 characters) and optional `detail` (at most 160).
+- `POST /api/continuations/v1/decide` on a question with `choices` accepts only `action: "answer"` or `action: "abandon"`. Without `choices`, `owner_request` keeps `resume`, `approve` and `abandon`.
+- `answer` requires `choiceId` and `expectRevision`, and refuses `stepId`, `newSessionId` and `reportIndex`. It records the choice in `resolution.choiceId` and makes no approval, step or Plan state change. A stale revision fails with HTTP 409, and so does an `opId` reused for a different request.
+- An answer never releases a failed `rerun: safe` step that its question covered. Each such step keeps an open `no_progress_after_wake` blocker, also after pause and resume. Only `retry`, `skip` or ending the Plan clears it. If the Plan has no room for these blockers, the answer fails with HTTP 409 and the question stays open.
+- The owner summary in session lists can include `request: { decisionId, reason, text, openedAt }` for the most urgent open decision. It belongs to the first record with an `openDecisions` count above zero. Before you offer a decision under this text, check that the record you read still has this `decisionId` open.
+
 ## child harness selection
 
 `POST /api/session-open` (`openSession`) accepts optional `harness: "pi" | "claude" | "codex" | "gemini" | "cursor"`. Omission inherits the parent's harness; `shell` is not accepted for children. The parent must still use a supported agent harness. Child selection preserves parent ID/name lineage, naming, and notification behavior; success `harness` reports the child's harness.

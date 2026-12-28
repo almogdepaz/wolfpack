@@ -793,6 +793,7 @@ export const controlApiSource: ControlApiSource = {
       transitionSequence: integer(),
       acknowledgedAt: string(),
       acknowledgedSequence: integer(),
+      laterSequence: integer("Reviewed transition kept for later; absent after removal or a new transition."),
       unseen: boolean(),
       runId: string(),
       runOrder: number(),
@@ -1463,10 +1464,16 @@ export const controlApiSource: ControlApiSource = {
       operationId: "ackAgentRuntimeState",
       stable: true,
       auth: "jwt-when-configured",
-      request: object({
-        sessionId: ref("SessionId"),
-        transitionSequence: integer(),
-      }, ["sessionId", "transitionSequence"]),
+      request: {
+        ...object({
+          sessionId: ref("SessionId"),
+          transitionSequence: integer(),
+          keep: boolean("Only set or remove Later for this already acknowledged transition and exact broker UUID. Does not acknowledge."),
+        }, ["sessionId", "transitionSequence"]),
+        dependentSchemas: {
+          keep: { properties: { sessionId: { type: "string", format: "uuid" }, transitionSequence: { type: "integer", minimum: 1 } } },
+        },
+      },
       response: object({
         ok: { const: true },
         runtimeState: ref("AgentRuntimeState"),

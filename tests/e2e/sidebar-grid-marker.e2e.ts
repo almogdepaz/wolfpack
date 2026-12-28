@@ -19,7 +19,7 @@ async function fixture(page: Page) {
   }));
 }
 
-test('sidebar marks grid membership without hover, including waiting duplicates, children and suspended grids', async ({ page }, info) => {
+test('sidebar marks grid membership without hover, including waiting sessions, children and suspended grids', async ({ page }, info) => {
   test.skip(info.project.name !== 'desktop', 'desktop sidebar');
   await fixture(page);
   await page.goto(server.baseUrl);
@@ -27,7 +27,7 @@ test('sidebar marks grid membership without hover, including waiting duplicates,
   const row = (id: string) => page.locator(`#sidebar-session-list [data-session-order-id="${id}"]`);
   await row('solo').getByRole('button', { name: 'Add to grid: solo', exact: true }).click();
   await expect(page.locator('#desktop-grid-container .grid-cell')).toHaveCount(2);
-  await row('parent').getByRole('button', { name: 'Expand 1 child agent; a descendant is active (agent work or recent output)', exact: true }).click();
+  await row('parent').getByRole('button', { name: 'Expand 1 child agent: 1 working', exact: true }).click();
   await row('child').getByRole('button', { name: 'Add to grid: child', exact: true }).click();
   await expect(page.locator('#desktop-grid-container .grid-cell')).toHaveCount(3);
   await expect(row('child')).toHaveClass(/sub-session-card/);
@@ -61,9 +61,9 @@ test('sidebar marks grid membership without hover, including waiting duplicates,
   await checkMarkers();
   const pinned = page.locator('#session-list .needs-you .card');
   await expect(pinned).toHaveCount(1);
-  await expect(pinned).not.toHaveClass(/sidebar-grid|pinned-duplicate/);
+  await expect(pinned).not.toHaveClass(/sidebar-grid/);
   await expect(pinned.locator('.grid-btn')).toHaveCount(0);
-  await expect(page.locator('#session-list .machine-group:not(.needs-you) [data-session-order-id="waiting"]')).toHaveCSS('opacity', '0.6');
+  await expect(page.locator('#session-list .card-open[data-session="waiting"]')).toHaveCount(1);
   await page.screenshot({ path: info.outputPath('grid-markers.png') });
   await openSettingsFromUi(page);
   await expect(page.locator('#settings-view')).toHaveClass(/visible/);

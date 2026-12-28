@@ -106,6 +106,7 @@ export interface AgentRuntimeState extends ProgramStatusFields {
   readonly transitionSequence: number;
   readonly acknowledgedAt?: string;
   readonly acknowledgedSequence?: number;
+  readonly laterSequence?: number;
   readonly unseen: boolean;
   readonly runId?: string;
   readonly runOrder?: number;
@@ -579,6 +580,7 @@ export function deriveAgentRuntimeState(input: AgentRuntimeStateInput): AgentRun
     transitionSequence,
     ...(acknowledgedAt ? { acknowledgedAt } : {}),
     ...(typeof acknowledgedSequence === "number" ? { acknowledgedSequence } : {}),
+    ...(previous?.laterSequence === transitionSequence && !changed ? { laterSequence: transitionSequence } : {}),
     unseen: transitionSequence > (acknowledgedSequence ?? 0),
     ...(input.currentRun?.runId ? { runId: input.currentRun.runId } : selected.runId ? { runId: selected.runId } : {}),
     ...(typeof input.currentRun?.runOrder === "number" ? { runOrder: input.currentRun.runOrder } : typeof selected.runOrder === "number" ? { runOrder: selected.runOrder } : {}),
@@ -682,6 +684,19 @@ export class AgentRuntimeStateStore {
       unseen: current.transitionSequence > acknowledgedSequence,
     };
     const stored = this.set(sessionKey, next);
+    this.write();
+    return stored;
+  }
+
+  /** Never acknowledge as a side effect. Name-only observations have no matching broker run. */
+  setLater(sessionId: string, sequence: number, keep: boolean): AgentRuntimeState | null {
+    const current = this.file.sessions[sessionId];
+    if (!current || current.runId !== sessionId || current.unseen || !Number.isSafeInteger(sequence)
+      || current.transitionSequence !== sequence || current.acknowledgedSequence !== sequence) return null;
+    const next = { ...current };
+    if (keep) next.laterSequence = sequence;
+    else delete next.laterSequence;
+    const stored = this.set(sessionId, next);
     this.write();
     return stored;
   }

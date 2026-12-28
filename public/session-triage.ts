@@ -1,5 +1,6 @@
-import { sessionTier, type SessionRuntimeUiInput, type SessionTier } from "../src/agent-runtime-ui";
-import { sessionIdentityId, type DelegationSessionLike, type DelegationSessionRow } from "./delegation-sessions";
+import { sessionRuntimeState, sessionTier, type SessionRuntimeUiInput, type SessionTier } from "../src/agent-runtime-ui";
+import { AGENT_STATUS_STATE } from "../src/agent-status-contract";
+import { sessionAttention, sessionIdentityId, sessionReviewed, type DelegationSessionLike, type DelegationSessionRow } from "./delegation-sessions";
 import { orderDelegationSessionRowsByRank, type SessionOrderIdentity } from "./session-order";
 
 interface TriageSession extends SessionRuntimeUiInput {
@@ -25,6 +26,42 @@ export function compareSessionTriage(left: TriageSession, right: TriageSession):
   if (leftAt === null) return rightAt === null ? 0 : 1;
   if (rightAt === null) return -1;
   return tier === "need" ? leftAt - rightAt : rightAt - leftAt;
+}
+
+export { sessionAttention };
+
+export type InboxSection = "need" | "seen" | "later";
+/** Where a session waits for a person. A decision or a new request always outranks a saved or seen one. */
+export function sessionSection(session: DelegationSessionLike): InboxSection | null {
+  if (sessionAttention(session)) return "need";
+  if (!sessionReviewed(session)) return null;
+  if (session.runtimeState?.laterSequence === session.runtimeState?.transitionSequence) return "later";
+  return sessionRuntimeState(session) === AGENT_STATUS_STATE.NEEDS_INPUT ? "seen" : null;
+}
+
+export interface SessionRequest {
+  readonly label: string;
+  /** Exactly what the Plan or the program asked, or "" when neither said. Never screen text. */
+  readonly text: string;
+}
+const REQUEST_LABELS: Readonly<Record<string, string>> = {
+  human_gate: "Approval", owner_request: "Question", permission: "Permission", question: "Question", auth: "Sign-in",
+};
+export function sessionRequest(session: DelegationSessionLike): SessionRequest | null {
+  const { continuation: plan, runtimeState: runtime } = session;
+  const decision = (plan?.openDecisions ?? 0) > 0;
+  if (!decision && sessionRuntimeState(session) !== AGENT_STATUS_STATE.NEEDS_INPUT) return null;
+  const text = decision ? plan!.request?.text ?? plan!.headline : runtime?.message;
+  return {
+    label: REQUEST_LABELS[(decision ? plan!.request?.reason : runtime?.inputKind) ?? ""] ?? (decision ? "Plan decision" : "Needs input"),
+    text: typeof text === "string" ? text.replace(/[\s\p{Cc}\p{Bidi_Control}]+/gu, " ").trim() : "",
+  };
+}
+
+/** Decisions first, then input requests in triage order. */
+export function compareSessionAttention(left: DelegationSessionLike, right: DelegationSessionLike): number {
+  const undecided = (session: DelegationSessionLike): number => (session.continuation?.openDecisions ?? 0) > 0 ? 0 : 1;
+  return undecided(left) - undecided(right) || compareSessionTriage(left, right);
 }
 
 /** A subtree follows its most urgent member, including that member's age/recency. */
@@ -85,4 +122,47 @@ export function orderTriageSessionRows<T extends DelegationSessionLike>(
     triageOrder.push(...slots.map(row => row ?? unpositioned[next++]!));
   }
   return orderDelegationSessionRowsByRank(automatic, new Map(triageOrder.map((row, index) => [row, index])));
+}
+
+/** Each promoted session takes its subtree into the Inbox; the topmost one leads. A cycle claims nothing. */
+export function attentionFamilyRoots<T extends DelegationSessionLike>(
+  rows: readonly DelegationSessionRow<T>[],
+  section: (session: T) => unknown,
+): Map<DelegationSessionRow<T>, DelegationSessionRow<T>> {
+  const byId = new Map(rows.flatMap(row => {
+    const id = sessionIdentityId(row.session);
+    return id ? [[id, row] as const] : [];
+  }));
+  const parent = (row: DelegationSessionRow<T>) => row.role === "child" ? byId.get(row.parent?.wolfpackSessionId ?? "") : undefined;
+  const roots = new Map<DelegationSessionRow<T>, DelegationSessionRow<T>>();
+  for (const row of rows) {
+    const own = section(row.session) ? row : undefined;
+    const visited = new Set([row]);
+    let root = own;
+    let ancestor = parent(row);
+    for (; ancestor && !visited.has(ancestor); ancestor = parent(ancestor)) {
+      visited.add(ancestor);
+      if (section(ancestor.session)) root = ancestor;
+    }
+    if (ancestor) root = own;
+    if (root) roots.set(row, root);
+  }
+  return roots;
+}
+
+/** Each session appears in one section. A need takes its quiet descendants along. Seen and Later hold
+ * only the reviewed session itself, so a folded section never hides working children. */
+export function inboxSectionRoots<T extends DelegationSessionLike>(
+  rows: readonly DelegationSessionRow<T>[],
+  section: (session: T) => InboxSection | null,
+): Map<DelegationSessionRow<T>, { readonly root: DelegationSessionRow<T>; readonly section: InboxSection }> {
+  const own = new Map(rows.map(row => [row, section(row.session)]));
+  const roots = attentionFamilyRoots(rows.filter(row => (own.get(row) ?? "need") === "need"), session => section(session));
+  const claims = new Map<DelegationSessionRow<T>, { readonly root: DelegationSessionRow<T>; readonly section: InboxSection }>();
+  for (const [row, name] of own) {
+    const root = roots.get(row);
+    if (root) claims.set(row, { root, section: "need" });
+    else if (name && name !== "need") claims.set(row, { root: row, section: name });
+  }
+  return claims;
 }

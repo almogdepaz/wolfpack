@@ -1,7 +1,8 @@
+import { MAX_REPORT_BYTES } from "./digest.js";
 import { CONTINUATION_MUTATION_FIELDS } from "./gateway.js";
 import { MANDATE_BYTES, MAX_GATES, NOTE_BYTES } from "./autonomy.js";
 import { MAX_GATE_LIMIT, MAX_RECOVERIES } from "../continuation-actions.js";
-import { MAX_ESCALATION_QUESTION } from "./domain.js";
+import { CHOICE_LIMITS, MAX_ESCALATION_QUESTION } from "./domain.js";
 type Schema = Record<string, unknown>;
 const object = (properties: Record<string, Schema>, required: readonly string[] = []): Schema => ({ type: "object", properties, required, additionalProperties: false });
 const string = (maxLength?: number): Schema => ({ type: "string", ...(maxLength && { minLength: 1, maxLength }) });
@@ -32,6 +33,10 @@ const itemInput = object({ ...scope, id: nodeId, childSessionId: uuid, resultRef
 const stepInput = object({ ...scope, id: nodeId, title: string(200), gate: { enum: ["approved", "human"] }, rerun: { enum: ["safe", "never"] }, approvalRef: string(500),
   after: { type: "array", items: nodeId, uniqueItems: true, maxItems: 48 }, background: nodeId }, ["id", "title", "gate", "rerun"]);
 const question = { ...string(MAX_ESCALATION_QUESTION), description: "Single-line plain text with visible content; control characters and explicit bidi controls are not allowed." };
+const visibleText = (maxLength: number): Schema => ({ ...string(maxLength), description: "Visible single-line plain text." });
+const choices = { type: "array", minItems: CHOICE_LIMITS.MIN, maxItems: CHOICE_LIMITS.MAX,
+  description: "Only with reason owner_request. A human answers with one choice or abandons the Plan; an answer approves and retries nothing.",
+  items: object({ id: nodeId, label: visibleText(CHOICE_LIMITS.LABEL), detail: visibleText(CHOICE_LIMITS.DETAIL) }, ["id", "label"]) };
 const fields: Record<string, Schema> = {
   id: uuid, callerSession: { anyOf: [uuid, { type: "null" }] }, opId: uuid, expectRevision: integer,
   autonomy: object({ ...mandate, defaultLimit: limit, gates: { ...gates, items: object(gate, ["id", "criterion"]) } }, [...Object.keys(mandate), "gates"]),
@@ -40,9 +45,9 @@ const fields: Record<string, Schema> = {
   backgrounds: { type: "array", maxItems: 32, items: object({ stepId: nodeId, itemId: nodeId }, ["stepId", "itemId"]) },
   edges: { type: "array", maxItems: 32, items: object({ stepId: nodeId, after: { type: "array", items: nodeId, maxItems: 48 } }, ["stepId", "after"]) },
   itemId: nodeId, taskId: uuid, stepId: nodeId, attemptId: uuid, status: { enum: ["completed", "failed", "succeeded"] }, ref: string(4096),
-  resultRef: string(4096), digest, question, reason: { enum: ["owner_request", "ambiguous_side_effect"] },
+  resultRef: string(4096), digest, question, choices, choiceId: nodeId, reason: { enum: ["owner_request", "ambiguous_side_effect"] },
   scope: object({ kind: { enum: ["record", "step", "item"] }, id: nodeId }, ["kind"]),
-  decisionId: nodeId, action: { enum: ["approve", "reject", "mark_succeeded", "mark_failed", "retry", "accept", "clear", "retry_wake", "pause", "abandon", "skip", "replace_owner", "resume", ...gateActions] },
+  decisionId: nodeId, action: { description: "acknowledge requires expectRevision and only silences the selected inactivity reminder. It does not resolve the blocker. A question with choices accepts only answer or abandon. answer requires expectRevision and choiceId, refuses other targets, and only records that choice. A failed safe step that the question covered stays blocked until retry or skip.", enum: ["answer", "approve", "reject", "mark_succeeded", "mark_failed", "retry", "accept", "clear", "acknowledge", "retry_wake", "pause", "abandon", "skip", "replace_owner", "resume", ...gateActions] },
   reportIndex: integer, newSessionId: uuid, state: { enum: ["paused", "active", "abandoned"] },
 };
 const required: Readonly<Record<string, readonly string[]>> = {
@@ -52,12 +57,13 @@ const required: Readonly<Record<string, readonly string[]>> = {
   assess: ["expectRevision", ...CONTINUATION_MUTATION_FIELDS.assess!],
   report: ["itemId", "status"], consume: ["itemId", "status"], escalate: ["reason", "scope", "question"], decide: ["decisionId", "action"], "set-state": ["state"], complete: [],
 };
-const viewProperties = { record: ref("ContinuationRecord"), summary: { enum: ["needs_decision", "runnable", "waiting", "dead_end", "done_pending_complete", "reassessment_due"] },
+const viewProperties = { record: ref("ContinuationRecord"), summary: { enum: ["needs_decision", "blocked", "stalled", "runnable", "waiting", "dead_end", "done_pending_complete", "reassessment_due"] },
   runnable: { type: "array", items: nodeId }, due: { type: "array", items: object({ recordId: uuid, revision: { type: "integer", minimum: 0 }, key: string(), nodeId,
     reason: { enum: ["outcome_ready", "open_attempt", "child_ended", "item_overdue", "approved_step", "dead_end"] } }, ["recordId", "revision", "key", "nodeId", "reason"]) }, result: { type: "object" } };
 export const continuationDefinitions: Record<string, Schema> = {
-  ContinuationOwnerSummary: object({ state: { enum: ["none", "active", "paused", "needs_decision", "unavailable"] },
-    headline: { ...string(200), description: "Goal of the first continuation needing a decision, otherwise the first active or paused goal." },
+  ContinuationOwnerSummary: object({ state: { enum: ["none", "active", "paused", "blocked", "stalled", "needs_decision", "unavailable"] },
+    headline: { ...string(200), description: "Goal of the first continuation needing a decision, then an unseen reminder, otherwise the first active or paused goal." },
+    request: object({ decisionId: nodeId, reason: string(64), text: string(MAX_ESCALATION_QUESTION), openedAt: at }, ["decisionId", "reason", "text", "openedAt"]),
     records: { type: "array", maxItems: 8, items: object({ id: uuid, summary: viewProperties.summary, openDecisions: integer }, ["id", "summary", "openDecisions"]) },
     active: integer, paused: integer, openDecisions: integer, unavailable: { type: "boolean" } }, ["state", "records", "active", "paused", "openDecisions", "unavailable"]),
   ContinuationRecord: {
@@ -69,7 +75,7 @@ export const continuationDefinitions: Record<string, Schema> = {
       format: { enum: ["wolfpack.continuation/v1", "wolfpack.continuation/v2"] }, id: uuid, revision: { type: "integer", minimum: 1 }, owner: object({ sessionId: uuid }, ["sessionId"]),
       state: { enum: ["active", "paused", "complete", "abandoned"] }, goal: string(200),
       items: { type: "array", maxItems: 16, items: { type: "object" } }, steps: { type: "array", maxItems: 32, items: { type: "object" } },
-      decisions: { type: "array", maxItems: 48, items: { type: "object", properties: { question } } }, wake: { type: "object" }, ops: { type: "array", maxItems: 64, items: { type: "object" } },
+      decisions: { type: "array", maxItems: 48, items: { type: "object", properties: { question, choices, acknowledgedAt: at, failureGeneration: integer } } }, wake: { type: "object" }, ops: { type: "array", maxItems: 64, items: { type: "object" } },
       ownerHistory: { type: "array", items: { type: "object" } }, terminalAt: { type: "string", format: "date-time" } }, additionalProperties: false,
   },
   ContinuationView: object(viewProperties, ["record", "summary", "runnable"]),
@@ -89,6 +95,13 @@ export const continuationHttp = Object.fromEntries([
     request: object(Object.fromEntries([...(verb === "create" ? [] : ["id"]), "callerSession", "opId", "expectRevision", ...names].map(name => [name, field(verb, name)])),
       [...(verb === "create" ? [] : ["id"]), "opId", ...required[verb]!]), response: ref("ContinuationResponse"), errors,
   }] as const),
+  ["GET /api/continuations/v1/artifact", { operationId: "continuation_artifact", stable: true, auth: "jwt-when-configured" as const,
+    request: {
+      ...object({ id: uuid, owner: uuid, itemId: nodeId, revision: { type: "integer", minimum: 1 }, digest,
+        status: { enum: ["completed", "failed"] }, decisionId: uuid, reportIndex: integer }, ["id", "owner", "itemId", "revision", "digest", "status"]),
+      dependentRequired: { decisionId: ["reportIndex"], reportIndex: ["decisionId"] },
+    },
+    response: { type: "string", maxLength: MAX_REPORT_BYTES, description: "Uncached text/plain, UTF-8, at most 256 KiB. For an open item conflict supply both decisionId and reportIndex." }, errors }] as const,
   ["GET /api/continuations/v1/get", { operationId: "continuation_get", stable: true, auth: "jwt-when-configured" as const,
     request: object({ id: uuid }, ["id"]), response: ref("ContinuationResponse"), errors }] as const,
   ["GET /api/continuations/v1/list", { operationId: "continuation_list", stable: true, auth: "jwt-when-configured" as const,

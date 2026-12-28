@@ -977,6 +977,38 @@
             "minLength": 1,
             "maxLength": 280,
             "description": "Single-line plain text with visible content; control characters and explicit bidi controls are not allowed."
+          },
+          "choices": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 6,
+            "description": "Only with reason owner_request. A human answers with one choice or abandons the Plan; an answer approves and retries nothing.",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "pattern": "^(?:[a-z0-9-]{1,32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$"
+                },
+                "label": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 80,
+                  "description": "Visible single-line plain text."
+                },
+                "detail": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 160,
+                  "description": "Visible single-line plain text."
+                }
+              },
+              "required": [
+                "id",
+                "label"
+              ],
+              "additionalProperties": false
+            }
           }
         },
         "required": [
@@ -1328,7 +1360,9 @@
             "pattern": "^(?:[a-z0-9-]{1,32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$"
           },
           "action": {
+            "description": "acknowledge requires expectRevision and only silences the selected inactivity reminder. It does not resolve the blocker. A question with choices accepts only answer or abandon. answer requires expectRevision and choiceId, refuses other targets, and only records that choice. A failed safe step that the question covered stays blocked until retry or skip.",
             "enum": [
+              "answer",
               "approve",
               "reject",
               "mark_succeeded",
@@ -1336,6 +1370,7 @@
               "retry",
               "accept",
               "clear",
+              "acknowledge",
               "retry_wake",
               "pause",
               "abandon",
@@ -1370,6 +1405,10 @@
             "minLength": 1,
             "maxLength": 128,
             "description": "Visible single-line text, at most 128 JSON-encoded content bytes."
+          },
+          "choiceId": {
+            "type": "string",
+            "pattern": "^(?:[a-z0-9-]{1,32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$"
           }
         },
         "required": [
@@ -1517,6 +1556,86 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "title": "continuation_complete response",
         "$ref": "#/$defs/ContinuationResponse"
+      },
+      "errors": [
+        "400 ContinuationApiError",
+        "403 ContinuationApiError",
+        "404 ContinuationApiError",
+        "409 ContinuationApiError",
+        "413 ContinuationApiError",
+        "503 ContinuationApiError"
+      ]
+    },
+    "continuation_artifact": {
+      "route": "GET /api/continuations/v1/artifact",
+      "stable": true,
+      "auth": "jwt-when-configured",
+      "request": {
+        "$id": "wolfpack:control-api:http:continuation_artifact:request",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "continuation_artifact request",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "owner": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "itemId": {
+            "type": "string",
+            "pattern": "^(?:[a-z0-9-]{1,32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$"
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "digest": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "status": {
+            "enum": [
+              "completed",
+              "failed"
+            ]
+          },
+          "decisionId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "reportIndex": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "id",
+          "owner",
+          "itemId",
+          "revision",
+          "digest",
+          "status"
+        ],
+        "additionalProperties": false,
+        "dependentRequired": {
+          "decisionId": [
+            "reportIndex"
+          ],
+          "reportIndex": [
+            "decisionId"
+          ]
+        }
+      },
+      "response": {
+        "$id": "wolfpack:control-api:http:continuation_artifact:response",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "continuation_artifact response",
+        "type": "string",
+        "maxLength": 262144,
+        "description": "Uncached text/plain, UTF-8, at most 256 KiB. For an open item conflict supply both decisionId and reportIndex."
       },
       "errors": [
         "400 ContinuationApiError",
@@ -3206,13 +3325,31 @@
           },
           "transitionSequence": {
             "type": "integer"
+          },
+          "keep": {
+            "type": "boolean",
+            "description": "Only set or remove Later for this already acknowledged transition and exact broker UUID. Does not acknowledge."
           }
         },
         "required": [
           "sessionId",
           "transitionSequence"
         ],
-        "additionalProperties": false
+        "additionalProperties": false,
+        "dependentSchemas": {
+          "keep": {
+            "properties": {
+              "sessionId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "transitionSequence": {
+                "type": "integer",
+                "minimum": 1
+              }
+            }
+          }
+        }
       },
       "response": {
         "$id": "wolfpack:control-api:http:ackAgentRuntimeState:response",
@@ -6181,6 +6318,8 @@
             "none",
             "active",
             "paused",
+            "blocked",
+            "stalled",
             "needs_decision",
             "unavailable"
           ]
@@ -6189,7 +6328,37 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 200,
-          "description": "Goal of the first continuation needing a decision, otherwise the first active or paused goal."
+          "description": "Goal of the first continuation needing a decision, then an unseen reminder, otherwise the first active or paused goal."
+        },
+        "request": {
+          "type": "object",
+          "properties": {
+            "decisionId": {
+              "type": "string",
+              "pattern": "^(?:[a-z0-9-]{1,32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$"
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "text": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 280
+            },
+            "openedAt": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          "required": [
+            "decisionId",
+            "reason",
+            "text",
+            "openedAt"
+          ],
+          "additionalProperties": false
         },
         "records": {
           "type": "array",
@@ -6204,6 +6373,8 @@
               "summary": {
                 "enum": [
                   "needs_decision",
+                  "blocked",
+                  "stalled",
                   "runnable",
                   "waiting",
                   "dead_end",
@@ -6653,6 +6824,46 @@
                 "minLength": 1,
                 "maxLength": 280,
                 "description": "Single-line plain text with visible content; control characters and explicit bidi controls are not allowed."
+              },
+              "choices": {
+                "type": "array",
+                "minItems": 2,
+                "maxItems": 6,
+                "description": "Only with reason owner_request. A human answers with one choice or abandons the Plan; an answer approves and retries nothing.",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "pattern": "^(?:[a-z0-9-]{1,32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$"
+                    },
+                    "label": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 80,
+                      "description": "Visible single-line plain text."
+                    },
+                    "detail": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 160,
+                      "description": "Visible single-line plain text."
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "label"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "acknowledgedAt": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "failureGeneration": {
+                "type": "integer",
+                "minimum": 0
               }
             }
           }
@@ -6689,6 +6900,8 @@
         "summary": {
           "enum": [
             "needs_decision",
+            "blocked",
+            "stalled",
             "runnable",
             "waiting",
             "dead_end",
@@ -6767,6 +6980,8 @@
         "summary": {
           "enum": [
             "needs_decision",
+            "blocked",
+            "stalled",
             "runnable",
             "waiting",
             "dead_end",
@@ -9371,6 +9586,10 @@
         },
         "acknowledgedSequence": {
           "type": "integer"
+        },
+        "laterSequence": {
+          "type": "integer",
+          "description": "Reviewed transition kept for later; absent after removal or a new transition."
         },
         "unseen": {
           "type": "boolean"

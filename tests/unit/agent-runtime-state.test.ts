@@ -362,6 +362,34 @@ describe("agent runtime state persistence and acknowledgement", () => {
     store.cancelScheduledPersist();
   });
 
+  test("Later persists only for the acknowledged UUID and transition, independent of future requests", async () => {
+    const store = new AgentRuntimeStateStore(path);
+    const id = Bun.randomUUIDv7();
+    const input = {
+      sessionKey: id, currentRun: { runId: id, runOrder: 1 },
+      broker: { state: "alive" as const, observedAt: OBSERVED_AT },
+      sources: [source({ state: AGENT_STATUS_STATE.NEEDS_INPUT, runId: id })],
+      fallback: { rawOutputChanged: false, observedAt: OBSERVED_AT },
+    };
+    const { transitionSequence: seq } = store.reduce(input);
+    expect(store.setLater(id, seq, true)).toBeNull();
+    const read = store.acknowledge(id, seq)!;
+    expect(store.setLater(id, seq, true)).toEqual({ ...read, laterSequence: seq });
+    expect(store.reduce(input).laterSequence).toBe(seq);
+    await store.flushForShutdown();
+    const restarted = new AgentRuntimeStateStore(path);
+    expect(restarted.get(id)?.laterSequence).toBe(seq);
+    expect(restarted.setLater(id, seq, false)).toEqual(read);
+    expect(restarted.setLater(id, seq, true)?.laterSequence).toBe(seq);
+    expect(restarted.setLater(Bun.randomUUIDv7(), seq, true)).toBeNull();
+    const next = restarted.reduce({ ...input, sources: [source({ runId: id, state: AGENT_STATUS_STATE.FAILED, signalSequence: 2 })] });
+    expect(next.unseen).toBe(true);
+    expect(next.laterSequence).toBeUndefined();
+    expect(restarted.setLater(id, seq, true)).toBeNull();
+    expect(restarted.get(id)).toEqual(next);
+    await restarted.flushForShutdown();
+  });
+
   test("acknowledgement survives restart and newer transition becomes unseen", async () => {
     const store = new AgentRuntimeStateStore(path);
     const first = store.reduce({

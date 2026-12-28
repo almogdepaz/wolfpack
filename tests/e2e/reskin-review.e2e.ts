@@ -20,19 +20,19 @@ async function fixture(page: Page) {
     const before = requests;
     await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
     await expect.poll(() => requests).toBeGreaterThan(before);
-    await expect(page.locator('#session-list .machine-group:not(.needs-you) .tier-need')).toHaveCount(2);
+    await expect(page.locator('#session-list .needs-you .tier-need')).toHaveCount(2);
   } };
 }
 
 test("H1 counters and summary track initial load and refresh without filter interaction", async ({ page }) => {
   const data = await fixture(page);
   await page.goto(server.baseUrl);
-  await expect(page.locator('#session-list .machine-group:not(.needs-you) .card')).toHaveCount(2);
+  await expect(page.locator('#session-list .card')).toHaveCount(2);
   await expect(page.locator('#dashboard-session-filter [data-session-card-view="need"] .n')).toHaveAttribute("data-count", "1");
   await expect(page.locator('#session-summary')).toContainText("2 sessions across 1 machine · 1 need you");
   await expect(page.locator('#session-list [data-session-order-id="another-id"] .harness-icon')).toHaveAttribute('aria-label', 'Terminal');
-  await expect(page.locator('#session-list [data-session-order-id="test-id"] .status')).toHaveAttribute('title', 'needs input');
-  await expect(page.locator('#session-list [data-session-order-id="test-id"] .status')).toHaveText('Needs input');
+  await expect(page.locator('#session-list .needs-you .status')).toHaveAttribute('title', 'needs input');
+  await expect(page.locator('#session-list .needs-you .status')).toHaveText('Needs input');
   await expect(page.locator('#online-machine-count')).toContainText("1 machine online");
   await data.refresh();
   await expect(page.locator('#dashboard-session-filter [data-session-card-view="need"] .n')).toHaveAttribute("data-count", "2");
@@ -43,13 +43,13 @@ test("H2 dashboard query survives runtime refresh", async ({ page }, info) => {
   test.skip(info.project.name !== "desktop");
   const data = await fixture(page);
   await page.goto(server.baseUrl);
-  await expect(page.locator('#session-list .machine-group:not(.needs-you) .card')).toHaveCount(2);
+  await expect(page.locator('#session-list .card')).toHaveCount(2);
   await page.locator('#dashboard-search').fill("another");
   await expect(page.locator('#session-list .machine-group:not(.needs-you) .card:visible')).toHaveCount(1);
   await expect(page.locator('#session-list .needs-you')).toBeHidden();
   await data.refresh();
   await expect(page.locator('#dashboard-search')).toHaveValue("another");
-  await expect(page.locator('#session-list .machine-group:not(.needs-you) .card:visible')).toHaveCount(1);
+  await expect(page.locator('#session-list .machine-group:not(.needs-you) .card')).toHaveCount(0);
   await expect(page.locator('#session-list .needs-you .card:visible')).toHaveCount(1);
 });
 
@@ -341,10 +341,10 @@ test("N2 sidebar parents and solo sessions have equal two-line rows", async ({ p
     const preview = await card.locator('.card-preview').boundingBox();
     expect(preview!.y - (name!.y + name!.height)).toBeCloseTo(2, 2);
   }
-  const toggle = parent.getByRole('button', { name: 'Expand 1 child agent; all descendants idle', exact: true });
+  const toggle = parent.getByRole('button', { name: 'Expand 1 child agent: 1 idle', exact: true });
   await toggle.click();
   await expect(sidebar.locator('[data-session-order-id="child-id"]')).toBeVisible();
-  await parent.getByRole('button', { name: 'Collapse 1 child agent; all descendants idle', exact: true }).click();
+  await parent.getByRole('button', { name: 'Collapse 1 child agent: 1 idle', exact: true }).click();
   await expect(sidebar.locator('[data-session-order-id="child-id"]')).toHaveCount(0);
   await parent.getByRole('button', { name: 'Open test-project', exact: true }).click();
   await expect(page.locator('#delegation-grid-shell')).toBeVisible();

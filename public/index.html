@@ -37,6 +37,8 @@
     <meta name="twitter:description" content="Wolfpack is a self-hosted control room for persistent coding-agent terminals on your own machines." />
     <title>Wolfpack — AI agent terminal dashboard</title>
     <link rel="stylesheet" href="/styles.css?v=__WOLFPACK_ASSET_VERSION__" />
+    <link rel="stylesheet" href="/inbox.css?v=__WOLFPACK_ASSET_VERSION__" />
+    <meta name="wolfpack-inbox-src" content="/inbox.bundle.js?v=__WOLFPACK_ASSET_VERSION__" />
     <meta name="wolfpack-plan-src" content="/plan.bundle.js?v=__WOLFPACK_ASSET_VERSION__" />
     <meta name="wolfpack-wasm-src" content="/ghostty-vt.wasm?v=__WOLFPACK_ASSET_VERSION__" />
     <meta name="wolfpack-ghostty-src" content="/ghostty-web.bundle.js?v=__WOLFPACK_ASSET_VERSION__" />
@@ -46,7 +48,7 @@
     <header class="glass">
       <div class="header-left">
         <button class="back-btn" id="back-btn" type="button">← Back</button>
-        <button id="session-chip" type="button" aria-label="Switch session" aria-expanded="false" aria-controls="session-drawer"><span id="chip-label"></span><span class="chip-chevron" aria-hidden="true">&#9660;</span><span class="chip-handle" aria-hidden="true"></span></button>
+        <button id="session-chip" type="button" aria-expanded="false" aria-controls="session-drawer" aria-describedby="chip-label header-machine-label"><span class="visually-hidden">Switch session </span><span class="chip-identity"><span id="chip-label"></span> <span id="header-machine-label" class="machine-label"></span></span><span class="chip-chevron" aria-hidden="true">&#9660;</span><span class="chip-handle" aria-hidden="true"></span></button>
       </div>
       <div class="header-center" id="header-center">
         <div class="flex-row">
@@ -55,7 +57,7 @@
         </div>
       </div>
       <div class="header-right">
-        <div id="header-machine-label" class="machine-label"></div>
+        <button id="inbox-mobile" type="button" aria-label="Review this session and the next request" title="Review" hidden><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 13 6 5h12l2 8v6H4zM4 13h5l1 2h4l1-2h5"/></svg></button>
         <button id="workspace-restore" class="settings-gear icon-btn" type="button" aria-expanded="false" aria-controls="workspace-context-region" aria-label="Changes" title="Changes and context" hidden><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg></button>
         <button class="settings-gear icon-btn" id="gear-btn" type="button" aria-label="Settings" title="Settings"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10M14 4v6M6 14v6"/></svg></button>
       </div>
@@ -111,11 +113,29 @@
       </div>
     </dialog>
 
+    <main id="view-container">
     <p id="workspace-dock-help" class="visually-hidden">Drag to a highlighted dock, or press Space then an arrow: Left, Right, Up for Main, Down for Bottom. Enter docks; Escape cancels.</p>
     <p id="workspace-dock-status" class="visually-hidden" role="status" aria-live="polite" aria-atomic="true"></p>
 
-    <main id="view-container">
     <!-- Sessions view -->
+    <template id="empty-inbox">
+      <section class="zero-session-card" aria-label="No sessions yet">
+        <h2>No sessions yet</h2>
+        <p>A session runs an installed agent or Shell inside a project on this machine.</p>
+        <button type="button" class="zero-session-primary" data-action="new-session">Create your first session</button>
+        <ol class="zero-session-steps" aria-label="Session creation steps">
+          <li>Choose project</li>
+          <li>Choose agent</li>
+          <li>Open persistent terminal</li>
+        </ol>
+        <div class="zero-session-links">
+          <a data-guide target="_blank" rel="noopener noreferrer">First session guide</a>
+          <a data-cli target="_blank" rel="noopener noreferrer">Use the CLI instead</a>
+          <a data-trust target="_blank" rel="noopener noreferrer">Why Tailnet access is shell access</a>
+        </div>
+      </section>
+    </template>
+
     <div id="sessions-view" class="view visible" role="region" aria-label="Sessions">
       <div id="notification-prompt" class="notification-setting" hidden>
         <span id="notification-prompt-message">Get notified when an agent needs you.</span>
@@ -136,15 +156,27 @@
         </div>
       </div>
       <div id="session-dashboard-controls" class="session-chooser-controls">
-        <div class="session-heading"><h1 class="visually-hidden">Sessions</h1><p id="session-summary"></p></div>
-        <div id="dashboard-session-filter"></div>
+        <div class="session-heading"><h1 class="visually-hidden">Inbox</h1><p id="session-summary"></p></div>
+        <button id="inbox-recent" type="button" title="Recent changes" hidden><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><span>Recent changes</span></button>
+        <div id="dashboard-session-filter">
+          <div class="seg session-card-view-filter" role="group" aria-label="Session view" aria-description="Select a status to filter. Press the selected status again to show all sessions.">
+            <button type="button" class="session-card-view-button" data-action="set-session-card-view" data-session-card-view="need" aria-label="Needs you sessions">Needs you<span class="n a"></span></button>
+            <button type="button" class="session-card-view-button" data-action="set-session-card-view" data-session-card-view="work" aria-label="Working sessions">Working<span class="n g"></span></button>
+            <button type="button" class="session-card-view-button" data-action="set-session-card-view" data-session-card-view="idle" aria-label="Idle sessions">Idle<span class="n"></span></button>
+            <button type="button" class="session-card-view-button" data-action="set-session-card-view" data-session-card-view="fail" aria-label="Failed sessions">Failed<span class="n r"></span></button>
+          </div>
+        </div>
         <details class="mobile-session-search"><summary aria-label="Search sessions"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="6"/><path d="m15 15 5 5"/></svg></summary><label class="session-search"><input type="search" id="mobile-search" aria-label="Search sessions" placeholder="Search sessions"></label></details>
       </div>
       <div id="dashboard-search-status" class="session-search-status" role="status"></div>
-      <div id="session-list" class="list"></div>
+      <div id="inbox-layout">
+        <div id="session-list" class="list"></div>
+        <aside id="inbox-detail" aria-label="Session details" hidden></aside>
+      </div>
     </div>
     <p id="session-order-instructions" class="visually-hidden">Drag the card to reorder it within its attention tier, or press Alt with an up or down arrow. Delegation trees move together.</p>
     <div id="session-order-status" class="visually-hidden" role="status" aria-live="polite"></div>
+    <div id="inbox-status" class="visually-hidden" role="status" aria-live="polite"></div>
 
     <!-- Project picker view -->
     <div id="projects-view" class="view" role="region" aria-label="Projects" aria-hidden="true" inert>
@@ -442,6 +474,13 @@
 
     <!-- Terminal view -->
     <div id="terminal-view" class="view" role="region" aria-label="Terminal" aria-hidden="true" inert>
+      <div id="inbox-bar" role="group" aria-label="Attention">
+        <button id="inbox-home" type="button">Inbox <b></b></button>
+        <span id="inbox-now"></span>
+        <span id="inbox-plan"></span>
+        <button id="inbox-review" type="button" hidden>Review</button>
+        <button id="inbox-next" type="button" hidden><span>Next</span> <strong></strong> <small></small></button>
+      </div>
       <div
         id="conn-status"
         class="conn-status"
@@ -462,7 +501,7 @@
         <div id="workspace-left-divider" class="workspace-divider" role="separator" tabindex="0" aria-label="Resize left panels" aria-controls="desktop-sidebar workspace-terminal-region workspace-context-region" aria-orientation="vertical" aria-valuemin="220" aria-valuemax="560" aria-valuenow="272" hidden></div>
         <div id="workspace-context-divider" class="workspace-divider" role="separator" tabindex="0" aria-label="Resize right panels" aria-controls="desktop-sidebar workspace-terminal-region workspace-context-region" aria-orientation="vertical" aria-valuemin="220" aria-valuemax="560" aria-valuenow="320"></div>
         <div id="workspace-bottom-divider" class="workspace-divider" role="separator" tabindex="0" aria-label="Resize bottom panels" aria-controls="desktop-sidebar workspace-terminal-region workspace-context-region" aria-orientation="horizontal" aria-valuemin="140" aria-valuemax="480" aria-valuenow="240" hidden></div>
-        <main id="workspace-terminal-region" class="workspace-native-panel" data-widget-area="main" aria-label="Terminal workspace">
+        <section id="workspace-terminal-region" class="workspace-native-panel" data-widget-area="main" aria-label="Terminal workspace">
       <div id="delegation-focus-toolbar" class="delegation-focus-return">
         <button id="delegation-focus-back" type="button">← Back to session grid</button>
         <span id="delegation-focus-label"></span>
@@ -479,7 +518,7 @@
       <div id="cmd-palette"></div>
       <div id="kb-accessory">
         <button class="kb-key kb-enter" type="button" data-key="Enter" aria-label="Enter">&#9166;</button>
-        <button class="kb-key" type="button" data-key="Escape" aria-label="Escape">Esc</button>
+        <button class="kb-key" type="button" data-key="Escape" aria-label="Esc (Escape)">Esc</button>
         <button class="kb-key" type="button" data-key="Up" aria-label="Arrow up">&#9650;</button>
         <button class="kb-key" type="button" data-key="Down" aria-label="Arrow down">&#9660;</button>
         <button class="kb-key" type="button" data-key="Left" aria-label="Arrow left">&#9664;</button>
@@ -487,7 +526,7 @@
         <button class="kb-key" type="button" data-key="C-c" aria-label="Control C">^C</button>
         <button class="kb-key kb-open" id="kb-open-btn" type="button" aria-label="Show keyboard"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="14" rx="2.5"/><line x1="6" y1="8" x2="6.01" y2="8"/><line x1="10" y1="8" x2="10.01" y2="8"/><line x1="14" y1="8" x2="14.01" y2="8"/><line x1="18" y1="8" x2="18.01" y2="8"/><line x1="6" y1="12" x2="6.01" y2="12"/><line x1="10" y1="12" x2="10.01" y2="12"/><line x1="14" y1="12" x2="14.01" y2="12"/><line x1="18" y1="12" x2="18.01" y2="12"/><line x1="8" y1="16" x2="16" y2="16"/></svg></button>
       </div>
-        </main>
+        </section>
       </div>
       <div id="input-bar">
         <textarea
@@ -507,10 +546,256 @@
     </main><!-- /view-container -->
     <div id="mobile-discover-status" class="discover-status" role="status" aria-live="polite" hidden></div>
     <nav id="mobile-tab-bar" aria-label="Main navigation">
-      <button type="button" id="mobile-sessions"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="m7 9 3 3-3 3m6 0h4"/></svg>Sessions</button>
+      <button type="button" id="mobile-sessions"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="m7 9 3 3-3 3m6 0h4"/></svg>Inbox</button>
       <button type="button" id="mobile-discover" aria-label="Discover Tailnet" aria-describedby="mobile-discover-status" aria-busy="false"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><path d="m12 12 7-7"/></svg>Discover</button>
       <a id="mobile-settings" href="#settings-terminal"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10m4 0h2M4 17h2m4 0h10M14 4v6M6 14v6"/></svg>Settings</a>
     </nav>
 
+    <template id="organize-icon"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg></template>
+    <template id="new-session-content"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span>New<span class="machine-add-label-detail"> session</span></span></template>
+    <template id="grid-icon"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"/></svg></template>
+    <template id="organization-template">
+      <dialog class="app-dialog organization-dialog" aria-labelledby="organization-title">
+        <form>
+          <h2 id="organization-title"></h2>
+          <p></p>
+          <div class="app-dialog-field"><label for="organization-destination">Move to group</label><select id="organization-destination" name="destination"></select></div>
+          <label class="app-dialog-field">Group<input name="group" autocomplete="off"></label>
+          <p class="organization-error" role="alert"></p>
+          <p class="organization-status" role="status"></p>
+          <div class="organization-review" hidden><button type="button" class="organization-secondary" data-editor="review">Review latest</button><button type="button" class="organization-secondary" data-editor="use" hidden>Use latest</button></div>
+          <div class="app-dialog-actions"><button type="button" data-editor="cancel">Cancel</button><button type="submit" class="organization-save">Move</button></div>
+        </form>
+      </dialog>
+    </template>
+    <template id="inbox-brief">
+      <header class="brief-head"></header>
+      <div class="brief-body">
+        <div class="brief-top"></div>
+        <div class="brief-plan"></div>
+        <div class="brief-rest"></div>
+      </div>
+      <footer class="brief-foot"></footer>
+    </template>
+    <template id="inbox-notes">
+      <p id="note-input">Answer in the terminal. Reviewing is not answering.</p>
+      <p id="note-seen">You reviewed this request. The agent is still waiting for an answer in the terminal.</p>
+      <p id="note-snapshot">The program did not report its prompt. The screen below is a snapshot, not a verified question. Answer in the terminal.</p>
+      <p id="note-blocked">A plan step failed. Review the plan before retrying.</p>
+      <p id="note-stalled">No progress after reminders. Open the plan to continue.</p>
+      <p id="note-failure">The agent reports a failure. Check the last output before you retry or close it.</p>
+      <p id="note-plan">Plan unavailable. Check the terminal for pending requests.</p>
+      <p id="note-stale">Current status unavailable. Check the terminal for pending requests.</p>
+      <p id="note-reviewed">You reviewed this update.</p>
+      <p id="note-quiet">This session does not need you now.</p>
+      <p id="note-offline">is not connected. Its current state is unknown, and actions return when it reconnects.</p>
+      <p id="note-gone">This session is no longer available. It was closed or replaced.</p>
+      <p id="note-later">Could not update Later. Check the current list before you try again.</p>
+      <p id="note-loading">Loading the decision…</p>
+      <p id="note-unavailable">The decision could not be loaded. Open the Full Plan or reload the page.</p>
+      <p id="note-recent">The latest observed time for each session. Wolfpack does not record past events.</p>
+      <p id="note-unlisted">is not connected. Its sessions are not listed.</p>
+      <p id="note-none">No live sessions.</p>
+    </template>
+    <template id="quick-cmd"><div class="qc-item">
+      <span class="qc-label">{label}</span>
+      <span class="qc-cmd">{cmd}</span>
+      <button type="button" data-action="quick-move" data-index="{index}" data-offset="-1" class="qc-btn move" title="Move up" {first}>&#9650;</button>
+      <button type="button" data-action="quick-move" data-index="{index}" data-offset="1" class="qc-btn move" title="Move down" {last}>&#9660;</button>
+      <button type="button" data-action="quick-edit" data-index="{index}" class="qc-btn edit" title="Edit">&#9998;</button>
+      <button type="button" data-action="quick-delete" data-index="{index}" class="qc-btn delete" title="Delete">&#10005;</button>
+    </div></template>
+    <template id="picker-card"><button type="button" class="card" data-action="{action}" data-{key}="{name}" aria-label="{label}">
+      <div class="dot {dot}" title="{title}"></div>
+      <div class="card-name">{name}</div>
+    </button></template>
+    <template id="machine-item"><div class="machine-item">
+      <div class="dot {dot}" title="{status}"></div>
+      <span class="machine-item-name">{name}<span class="machine-item-url">{url}</span><span class="machine-item-url">{status}{health}</span></span>
+    </div></template>
+    <template id="group-toggle"><button type="button" class="session-group-toggle" aria-description="{count} {sessions}" data-group-key="{key}" {state} title="{title}" aria-expanded="{expanded}" aria-controls="{body}" aria-label="{action} {label}"><span class="machine-collapse-chevron" aria-hidden="true"></span><span class="session-group-name">{label}</span><small data-count="{count}"></small></button></template>
+    <template id="machine-collapse"><button type="button" class="machine-collapse-toggle" data-action="machine-collapse" data-machine-surface="{surface}" data-machine-control="collapse" aria-expanded="{expanded}" aria-controls="{body}" aria-label="{label}" title="{label}"><span class="machine-collapse-chevron" aria-hidden="true"></span></button></template>
+    <template id="terminal-unavailable"><div style="display:flex;align-items:center;justify-content:center;height:100%;color:var(--text-muted);font-size:13px;padding:20px;text-align:center">Terminal unavailable — WebAssembly not supported in this browser</div></template>
+    <template id="connection-lost"><img src="/wolfpack-icon.svg" class="conn-icon">connection lost — cached output is read-only; reconnect for live terminal actions. <button type="button" id="conn-retry-btn" class="conn-retry-btn">Reconnect</button></template>
+    <template id="agent-row"><div class="agent-row{row}">
+      <input type="checkbox" class="agent-row-checkbox" data-action="agent-toggle" data-command="{command}" {state} aria-label="Enable {command}">
+      <span class="agent-row-cmd">{command}</span>
+      <span class="agent-row-default">{label}</span>
+      <button type="button" class="agent-row-delete" data-action="agent-remove" data-command="{command}" title="Remove" aria-label="Remove {command}">&times;</button>
+    </div></template>
+    <template id="provider-shell"><div class="provider-row installed" data-provider-id="{command}">
+      <div class="provider-row-header">
+        <span class="provider-name">{name}</span>
+        <span class="provider-badge installed">built-in</span>
+        <button class="provider-add-btn" data-provider-command="{command}" aria-label="{action}" {state}>{label}</button>
+      </div>
+      <div class="provider-guidance">Always available as Wolfpack's local terminal fallback.</div>
+    </div></template>
+    <template id="provider-missing"><div class="provider-row missing" data-provider-id="{id}">
+      <div class="provider-row-header">
+        <span class="provider-name">{name}</span>
+        <span class="provider-badge missing">missing</span>
+      </div>
+      <div class="provider-guidance">install: <code>{install}</code></div>
+    </div></template>
+    <template id="provider-installed"><div class="provider-row installed" data-provider-id="{id}">
+      <div class="provider-row-header">
+        <span class="provider-name">{name}</span>
+        <span class="provider-badge installed">installed</span>
+        <button class="provider-add-btn" data-provider-command="{command}" aria-label="{action}" {state}>{label}</button>
+      </div>
+      <div class="provider-version">{version}</div>
+      <div class="provider-path">{path}</div>
+      <div class="provider-guidance">auth unknown · run <code>{login}</code> to authenticate or confirm access</div>
+    </div></template>
+    <template id="plan-notes">
+      <p id="why">Decision needed</p>
+      <p id="why-blocked">Plan blocked</p>
+      <p id="why-gate_reassessment">Reassess approach</p>
+      <p id="why-human_gate">Approval needed</p>
+      <p id="why-no_progress_after_wake">Agent stalled</p>
+      <p id="why-wake_undelivered">Wake could not be delivered</p>
+      <p id="why-owner_gone">Owner session is gone</p>
+      <p id="why-ambiguous_side_effect">Step outcome unknown</p>
+      <p id="why-conflicting_outcome">Conflicting reports</p>
+      <p id="why-owner_request">Agent asks for a decision</p>
+      <p id="do-answer">Send answer</p>
+      <p id="do-acknowledge">Continue in terminal</p>
+      <p id="do-dismiss">Dismiss reminder</p>
+      <p id="do-extend">Extend limit</p>
+      <p id="do-redirect" class="destructive">Redirect</p>
+      <p id="do-accept_limitation" class="destructive">Accept limitation</p>
+      <p id="do-stop" class="destructive">Stop gate</p>
+      <p id="do-approve">Approve</p>
+      <p id="do-reject" class="destructive">Reject</p>
+      <p id="do-retry_wake">Wake again</p>
+      <p id="do-pause">Pause</p>
+      <p id="do-resume">Resume</p>
+      <p id="do-abandon" class="destructive">Abandon</p>
+      <p id="do-skip" class="destructive">Skip step</p>
+      <p id="do-retry">Retry step</p>
+      <p id="do-mark_succeeded">Mark succeeded</p>
+      <p id="do-mark_failed" class="destructive">Mark failed</p>
+      <p id="do-accept">Accept report</p>
+      <p id="do-clear">Clear outcome</p>
+      <p id="do-replace_owner">Replace owner</p>
+      <p id="do-end">End this plan</p>
+      <p id="step-pending">○|Pending</p>
+      <p id="step-started">▷|In progress</p>
+      <p id="step-succeeded">✓|Done</p>
+      <p id="step-failed">×|Failed</p>
+      <p id="step-skipped">–|Skipped</p>
+      <p id="step-unknown">?|Unknown</p>
+      <p id="step-waiting">!|Needs decision</p>
+      <p id="cli-replace_owner">--new-owner &lt;uuid&gt;</p>
+      <p id="cli-accept">--report-index &lt;n&gt;</p>
+      <p id="cli-requires_step">--step &lt;id&gt;</p>
+      <p id="command">env -u WOLFPACK_SESSION_ID wolfpack continuation decide</p>
+      <p id="ends"> This ends the whole plan: </p>
+      <p id="skips"> Skips this step.</p>
+      <p id="skips-after"> Also skips dependent steps: </p>
+      <p id="loading">Loading decisions…</p>
+      <p id="reading">Reading report…</p>
+      <p id="none">No open decisions.</p>
+      <p id="none-unavailable">Plan details unavailable.</p>
+      <p id="unverified">Evidence · unverified</p>
+      <p id="no-reports">Evidence · no reports</p>
+      <p id="copied">Command copied. Replace the placeholder before running it.</p>
+      <p id="copy_failed">Could not copy. Select and copy the command below.</p>
+      <p id="matched">Matches the reported file. Claims are unverified.</p>
+      <p id="unavailable">Report unavailable. It may have changed.</p>
+      <p id="dismissed">Reminder acknowledged. Work is still blocked.</p>
+      <p id="stalled">No progress recorded after reminders.</p>
+      <p id="blocked">This work failed. It stays blocked until you choose what to do.</p>
+      <p id="gate-extend">Extend the current limit of # (maximum 10).</p>
+      <p id="gates">Independent gates are unchanged.</p>
+      <p id="gate-accept_limitation">Record a limitation, not a pass. Dependent gates stay blocked.</p>
+      <p id="gate-redirect">Stop this gate and record a new direction. No extra attempts.</p>
+      <p id="gate-stop">Stop this gate. Dependent gates stay blocked.</p>
+      <p id="evidence">Approach evidence is reported, not independently verified.</p>
+      <p id="empty">Evidence · no approach history</p>
+      <p id="owner_changed">Plan owner changed. Reopen the plan from its current session.</p>
+      <p id="changed">This Plan changed. The decision shown may no longer apply.</p>
+      <p id="recorded">Decision recorded.</p>
+      <p id="answered">Answer sent to the Plan. The agent reads it on its next turn.</p>
+      <p id="answer">Send answer replies to this question only. It approves and retries nothing, and types nothing into a terminal.</p>
+      <p id="saving">Saving…</p>
+      <p id="additional">Additional approaches</p>
+      <p id="ref">Reason or direction</p>
+      <p id="positive">Enter a positive whole number of additional approaches.</p>
+      <p id="reminder"> This only removes the reminder. No work is retried or approved.</p>
+      <p id="approve">Approval permits this step but does not start it. Other requirements still apply.</p>
+      <p id="reject">Reject skips this step and its dependents.</p>
+      <p id="resume">Resume activates the plan without granting approval.</p>
+      <p id="retry">Retry resets the step to pending. Another attempt may repeat its effects.</p>
+      <p id="retry_wake">Wake again allows another wake attempt. It does not retry the work.</p>
+      <p id="clear">Clear removes the outcome and resets its consumption status.</p>
+      <p id="replace_owner">Replacing the owner transfers the plan to another session.</p>
+      <p id="not_writable">The owner session is not accepting input.</p>
+      <p id="no_program_status">The owner session is not reporting its status.</p>
+    </template>
+    <template id="plan-history"><details class="continuation-ids"><summary>Approach history</summary></details></template>
+    <template id="plan-card">
+      <article class="continuation-card">
+        <h3></h3>
+        <p class="continuation-subject"></p>
+        <p class="continuation-about"></p>
+        <p class="continuation-hint"></p>
+        <div class="continuation-brief"></div>
+        <div class="continuation-actions"></div>
+        <details class="continuation-ids"><summary>Details</summary><code></code></details>
+      </article>
+    </template>
+    <template id="plan-steps"><ol class="continuation-steps" aria-label="Step progress"></ol></template>
+    <template id="plan-reports"><ol class="continuation-reports" start="0" aria-label="Reports"></ol></template>
+    <template id="plan-record">
+      <section class="continuation-record">
+        <p class="continuation-target"></p>
+        <p class="continuation-count"><span class="continuation-state"></span> </p>
+        <div class="continuation-bar" aria-hidden="true"></div>
+      </section>
+    </template>
+    <template id="plan-more">
+      <details class="continuation-more"><summary>More actions</summary><div class="continuation-actions"></div></details>
+    </template>
+    <template id="plan-cli">
+      <div class="continuation-cli">
+        <div class="continuation-cli-header">
+          <strong> on the owning machine</strong>
+          <button type="button" class="organization-secondary">Copy</button>
+        </div>
+        <code></code>
+      </div>
+    </template>
+    <template id="plan-choices">
+      <fieldset class="continuation-choices"><legend class="visually-hidden">Choose an answer</legend></fieldset>
+    </template>
+    <template id="plan-choice">
+      <label><input type="radio"><span><small></small></span></label>
+    </template>
+    <template id="plan-inline">
+      <section class="continuation-inline" aria-label="Plan decision">
+        <p class="continuation-status" role="status" tabindex="-1"></p>
+        <button type="button" class="organization-secondary" hidden>Show latest decision</button>
+        <fieldset class="continuation-records"></fieldset>
+      </section>
+    </template>
+    <template id="plan-report">
+      <details class="continuation-ids">
+        <summary>View report</summary>
+        <span aria-live="polite"></span>
+        <pre tabindex="0" aria-label="Report text"></pre>
+      </details>
+    </template>
+    <template id="plan-template">
+      <dialog class="app-dialog continuation-dialog" aria-labelledby="continuation-heading">
+        <header class="continuation-header">
+          <h2 id="continuation-heading"></h2>
+          <button type="button" class="continuation-close" aria-label="Close plan details"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+          <p class="continuation-status" role="status"></p>
+        </header>
+        <fieldset class="continuation-records"></fieldset>
+      </dialog>
+    </template>
   </body>
 </html>

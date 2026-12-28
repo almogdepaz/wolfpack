@@ -19,6 +19,9 @@ export const BUNDLE_BUDGETS: ReadonlyArray<readonly [string, number, number]> = 
   // USER APPROVED #198 grouping accessibility corrections: gzip 109000 -> 110000; measured 109096; all other caps unchanged.
   // USER APPROVED #455 continuation UI action lock: gzip 110000 -> 110500; measured 110035; all other caps unchanged.
   ["public/app.bundle.js", 386_000, 110_500],
+  // The Inbox is part of the dashboard shell. Budget both embedded assets.
+  ["public/inbox.bundle.js", 24_000, 8_000],
+  ["public/inbox.css", 14_000, 3_500],
   // Only fetched when a session plan is opened; not in the startup shell.
   ["public/plan.bundle.js", 15_000, 5_500],
   // Split renderer + binary stay below the original combined 700000/210000.

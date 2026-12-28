@@ -15,8 +15,12 @@ describe("actual embedded browser asset budgets", () => {
       expect(gzipSync(bytes, { level: 9 }).byteLength).toBeLessThanOrEqual(gzip);
     });
   }
-  test("the served stylesheet is the only shipped CSS payload", () => {
-    expect([...assets.keys()].filter(file => file.endsWith(".css"))).toEqual(["styles.css"]);
+  test("only the budgeted shell and Inbox stylesheets ship", () => {
+    const styles = [...assets.keys()].filter(file => file.endsWith(".css"));
+    expect(styles).toEqual(["inbox.css", "styles.css"]);
+    for (const file of [...styles, "inbox.bundle.js"]) {
+      expect(BUNDLE_BUDGETS.some(([path]) => path === `public/${file}`)).toBeTrue();
+    }
   });
 });
 
@@ -28,6 +32,15 @@ describe("per-asset browser cache versions", () => {
       expect(html as string).toContain(`/${file}?v=${ASSET_VERSIONS[file]}`);
     }
     expect(new Set(Object.values(ASSET_VERSIONS)).size).toBeGreaterThan(2);
+  });
+
+  test("the Inbox loads its own versioned module and stylesheet", () => {
+    const html = assets.get("index.html")?.content;
+    for (const [file, attribute] of [["inbox.bundle.js", "content"], ["inbox.css", "href"]] as const) {
+      const version = ASSET_VERSIONS[file];
+      expect(version).toMatch(/^[0-9a-f]{16}$/);
+      expect(html).toContain(`${attribute}="/${file}?v=${version}"`);
+    }
   });
 
   test("the plan dialog has its own versioned URL and loads only on demand", () => {
@@ -49,7 +62,7 @@ describe("per-asset browser cache versions", () => {
     const serviceWorker = assets.get("sw.js")?.content;
     expect(typeof serviceWorker).toBe("string");
     expect(serviceWorker).toContain(ASSET_VERSION);
-    for (const file of ["styles.css", "app.bundle.js"]) {
+    for (const file of ["styles.css", "app.bundle.js", "inbox.css", "inbox.bundle.js"]) {
       expect(serviceWorker as string).toContain(`"/${file}?v=${ASSET_VERSIONS[file]}"`);
     }
   });

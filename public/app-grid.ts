@@ -103,6 +103,7 @@ interface GridDeps {
   ) => HTMLElement;
   sessionIdFor: (session: string, machine: string) => string | null;
   termTarget: () => SessionInspectorTarget | null;
+  acknowledge: (sessionId: string, machine: string) => void;
   inspectSession: (session: string, sessionId: string, machine: string | undefined, invoker: HTMLElement) => void;
   showNotice: (title: string, message: string) => void;
   canUseWasmTerminal?: () => boolean;
@@ -375,7 +376,7 @@ function createGridCell(gs: GridSession, idx: number): HTMLElement {
       deps.focusDelegationSession?.(gs.session, gs.machine || "");
     });
   } else {
-    cell.innerHTML = '<div class="grid-cell-header"><div class="grid-cell-label">' + esc(gs.session) + '</div><button type="button" class="grid-cell-close" title="Remove from grid" aria-label="Remove ' + escAttr(gs.session) + ' from grid">&times;</button></div><div class="grid-cell-loading">Loading terminal</div>';
+    cell.innerHTML = '<div class="grid-cell-header"><div class="grid-cell-label">' + esc(gs.session) + '</div><span class="triage-badge needs-input" hidden>needs input</span><button type="button" class="grid-cell-close" title="Remove from grid" aria-label="Remove ' + escAttr(gs.session) + ' from grid">&times;</button></div><div class="grid-cell-loading">Loading terminal</div>';
     cell.querySelector(".grid-cell-close")?.addEventListener("click", (event) => {
       event.stopPropagation();
       const index = parseInt(cell.dataset.gridIndex || "-1", 10);
@@ -480,6 +481,9 @@ async function mountGridController(gs, cell, idx) {
       gs._slowLoad?.start("waiting for grid cell prefill");
     },
     onPtyReady: () => {
+      if (pendingReview.delete(gs) && sessionsForGridSession(gs)[focusIndexForGridSession(gs)] === gs) {
+        acknowledgeGridSession(gs);
+      }
       // Parallel of single-terminal fix in commit 75d6ff3. Without this, the
       // canvas keeps showing the manual #0a0a0a fillRect from mount() because
       // the WASM render loop runs with forceAll=false and skips repaint when
@@ -921,7 +925,7 @@ export function retireGridSessionsForMachine(machine: string): GridRetirementRes
     : Math.min(state.gridFocusIndex, Math.max(0, remaining.length - 1));
   if (remaining.length >= 2) {
     renderGridCells();
-    setGridFocus(state.gridFocusIndex);
+    restoreGridFocus();
     return "grid";
   }
   if (remaining.length === 1) {
@@ -930,7 +934,7 @@ export function retireGridSessionsForMachine(machine: string): GridRetirementRes
     // exceptional live one-cell grid participate in the normal grid lifecycle.
     remaining[0]._retainedSingle = true;
     renderGridCells();
-    setGridFocus(state.gridFocusIndex);
+    restoreGridFocus();
     return "grid";
   }
   updateGridLayout();
@@ -959,6 +963,14 @@ export function returnToTerminalView() {
   return true;
 }
 
+// Grid mounts also attach background cells. Only the explicitly selected cell is read.
+const pendingReview = new WeakSet<GridSession>();
+export function acknowledgeGridSession(gs: GridSession | undefined): void {
+  if (!gs?.sessionId || gs._collapsed || state.currentView !== "terminal") return;
+  if (gs.controller?.isConnected) deps.acknowledge(gs.sessionId, gs.machine || "");
+  else pendingReview.add(gs);
+}
+
 function applyGridFocus(
   sessions: GridSession[],
   idx: number,
@@ -984,14 +996,20 @@ function applyGridFocus(
   focusedSession.controller?.focus();
 }
 
-export function setGridFocus(idx: number): void {
+function restoreGridFocus(idx = state.gridFocusIndex): void {
   applyGridFocus(state.gridSessions, idx, "#desktop-grid-container", index => { state.gridFocusIndex = index; });
+}
+
+export function setGridFocus(idx: number): void {
+  restoreGridFocus(idx);
+  acknowledgeGridSession(state.gridSessions[idx]);
 }
 
 export function setDelegationGridFocus(idx: number): void {
   applyGridFocus(state.delegationGridSessions, idx, "#delegation-grid-container", index => {
     state.delegationGridFocusIndex = index;
   });
+  acknowledgeGridSession(state.delegationGridSessions[idx]);
 }
 
 function geometryFocusIndex(
@@ -1182,6 +1200,7 @@ export function addToGrid(session: string, machine?: string): void {
     deps.destroyTerminal();
     state.gridFocusIndex = state.gridSessions.length - 1;
     renderGridCells();
+    acknowledgeGridSession(gs);
     document.dispatchEvent(new Event("wolfpack-extension-scope-change"));
     deps.renderSidebar();
   } else {
@@ -1220,7 +1239,7 @@ export function removeFromGrid(idx) {
     updateGridLayout();
     // Topology changes may not trigger an observer in every browser.
     scheduleGridRelayoutFit(state.gridSessions, true);
-    setGridFocus(state.gridFocusIndex);
+    restoreGridFocus();
   }
   deps.renderSidebar();
 }

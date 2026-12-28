@@ -8,7 +8,7 @@ Open the printed local URL in a browser on the Wolfpack host. Use the verified T
 
 ## 2. start a new session
 
-Select **New session**. In the expanded Sessions view, the same action is the machine's `+` button.
+Select **New session** on the machine where you want to work. In the Inbox, look for the `+` beside the machine name.
 
 ## 3. choose a project
 
@@ -36,13 +36,32 @@ In a single terminal, scroll up to read earlier output. Select **↓ Latest** to
 
 ## 6. reopen the same session
 
-Return to **Sessions**, find the session name you chose, and reopen the same session. The terminal is a broker-owned PTY, so it remains available across browser navigation, browser reconnection, and Wolfpack server upgrades and restarts while that PTY is still running.
+Return to the **Inbox**, find the session name you chose, and reopen the same session. The terminal is a broker-owned PTY, so it remains available across browser navigation, browser reconnection, and Wolfpack server upgrades and restarts while that PTY is still running.
 
 This persistence is bounded: the session does not survive when you explicitly stop or kill it. Do not assume it survives a host reboot or another unsupported host lifecycle event.
 
+## catch up in the Inbox
+
+**Needs you** and **Next** show only open Plan decisions and fresh requests for your input. A session appears once even when it needs both. A completed task, unread result, failure or reminder alone does not ask for your attention. Find those in the session list or **Recent changes**. Each row leads with the request itself: the Plan question, or the prompt that the program reported. If a program reports no prompt, the row says so and shows its last screen line. That line is a snapshot, not a verified question.
+
+Subsessions follow the same rule. A family row counts its members by state, for example `1 needs you · 2 working`. Select that text to expand or collapse the family. If even one child is visible, the first click hides all children without marking them read. Click again to expand. Their requests still count and remain available through **Next**. The machine groups below still give you access to the rest of your sessions.
+
+**Agent stalled** means reminders did not lead to recorded progress. **Plan blocked** means the work failed. Neither is an approval request. Open the Plan and select **Continue in terminal** to clear that reminder without retrying work. Wolfpack opens the terminal without sending a message. To stay in the Plan, use **More actions → Dismiss reminder** instead. The Plan keeps its history and recovery controls. **End this plan** stops tracking the selected Plan, not the session or its other Plans. A new request for a decision still appears in **Needs you**.
+
+- Check the machine as well as the session name. Two machines can have a session with the same name.
+- Select a request to review it beside the list or in a phone sheet. Selecting it or opening its terminal marks that update as seen. If the agent still waits, the request moves to the folded **Seen, still waiting** list, and only a new request returns it to **Needs you**. Viewing a request does not answer it or resolve an open Plan decision.
+- Select **Keep for later** on an update you reviewed to save it in the folded **Later** list on its machine. **Remove from Later** undoes that. A new update or an open decision takes precedence.
+- Automatic previews and **Inspect screen** are read-only. They never mark updates as seen, attach to the terminal or send input.
+- Review a Plan decision in place: its evidence, what each action does and what follows. **Approve** always asks for confirmation. If the Plan changes while you read, the decision is disabled until you select **Show latest decision**. **Full Plan** shows every step.
+- **View report** shows a text report only if the file still matches what the agent recorded. A match does not verify its claims.
+- If the agent offers choices, select one and then **Send answer**. The answer is recorded in the Plan for the agent. It approves nothing and types nothing into a terminal. If a failed step was waiting behind the question, the Plan stays blocked there. Open **Full Plan** and select **Retry step** or **Skip step**. To end the Plan instead of answering, use **More actions → Abandon**. For any other prompt, select **Open terminal**.
+- Choose **Open** to go straight to the terminal and reply. On a phone, **Stop session** is in the review. **Next** shows another request in the review pane. In the terminal, it switches to the named session only when you select it.
+
+Choose **Recent changes** (the clock on a phone) for a timeline of the latest status and output times Wolfpack observed. It is not a complete event log. A gap between timestamps does not show how long an agent worked or waited.
+
 ## 7. optional: reopen from your phone
 
-If setup verified remote access, open the verified Tailnet URL or scan setup's verified QR code on a trusted phone. Select the same session name to reopen its terminal.
+If setup verified remote access, open the verified Tailnet URL or scan setup's verified QR code on a trusted phone. Find the same session in the Inbox. If the row shows **Open**, use it to reopen the terminal directly.
 
 ![Wolfpack phone Sessions view showing persistent sessions available to reopen](assets/wolfpack-mobile-sessions.png)
 

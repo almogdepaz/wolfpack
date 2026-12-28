@@ -11,7 +11,7 @@ import {
 } from "./app-state";
 
 import {
-  initGridDeps,
+  initGridDeps, acknowledgeGridSession,
   isGridActive,
   hasPreservedGrid, clearPreservedGrid, retireGridSessionsForMachine,
   retirePreservedGridSessionsForMachine,
@@ -110,7 +110,8 @@ import {
   SESSION_CONTROL_CREATE_URL,
 } from "../src/documentation-links";
 import { sessionRuntimeState, sessionRuntimeUi, sessionTier } from "../src/agent-runtime-ui";
-import type { SessionInspectorTarget } from "./session-inspector";
+import type { SessionInspectorTarget, SessionSnapshot } from "./session-inspector";
+import type { Inbox } from "./inbox";
 import {
   delegationGridMembers,
   delegationRootSession,
@@ -139,7 +140,7 @@ import {
   saveSessionOrder,
   type SessionOrderIdentity,
 } from "./session-order";
-import { compareSessionTriage, orderTriageSessionRows, sessionTriagePriorities } from "./session-triage";
+import { compareSessionAttention, inboxSectionRoots, sessionRequest, sessionSection, type InboxSection, orderTriageSessionRows, sessionAttention, sessionTriagePriorities } from "./session-triage";
 import {
   bindSessionOrderEvents,
   type SessionOrderCardReference,
@@ -496,16 +497,9 @@ function sendQuickCmd(index: number): void {
 function renderQuickCmdSettings() {
   const list = document.getElementById("quick-cmds-list");
   if (!list) return;
-  list.innerHTML = state.quickCmds.map((c, i) => `
-    <div class="qc-item">
-      <span class="qc-label">${esc(c.label)}</span>
-      <span class="qc-cmd">${esc(c.cmd)}</span>
-      ${i > 0 ? `<button type="button" data-action="quick-move" data-index="${i}" data-offset="-1" class="qc-btn move" title="Move up">&#9650;</button>` : '<span class="qc-spacer"></span>'}
-      ${i < state.quickCmds.length - 1 ? `<button type="button" data-action="quick-move" data-index="${i}" data-offset="1" class="qc-btn move" title="Move down">&#9660;</button>` : '<span class="qc-spacer"></span>'}
-      <button type="button" data-action="quick-edit" data-index="${i}" class="qc-btn edit" title="Edit">&#9998;</button>
-      <button type="button" data-action="quick-delete" data-index="${i}" class="qc-btn delete" title="Delete">&#10005;</button>
-    </div>
-  `).join("");
+  const last = state.quickCmds.length - 1;
+  list.innerHTML = state.quickCmds.map(({ label, cmd }, index) => fillTemplate("quick-cmd", {
+    label, cmd, index, first: index ? "data-up" : "hidden", last: index < last ? "data-down" : "hidden" })).join("");
 }
 
 async function addQuickCmd(): Promise<void> {
@@ -1210,11 +1204,15 @@ interface AgentRuntimeStateAcknowledgementResponse {
   readonly runtimeState?: DelegationSessionLike["runtimeState"];
 }
 
-async function api<TResponse = unknown>(path: string, opts?: RequestInit, machineIdentity?: string, interactive = true): Promise<TResponse> {
+function fetchApi(path: string, opts?: RequestInit, machineIdentity?: string, interactive = true): Promise<Response> {
   const origin = resolveReadyMachineOrigin(machineIdentity);
   if (machineIdentity && machineIdentity !== LOCAL_MACHINE_IDENTITY && !origin) throw new Error("selected peer is not ready");
   const base = origin ? new URL("/api" + path, origin).href : "/api" + path;
-  const res = await authenticatedFetchWithTimeout(base, opts, { interactive });
+  return authenticatedFetchWithTimeout(base, opts, { interactive });
+}
+
+async function api<TResponse = unknown>(path: string, opts?: RequestInit, machineIdentity?: string, interactive = true): Promise<TResponse> {
+  const res = await fetchApi(path, opts, machineIdentity, interactive);
   const body = await res.text();
   let data: unknown = {};
   if (body) {
@@ -1235,33 +1233,70 @@ async function api<TResponse = unknown>(path: string, opts?: RequestInit, machin
   return data as TResponse;
 }
 
+/** Static markup lives in index.html. Every value is escaped, so none can add markup. */
+function fillTemplate(id: string, values: Readonly<Record<string, unknown>>): string {
+  return document.getElementById(id)!.innerHTML.replace(/\{(\w+)\}/g, (_match, key: string) => escAttr(values[key]));
+}
+
+async function importBundle<T>(name: "plan" | "inbox"): Promise<T> {
+  const src = document.querySelector<HTMLMetaElement>(`meta[name="wolfpack-${name}-src"]`)?.content;
+  if (!src || !new RegExp(`^/${name}\\.bundle\\.js\\?v=[a-f0-9]{16}$`).test(src)) throw new Error(`Missing ${name} bundle`);
+  return import(src);
+}
+
+function sessionGroup(machine = "") {
+  return state.lastSessionGroups.find(group => (group.machine.url || "") === machine);
+}
+
 // Load the decision UI only on demand. Hold one lock from click through native close.
 let planOpen = false;
-let refreshOpenPlan: (() => void) | undefined;
+let refreshOpenPlan: import("./continuation-decisions").PlanRefresh | undefined;
 document.addEventListener("click", async event => {
   const invoker = event.target instanceof Element ? event.target.closest<HTMLButtonElement>("[data-continuation-records]") : null;
   if (!invoker || planOpen) return;
   event.stopPropagation();
   planOpen = true;
-  const restore = captureSessionActionFocus(invoker);
+  const surface = invoker.closest("#inbox-dialog, #inbox-detail, #inbox-plan, #session-list, #sidebar-session-list, #drawer-list");
+  const { machine, sessionId, continuationRecords } = invoker.dataset;
+  // WebKit pointer clicks don't focus buttons. The terminal bar deliberately keeps terminal focus.
+  const bar = surface?.id === "inbox-plan";
+  if (!bar) invoker.focus({ preventScroll: true });
+  const focus = document.activeElement;
+  // Repaints can replace a focused badge. Never follow it to another surface or plan.
+  const currentBadge = () => {
+    const current = bar && focus === document.activeElement ? surface.querySelector(".continuation-badge") : document.activeElement;
+    if (!(current instanceof HTMLButtonElement) || !surface?.contains(current) || current.disabled
+      || current.closest("[inert], [hidden]") || !current.getClientRects().length) return null;
+    if (current.dataset.machine !== machine || current.dataset.sessionId !== sessionId
+      || current.dataset.continuationRecords !== continuationRecords) return null;
+    return current;
+  };
+  let restore: (() => void) | undefined;
   try {
-    const src = document.querySelector<HTMLMetaElement>('meta[name="wolfpack-plan-src"]')?.content;
-    if (!src || !/^\/plan\.bundle\.js\?v=[a-f0-9]{16}$/.test(src)) throw new Error("Missing plan bundle");
-    const plan: typeof import("./continuation-decisions") = await import(src);
-    await plan.showPlan(invoker, (path, options, machine) => api(path, options, machine), showAppDialog, reload => {
-      if (invoker.dataset.state !== "needs_decision") return;
-      // Another viewer can resume the owner while the Plan dialog is open.
-      refreshOpenPlan = () => {
-        const owner = state.allSessions.find(s => s.machineUrl === invoker.dataset.machine
-          && (sessionIdentityId(s) ?? s.name) === invoker.dataset.sessionId);
-        if (owner?.continuation?.openDecisions === 0 && !owner.continuation.unavailable) {
-          refreshOpenPlan = undefined;
-          reload();
-        }
-      };
-    });
+    const plan = await importBundle<typeof import("./continuation-decisions")>("plan");
+    const current = currentBadge();
+    if (!current) return;
+    restore = captureSessionActionFocus(current);
+    const group = sessionGroup(machine);
+    const proceed = await plan.showPlan(current, api, showAppDialog, group, refresh => {
+      refreshOpenPlan = refresh;
+    }, fetchApi);
+    if (proceed && sessionId) {
+      restore = undefined;
+      const view = state.currentView;
+      await refreshMachineSessions(machine || "", true);
+      if (view !== state.currentView) return;
+      if (inbox) inbox.openTerminal({ machine: machine || "", sessionId });
+      else {
+        const target = onlineSession(machine || "", sessionId);
+        if (target) await openSession(target.name, machine);
+      }
+    }
   } catch (error) {
     console.error("Could not open plan", error);
+    const current = currentBadge();
+    if (!current) return;
+    restore = captureSessionActionFocus(current);
     await showAppDialog({ title: "Plan unavailable", message: "Reload the page to try again.", confirmLabel: "Close", cancelLabel: null });
   } finally {
     refreshOpenPlan = undefined;
@@ -1270,12 +1305,14 @@ document.addEventListener("click", async event => {
   }
 });
 
+const requestSnapshot = (sessionId: string, machine: string | undefined, signal: AbortSignal, interactive = true) => api<SessionSnapshot>(
+  "/session-control/snapshot?sessionId=" + encodeURIComponent(sessionId),
+  { signal },
+  machine,
+  interactive,
+);
 const sessionInspector = createSessionInspector({
-  requestSnapshot: (sessionId, machine, signal) => api(
-    "/session-control/snapshot?sessionId=" + encodeURIComponent(sessionId),
-    { signal },
-    machine,
-  ),
+  requestSnapshot,
   isMachineReady: (machine) => !machine || machine === LOCAL_MACHINE_IDENTITY || resolveReadyMachineOrigin(machine) !== undefined,
 });
 
@@ -1284,7 +1321,7 @@ function inspectSession(session: string, sessionId: string, machine: string | un
 }
 
 function organizationMoveOptions(sourceId: string, machine: string, invoker: HTMLElement): OrganizationEditorOptions | null {
-  const findGroup = () => state.lastSessionGroups.find(candidate => (candidate.machine.url || "") === machine);
+  const findGroup = () => sessionGroup(machine);
   const findSource = () => findGroup()?.sessions.find(candidate => sessionIdentityId(candidate) === sourceId);
   const findRoot = () => { const source = findSource(); return source ? sessionGroupRoot(findGroup()!.sessions, source) : null; };
   const source = findSource();
@@ -1332,17 +1369,17 @@ function organizeSession(sessionId: string, machine: string, invoker: HTMLElemen
 function organizationHtml(session: DelegationSessionLike, machine: string): string {
   const id = sessionIdentityId(session);
   if (!id) return "";
-  const inventory = state.lastSessionGroups.find(candidate => (candidate.machine.url || "") === machine)?.sessions ?? [];
+  const inventory = sessionGroup(machine)?.sessions ?? [];
   const root = sessionGroupRoot(inventory, session);
   const organization = root?.organization;
   const attributes = `data-action="organize-session" data-session-id="${escAttr(id)}" data-machine="${escAttr(machine)}"`;
   const ready = isSessionOrganization(organization) && SESSION_ORGANIZATION_ID.test(id) && SESSION_ORGANIZATION_ID.test(root && sessionIdentityId(root) || "");
   const explanation = root && organization === undefined ? "Organization unsupported on this host" : "Organization unavailable";
-  return `<button type="button" class="organize-btn" ${attributes} aria-label="Move ${escAttr(session.name)} to group" title="${ready ? "Move to group" : explanation}"${ready ? "" : " disabled"}><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg></button>`;
+  return `<button type="button" class="organize-btn" ${attributes} aria-label="Move ${escAttr(session.name)} to group" title="${ready ? "Move to group" : explanation}"${ready ? "" : " disabled"}>${ORGANIZE_ICON}</button>`;
 }
 
 function pinnedSessionInspectionTarget(session: string, machine: string): SessionInspectorTarget | null {
-  const group = state.lastSessionGroups.find(candidate => (candidate.machine.url || "") === machine);
+  const group = sessionGroup(machine);
   const selected = group?.sessions.find(candidate => candidate.name === session);
   const sessionId = selected && sessionIdentityId(selected);
   return sessionId ? { session, sessionId, machine } : null;
@@ -1554,12 +1591,7 @@ function applyMobileViewNavigation(viewName: string): void {
     void loadTaskWorkerExtensionPolicySettings();
   } else if (viewName === "terminal") {
     back.style.display = "block";
-    back.onclick = () => {
-      destroyTerminal();
-      setState({ currentSession: null, currentMachine: "" });
-      showView("sessions");
-      loadSessions();
-    };
+    back.onclick = backToSessions;
     gear.style.display = "none";
     title.style.display = "none";
     loadSessionSwitcher();
@@ -1576,6 +1608,12 @@ function applyMobileViewNavigation(viewName: string): void {
   }
 }
 
+// One history entry per Inbox → terminal visit, not per switch. Never replay a terminal on Forward.
+let inboxReturn: { key: string; scroll: number } | undefined;
+window.addEventListener("popstate", () => {
+  if (inboxReturn && state.currentView === "terminal" && !history.state?.wolfpackTerminal) backToSessions();
+});
+
 function showView(name: string, skipAnimation?: boolean, refreshSessions = true): void {
   const previousView = state.currentView;
   const previousElement = document.getElementById(previousView + "-view");
@@ -1585,6 +1623,14 @@ function showView(name: string, skipAnimation?: boolean, refreshSessions = true)
   const viewName = (!isMobile && name === "sessions" && state.currentSession && !state.sessionsExpanded) ? "terminal" : name;
   const nextElement = document.getElementById(viewName + "-view");
   if (!nextElement) return;
+  if (previousView === "sessions" && viewName === "terminal") {
+    const target = state.termTarget;
+    inboxReturn = {
+      key: target ? previewKey(target.machine || "", target.session, target.sessionId) : "",
+      scroll: document.getElementById("session-list").scrollTop,
+    };
+    if (!history.state?.wolfpackTerminal) history.pushState({ wolfpackTerminal: true }, "");
+  }
   exposeActiveView(nextElement);
   if (state.swipeNavigated) { skipAnimation = true; state.swipeNavigated = false; }
   const animate = isMobile && !skipAnimation && previousView !== viewName && !!previousElement;
@@ -1596,6 +1642,14 @@ function showView(name: string, skipAnimation?: boolean, refreshSessions = true)
   setState({ currentView: viewName });
   document.dispatchEvent(new Event("wolfpack-extension-scope-change"));
   applyViewVisibility(previousElement, nextElement, animate, goingForward);
+  if (viewName === "sessions" && inboxReturn) {
+    const { key, scroll } = inboxReturn;
+    inboxReturn = undefined;
+    if (history.state?.wolfpackTerminal) history.back();
+    const card = renderedCards.dashboard.find(row => row.key === key)?.card;
+    document.getElementById("session-list").scrollTop = scroll;
+    if (!document.querySelector("dialog[open]")) card?.querySelector<HTMLElement>(".card-open")?.focus({ preventScroll: true });
+  }
 
   // Stop timers immediately (don't defer these).
   if (state.sessionRefreshTimer) { clearInterval(state.sessionRefreshTimer); state.sessionRefreshTimer = null; }
@@ -1611,49 +1665,29 @@ function showView(name: string, skipAnimation?: boolean, refreshSessions = true)
 
 // ── Sessions ──
 
-async function acknowledgeTerminalRuntimeState(sessionName: string, machineIdentity: string): Promise<void> {
-  const machineUrl = machineIdentity || "";
-  const group = state.lastSessionGroups.find((candidate) => (candidate.machine.url || "") === machineUrl);
-  const session = group?.sessions.find((candidate) => candidate.name === sessionName);
-  const sessionId = session && sessionIdentityId(session);
+/** Only acknowledge the observed machine, UUID and transition, never a reused display name. */
+async function acknowledgeRuntimeState(sessionId: string, machine = ""): Promise<void> {
+  const session = sessionGroup(machine)?.sessions.find(candidate => sessionIdentityId(candidate) === sessionId);
   const transitionSequence = session?.runtimeState?.transitionSequence;
-  if (!session?.runtimeState?.unseen || !sessionId || !Number.isInteger(transitionSequence) || transitionSequence < 1) return;
-
+  if (!session?.runtimeState?.unseen || !Number.isInteger(transitionSequence) || transitionSequence < 1) return;
   try {
-    const acknowledged = await api<AgentRuntimeStateAcknowledgementResponse>("/agent-runtime-state/ack", {
+    const { runtimeState } = await api<AgentRuntimeStateAcknowledgementResponse>("/agent-runtime-state/ack", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ sessionId, transitionSequence }),
-    }, machineUrl);
-    if (!acknowledged.runtimeState) throw new Error("runtime acknowledgement response omitted runtimeState");
-
-    state.lastSessionGroups = state.lastSessionGroups.map((candidate) => {
-      if ((candidate.machine.url || "") !== machineUrl) return candidate;
-      return {
-        ...candidate,
-        sessions: candidate.sessions.map((current) => current.name === sessionName
-          && sessionIdentityId(current) === sessionId
-          && current.runtimeState?.transitionSequence === transitionSequence
-          ? { ...current, runtimeState: acknowledged.runtimeState }
-          : current),
-      };
-    });
-    state.allSessions = state.allSessions.map((current) => current.machineUrl === machineUrl
-      && current.name === sessionName
-      && sessionIdentityId(current) === sessionId
-      && current.runtimeState?.transitionSequence === transitionSequence
-      ? { ...current, runtimeState: acknowledged.runtimeState }
-      : current);
-    state.lastSessionsHtml = "";
-    renderSessionListFromState();
-    renderSidebar();
-    if (state.drawerOpen) renderDrawerList();
+    }, machine, false);
+    if (runtimeState?.transitionSequence !== transitionSequence || runtimeState.unseen !== false) {
+      throw new Error("Unconfirmed runtime acknowledgement");
+    }
+    // A list request sent before this write may still return the unread transition.
+    if (machineSessionRefreshes.get(machine)?.promise) void refreshMachineSessions(machine, true);
+    state.lastSessionGroups = state.lastSessionGroups.map(group => (group.machine.url || "") === machine
+      ? { ...group, sessions: group.sessions.map(current =>
+        sessionIdentityId(current) === sessionId && current.runtimeState?.transitionSequence === transitionSequence
+          ? { ...current, runtimeState } : current) } : group);
+    renderSessionProjection();
   } catch (error: unknown) {
-    console.warn("[terminal] runtime transition acknowledgement failed", {
-      session: sessionName,
-      machine: machineUrl || "local",
-      error: errorMessage(error),
-    });
+    console.warn("Runtime transition acknowledgement failed", { sessionId, machine, error: errorMessage(error) });
   }
 }
 
@@ -1662,8 +1696,7 @@ function harnessIconHtml(agentKind: unknown): string {
   return knownHarnessIconHtml(agentKind) || '<span class="harness-icon" data-harness="shell" role="img" aria-label="Terminal" title="Terminal"></span>';
 }
 
-function sessionStatusContent(session: DelegationSessionLike, machineUrl: string): string {
-  const label = sessionChooserUi(session, machineUrl).label;
+function sessionStatusContent(label: string): string {
   return `<i aria-hidden="true"></i>${esc(label.charAt(0).toUpperCase() + label.slice(1))}`;
 }
 
@@ -1676,12 +1709,14 @@ function activityHtml(session: DelegationSessionLike): string {
 }
 
 // A continuation can need a decision while the agent is still working (or failed).
-function sessionNeedsYou(session: DelegationSessionLike, tier = sessionTier(session)): boolean {
-  return tier === "need" || (session.continuation?.openDecisions ?? 0) > 0;
+function sessionNeedsYou(session: DelegationSessionLike): boolean {
+  return sessionAttention(session) === "need";
 }
 
-function showsNeedsYouGroup(): boolean {
-  return state.sessionCardView === SESSION_CARD_VIEW.ALL || state.sessionCardView === SESSION_CARD_VIEW.NEED;
+/** The Inbox section that shows this dashboard card instead of its machine group. */
+function promotedSection(session: DelegationSessionLike): InboxSection | null {
+  return state.sessionCardView === SESSION_CARD_VIEW.ALL ? sessionSection(session)
+    : state.sessionCardView === SESSION_CARD_VIEW.NEED ? sessionAttention(session) : null;
 }
 
 function matchesSessionCardView(session: DelegationSessionLike): boolean {
@@ -1690,94 +1725,108 @@ function matchesSessionCardView(session: DelegationSessionLike): boolean {
   return sessionTier(session) === state.sessionCardView;
 }
 
-function sessionCardViewControlsHtml(): string {
+function syncSessionCardViewControls(): void {
   const counts = { need: 0, work: 0, idle: 0, fail: 0 };
   for (const group of state.lastSessionGroups) {
     if (!group.online) continue;
     for (const session of group.sessions) {
       const tier = sessionTier(session);
       if (tier !== "need") counts[tier]++;
-      if (sessionNeedsYou(session, tier)) counts.need++;
+      if (sessionNeedsYou(session)) counts.need++;
     }
   }
-  const button = (view: Exclude<SessionCardView, "all">, label: string, color = ""): string => {
-    const selected = state.sessionCardView === view;
-    return `<button type="button" class="session-card-view-button${selected ? " selected" : ""}" data-action="set-session-card-view" data-session-card-view="${view}" aria-pressed="${selected}" aria-label="${label} sessions" aria-description="${counts[view]} sessions">${label}<span class="n ${color}" data-count="${counts[view]}"></span></button>`;
-  };
-  return `<div class="seg session-card-view-filter" role="group" aria-label="Session view" aria-description="Select a status to filter. Press the selected status again to show all sessions.">${button(SESSION_CARD_VIEW.NEED, "Needs you", "a")}${button(SESSION_CARD_VIEW.WORK, "Working", "g")}${button(SESSION_CARD_VIEW.IDLE, "Idle")}${button(SESSION_CARD_VIEW.FAIL, "Failed", "r")}</div>`;
-}
-
-function syncSessionCardViewControls(): void {
-  document.querySelectorAll<HTMLButtonElement>("[data-session-card-view]").forEach((button) => {
-    const selected = button.dataset.sessionCardView === state.sessionCardView;
+  for (const button of document.querySelectorAll<HTMLButtonElement>(".session-card-view-button")) {
+    const view = button.dataset.sessionCardView as keyof typeof counts;
+    const selected = view === state.sessionCardView;
     button.classList.toggle("selected", selected);
     button.setAttribute("aria-pressed", String(selected));
-  });
+    button.setAttribute("aria-description", counts[view] + " sessions");
+    button.querySelector<HTMLElement>(".n")!.dataset.count = String(counts[view]);
+  }
 }
 
 function setSessionCardView(view: SessionCardView): void {
   setState({ sessionCardView: state.sessionCardView === view ? SESSION_CARD_VIEW.ALL : view, lastSessionsHtml: "" });
-  syncSessionCardViewControls();
   renderSessionListFromState();
   renderSidebar();
 }
 
-function delegationCardAttributes(row: DelegationSessionRow<DelegationSessionLike>): { readonly className: string; readonly dataAttribute: string } {
+function delegationCardAttributes(row: ChooserRow): { readonly className: string; readonly dataAttribute: string } {
   return {
-    className: `${row.childSummary ? " delegation-parent-card" : ""}${row.role === "child" ? " sub-session-card" : row.role === "orphan" ? " orphan-session-card" : ""}`,
+    className: `${row.childSummary ? " delegation-parent-card" : ""}${row.role === "child" && !row.detached ? " sub-session-card" : row.role === "orphan" ? " orphan-session-card" : ""}`,
     dataAttribute: row.parent ? ` data-parent-session="${esc(row.parent.wolfpackSessionName)}"` : "",
   };
 }
 
-const expandedSidebarDelegationParents = new Set<string>();
+// Absent = automatic (surface unread Inbox rows), false = the user folded the entire subtree.
+const delegationExpansion = new Map<string, boolean>();
+type ChooserRow = DelegationSessionRow<DelegationSessionLike> & { readonly disclosure?: { key: string; expanded: boolean; shown: number };
+  /** Its parent is listed in Seen or Later. */
+  readonly detached?: boolean };
 
-function sidebarDelegationParentKey(machineUrl: string, parentSessionId: string): string {
-  return `${machineUrl}\u001f${parentSessionId}`;
-}
-
-function sidebarDelegationToggleHtml(row: DelegationSessionRow<DelegationSessionLike>, machineUrl: string): string {
+function sidebarDelegationToggleHtml(row: ChooserRow, full = false): string {
   if (!row.childSummary) return "";
-  const sessionId = sessionIdentityId(row.session);
-  if (!sessionId) return "";
-  const key = sidebarDelegationParentKey(machineUrl, sessionId);
-  const expanded = expandedSidebarDelegationParents.has(key);
+  const expanded = row.disclosure?.expanded;
   const count = row.childSummary.total;
-  const status = row.childSummary.status;
-  const statusText = {
-    fail: "a descendant failed",
-    need: "a descendant needs input",
-    work: "a descendant is active (agent work or recent output)",
-    idle: "all descendants idle",
-    unavailable: "descendant status unavailable",
-  }[status];
-  const accessibleLabel = `${expanded ? "Collapse" : "Expand"} ${count} child ${count === 1 ? "agent" : "agents"}; ${statusText}`;
-  const visibleLabel = `${count} ${count === 1 ? "agent" : "agents"}`;
-  return `<button type="button" class="delegation-sidebar-toggle descendant-${status}${expanded ? " expanded" : ""}" data-action="delegation-toggle" data-delegation-key="${escAttr(key)}" aria-expanded="${expanded ? "true" : "false"}" aria-label="${escAttr(accessibleLabel)}" title="${escAttr(accessibleLabel)}"><span class="delegation-sidebar-toggle-icon" aria-hidden="true"></span><span>${esc(visibleLabel)}</span></button>`;
+  const { status, text } = row.childSummary;
+  const agents = count === 1 ? "agent" : "agents";
+  const shown = row.disclosure?.shown;
+  const partial = shown && shown < count;
+  const visibleLabel = full ? text + (partial ? ` · ${shown} of ${count} shown` : "") : `${partial ? `${shown} of ` : ""}${count} ${agents}`;
+  const action = expanded === undefined ? "" : expanded ? "Collapse " : "Expand ";
+  const label = escAttr(`${action}${count} child ${agents}: ${text}${partial ? `; ${shown} shown` : ""}`);
+  const attrs = `class="delegation-sidebar-toggle descendant-${status}${expanded ? " expanded" : ""}" aria-label="${label}" title="${label}"`;
+  if (!row.disclosure) return `<span ${attrs} role="img">${visibleLabel}</span>`;
+  return `<button type="button" ${attrs} data-group-key="${escAttr(row.disclosure.key)}" aria-expanded="${expanded}"><span class="delegation-sidebar-toggle-icon" aria-hidden="true"></span><span>${esc(visibleLabel)}</span></button>`;
 }
 
-function visibleDelegationRows(rows: readonly DelegationSessionRow<DelegationSessionLike>[], machineUrl: string): DelegationSessionRow<DelegationSessionLike>[] {
-  const renderedSessionIds = new Set(rows.map(row => sessionIdentityId(row.session)).filter((id): id is string => id !== null));
-  const hiddenSessionIds = new Set<string>();
-  const visibleRows: DelegationSessionRow<DelegationSessionLike>[] = [];
+function visibleDelegationRows(rows: readonly ChooserRow[], machineUrl: string, query: string | undefined, attention = false): ChooserRow[] {
+  // Search exposes matches irrespective of expansion. Do not offer inert toggles.
+  if (query) return [...rows];
+
+  // Rows are parent-first. Propagate automatic visibility from the leaves so
+  // one visible descendant, even through a hidden parent, makes the first click fold.
+  const shown = new Map<string, boolean>();
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const row = rows[i]!;
+    if (row.role !== "child" || !row.parent) continue;
+    const parent = row.parent.wolfpackSessionId;
+    shown.set(parent, attention && !!(shown.get(parent) || promotedSection(row.session) || shown.get(sessionIdentityId(row.session)!)));
+  }
+
+  // Parent-first order. Automatic hiding lets urgent descendants through, but
+  // explicit collapse folds the whole branch, preserving nested choices.
+  const branches = new Map<string, boolean | undefined>();
+  const disclosures = new Map<string, NonNullable<ChooserRow["disclosure"]>>();
+  const visible: ChooserRow[] = [];
   for (const row of rows) {
-    const sessionId = sessionIdentityId(row.session);
-    const parentId = row.parent?.wolfpackSessionId;
-    const hiddenByAncestor = parentId ? hiddenSessionIds.has(parentId) : false;
-    const hiddenByCollapsedParent = row.role === "child"
-      && parentId !== undefined
-      && renderedSessionIds.has(parentId)
-      && !expandedSidebarDelegationParents.has(sidebarDelegationParentKey(machineUrl, parentId));
-    if (hiddenByAncestor || hiddenByCollapsedParent) {
-      if (sessionId) hiddenSessionIds.add(sessionId);
-      continue;
+    const parent = row.parent?.wolfpackSessionId;
+    const id = sessionIdentityId(row.session);
+    if (parent && branches.has(parent)) {
+      const open = branches.get(parent);
+      if (open === false || (open === undefined && !(attention && promotedSection(row.session)))) {
+        if (id) branches.set(id, open);
+        continue;
+      }
     }
-    visibleRows.push(row);
-    if (row.childSummary && sessionId && !expandedSidebarDelegationParents.has(sidebarDelegationParentKey(machineUrl, sessionId))) {
-      hiddenSessionIds.add(sessionId);
+    const owner = parent && disclosures.get(parent);
+    if (owner) owner.shown++;
+    if (id && shown.has(id)) {
+      const key = `${machineUrl}\u001f${id}`;
+      const choice = delegationExpansion.get(key);
+      branches.set(id, choice);
+      const disclosure = { key, expanded: choice ?? shown.get(id)!, shown: 0 };
+      disclosures.set(id, disclosure);
+      visible.push({ ...row, disclosure });
+    } else {
+      visible.push(row);
     }
   }
-  return visibleRows;
+  return visible;
 }
+
+// Never make a review tap open a terminal just because its module is still loading.
+let inbox: Inbox | null | undefined;
 
 type SessionSurface = "dashboard" | "sidebar";
 interface RenderedSessionCard {
@@ -1801,8 +1850,7 @@ function renderSessionSurface(surface: SessionSurface, list: HTMLElement, html: 
     list.innerHTML = html;
     if (surface === "dashboard") state.lastSessionsHtml = html;
     else _lastSidebarHtml = html;
-    // Keep the bindings for this render: pinned copies share a preview and
-    // a drag temporarily reparents its card or whole machine outside the list.
+    // Keep bindings when a drag temporarily moves a card or machine outside the list.
     renderedCards[surface] = Array.from(list.querySelectorAll<HTMLElement>(".card"), card => {
       const open = card.querySelector<HTMLButtonElement>(".card-open")!;
       const preview = card.querySelector<HTMLElement>(".card-preview")!;
@@ -1824,15 +1872,7 @@ function renderSessionSurface(surface: SessionSurface, list: HTMLElement, html: 
 }
 
 function renderSessionListFromState(): void {
-  const controls = sessionCardViewControlsHtml();
-  for (const id of ["dashboard-session-filter", "sidebar-session-filter"]) {
-    const filter = document.getElementById(id);
-    if (filter && filter.innerHTML !== controls) {
-      const focusedView = filter.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.sessionCardView : undefined;
-      filter.innerHTML = controls;
-      if (focusedView) filter.querySelector<HTMLButtonElement>(`[data-session-card-view="${focusedView}"]`)?.focus({ preventScroll: true });
-    }
-  }
+  syncSessionCardViewControls();
   const online = state.lastSessionGroups.filter(group => group.online);
   const sessions = online.flatMap(group => group.sessions);
   const machineCount = document.getElementById("online-machine-count");
@@ -1843,33 +1883,21 @@ function renderSessionListFromState(): void {
   if (summary && summary.innerHTML !== summaryHtml) summary.innerHTML = summaryHtml;
   const el = document.getElementById("session-list");
   if (!el || !state.lastSessionGroups.length) return;
-  const multiMachine = state.lastSessionGroups.some(group => group.machine.url);
-  const groups = machineGroupsInPresentationOrder(state.lastSessionGroups);
-  const canonicalLocalGroup = state.lastSessionGroups.find(group => group.machine.url === "");
-  const machineHtml = multiMachine
-    ? groups.map((group, index) => renderMachineGroupHtml(group, true, "main", index)).join("")
-    : canonicalLocalGroup
-      ? renderMachineGroupHtml(canonicalLocalGroup, false, "main", 0)
-      : "";
-  const html = renderNeedsYouGroupHtml(multiMachine ? groups : canonicalLocalGroup ? [canonicalLocalGroup] : []) + machineHtml;
-  renderSessionSurface("dashboard", el, html);
+  renderSessionSurface("dashboard", el, sessionChooserHtml("main", machineGroupsInPresentationOrder(state.lastSessionGroups)));
 }
 
-function toggleSidebarDelegationChildren(key: string, event?: Event): void {
-  event?.stopPropagation();
-  event?.preventDefault();
-  if (expandedSidebarDelegationParents.has(key)) expandedSidebarDelegationParents.delete(key);
-  else expandedSidebarDelegationParents.add(key);
-  renderSessionListFromState();
-  renderSidebar();
-  if (state.drawerOpen) renderDrawerList();
+// Use one machine scope for the Inbox families and the remaining inventory.
+function sessionChooserHtml(surface: MachineGroupSurface, groups: typeof state.lastSessionGroups): string {
+  const multiMachine = groups.some(group => group.machine.url);
+  const local = state.lastSessionGroups.find(group => group.machine.url === "");
+  const shown = multiMachine ? groups : local ? [local] : [];
+  const inventory = shown.map((group, index) => renderMachineGroupHtml(group, multiMachine, surface, index)).join("");
+  return surface === "main" ? renderAttentionHtml(shown) + inventory : inventory;
 }
 
-function delegationParentMissingHtml(row: DelegationSessionRow<DelegationSessionLike>): string {
-  if (row.role === "orphan" && row.parent) {
-    return `<div class="delegation-parent-missing">missing parent: ${esc(row.parent.wolfpackSessionName)}</div>`;
-  }
-  return "";
+function delegationParentMissingHtml(row: ChooserRow): string {
+  const label = row.role === "orphan" ? "missing parent: " : row.detached ? "child of " : "";
+  return label && `<div class="delegation-parent-missing">${label}${esc(row.parent!.wolfpackSessionName)}</div>`;
 }
 
 function sessionOrderIdentity(session: DelegationSessionLike, machineUrl: string): SessionOrderIdentity | null {
@@ -1939,7 +1967,9 @@ function sessionKillButtonHtml(name: string, machineUrl: string, tier: ReturnTyp
 }
 
 // Shared visual treatment; actions and machine routing stay on the parent button.
-const NEW_SESSION_CONTENT = '<svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span>New<span class="machine-add-label-detail"> session</span></span>';
+const ORGANIZE_ICON = document.getElementById("organize-icon").innerHTML;
+const NEW_SESSION_CONTENT = document.getElementById("new-session-content").innerHTML;
+const GRID_ICON = document.getElementById("grid-icon").innerHTML;
 
 function machineNameHandleHtml(name: string): string {
   return `<span class="machine-name-handle" title="Drag to reorder ${escAttr(name)}"><span class="machine-header-name" title="${escAttr(name)}">${esc(name)}</span></span>`;
@@ -1999,7 +2029,7 @@ function machineHeaderHtml(
   const count = group.online ? `<span class="machine-session-count">${group.sessions.length} ${group.sessions.length === 1 ? "session" : "sessions"}</span>` : "";
   const action = collapsed ? "Expand" : "Collapse";
   const nameHandle = machineNameHandleHtml(group.machine.name);
-  const collapseToggle = `<button type="button" class="machine-collapse-toggle" data-action="machine-collapse" data-machine-surface="${surface}" data-machine-control="collapse" aria-expanded="${collapsed ? "false" : "true"}" aria-controls="${bodyId}" aria-label="${action} ${escAttr(group.machine.name)}" title="${action} ${escAttr(group.machine.name)}"><span class="machine-collapse-chevron" aria-hidden="true"></span></button>`;
+  const collapseToggle = fillTemplate("machine-collapse", { surface, expanded: !collapsed, body: bodyId, label: `${action} ${group.machine.name}` });
   if (collapsed) return `<div class="machine-header">${nameHandle}${isDesktop() ? "" : compactCreateButton}${collapseToggle}</div>`;
   return `<div class="machine-header"><div class="dot ${statusDot}" title="${statusTitle}"></div>${nameHandle}${count}${collapseToggle}${versionWarning}${status}<div class="machine-header-btns">${retryButton}${sessionOrderResetButtonHtml(machineUrl)}${compactCreateButton}</div></div>`;
 }
@@ -2013,65 +2043,88 @@ function idleSessionEmptyHtml(): string {
 }
 
 function zeroSessionOnboardingHtml(machineUrl: string): string {
-  return `<section class="zero-session-card" aria-label="No sessions yet">
-    <h2>No sessions yet</h2>
-    <p>A session runs an installed agent or Shell inside a project on this machine.</p>
-    <button type="button" class="zero-session-primary" data-action="new-session" data-machine="${escAttr(machineUrl)}">Create your first session</button>
-    <ol class="zero-session-steps" aria-label="Session creation steps">
-      <li>Choose project</li>
-      <li>Choose agent</li>
-      <li>Open persistent terminal</li>
-    </ol>
-    <div class="zero-session-links">
-      <a href="${escAttr(FIRST_SESSION_GUIDE_URL)}" target="_blank" rel="noopener noreferrer">First session guide</a>
-      <a href="${escAttr(SESSION_CONTROL_CREATE_URL)}" target="_blank" rel="noopener noreferrer">Use the CLI instead</a>
-      <a href="${escAttr(SECURITY_AND_TRUST_URL)}" target="_blank" rel="noopener noreferrer">Why Tailnet access is shell access</a>
-    </div>
-  </section>`;
+  const template = document.querySelector<HTMLTemplateElement>("#empty-inbox")!;
+  const card = template.content.firstElementChild!.cloneNode(true) as HTMLElement;
+  card.querySelector("button")!.dataset.machine = machineUrl;
+  card.querySelector<HTMLAnchorElement>("[data-guide]")!.href = FIRST_SESSION_GUIDE_URL;
+  card.querySelector<HTMLAnchorElement>("[data-cli]")!.href = SESSION_CONTROL_CREATE_URL;
+  card.querySelector<HTMLAnchorElement>("[data-trust]")!.href = SECURITY_AND_TRUST_URL;
+  return card.outerHTML;
 }
 
 function renderDashboardSessionCardHtml(
-  row: DelegationSessionRow<DelegationSessionLike>,
+  row: ChooserRow,
   machineUrl: string,
   rowIndex: number,
-  collapsible: boolean,
   machineName?: string,
+  nested = false,
 ): string {
   const s = row.session;
   const pinned = machineName !== undefined;
   const tier = sessionTier(s);
   const ui = sessionChooserUi(s, machineUrl);
-  const grouping = pinned ? { className: "", dataAttribute: "" } : delegationCardAttributes(row);
+  const grouping = pinned ? { className: nested ? " sub-session-card" : "", dataAttribute: "" } : delegationCardAttributes(row);
   const ordering = sessionOrderCardHtml(row, machineUrl, pinned);
   const chip = pinned ? `<span class="machine-chip">${esc(machineName)}</span>` : "";
-  return `<div class="card tier-${tier} card-stagger ${state.firstLoad ? "animate-in" : ""} ${ui.card}${grouping.className}${!pinned && showsNeedsYouGroup() && sessionNeedsYou(s, tier) ? " pinned-duplicate" : ""}" data-machine="${escAttr(machineUrl)}"${grouping.dataAttribute}${ordering.attributes} style="${state.firstLoad ? 'animation-delay:' + rowIndex * 30 + 'ms' : ''}">
-    <button type="button" class="card-open" data-action="open-session" data-session="${escAttr(s.name)}" data-machine="${escAttr(machineUrl)}" aria-label="Open ${escAttr(s.name)}"${ordering.openAttributes}></button>
+  // An attention row opens its brief, so it needs a separate one-click Open. A failed Inbox
+  // import or a missing UUID keeps the ordinary terminal row.
+  const reviewable = pinned && inbox !== null && sessionIdentityId(s) !== null;
+  const open = (className: string, action: string, label: string, attributes = "", text = "") =>
+    `<button type="button" class="${className}" data-action="${action}" data-session="${escAttr(s.name)}" data-machine="${escAttr(machineUrl)}" aria-label="${escAttr(label)}"${ordering.openAttributes}${attributes}>${text}</button>`;
+  const ask = pinned && sessionRequest(s);
+  return `<div class="card tier-${tier} card-stagger ${state.firstLoad ? "animate-in" : ""} ${ui.card}${grouping.className}" data-machine="${escAttr(machineUrl)}"${grouping.dataAttribute}${ordering.attributes} style="${state.firstLoad ? 'animation-delay:' + rowIndex * 30 + 'ms' : ''}">
+    ${reviewable ? open("card-open", "review-session", `Review ${s.name} on ${machineName}${ask ? `. ${ask.label}${ask.text && `: ${ask.text}`}` : ""}`, inbox ? "" : " disabled") : open("card-open", "open-session", `Open ${s.name}`)}
     ${harnessIconHtml(s.identity?.agentKind)}
-    <div class="card-info">
-      <div class="card-name"><span class="card-name-text">${esc(s.name)}</span>${chip}${collapsible ? sidebarDelegationToggleHtml(row, machineUrl) : ""}</div>
+    <div class="card-info${ask ? " card-ask" : ""}">
+      ${ask ? `<div class="card-kind">${ask.label}</div>${ask.text ? `<div class="card-request">${esc(ask.text)}</div>` : '<div class="card-kind card-snapshot">No prompt reported. Last screen line:</div>'}` : ""}
+      <div class="card-name"><span class="card-name-text">${esc(s.name)}</span>${chip}${sidebarDelegationToggleHtml(row, true)}</div>
       ${pinned ? "" : delegationParentMissingHtml(row)}
       <div class="card-preview"></div>
-      <div class="card-meta"><span class="status st-${tier}" title="${escAttr(ui.title)}">${sessionStatusContent(s, machineUrl)}</span>${continuationBadgeHtml(s.continuation, machineUrl, sessionIdentityId(s) ?? s.name)}${activityHtml(s)}</div>
+      <div class="card-meta"><span class="status st-${tier}" title="${escAttr(ui.title)}">${sessionStatusContent(ui.label)}</span>${continuationBadgeHtml(s.continuation, machineUrl, sessionIdentityId(s) ?? s.name)}${activityHtml(s)}</div>
     </div>
     ${organizationHtml(s, machineUrl)}
-    <svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
-    ${sessionKillButtonHtml(s.name, machineUrl, tier)}
+    ${reviewable ? "" : '<svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>'}
+    ${sessionKillButtonHtml(s.name, machineUrl, tier)}${reviewable ? open("card-terminal", "open-session", `Open ${s.name}`, "", "Open") : ""}
   </div>`;
 }
 
-function renderNeedsYouGroupHtml(groups: typeof state.lastSessionGroups): string {
-  if (!showsNeedsYouGroup()) return "";
-  const waiting = groups.filter(group => group.online).flatMap(group =>
-    sessionOrderRows(group.sessions, group.machine.url || "")
-      .filter(row => sessionNeedsYou(row.session))
-      .map(row => ({ row, machine: group.machine })),
-  ).sort((left, right) => compareSessionTriage(left.row.session, right.row.session));
-  if (!waiting.length) return "";
-  return `<section class="machine-group needs-you" aria-label="Needs you"><h2 class="machine-header needs-you-header"><span class="dot yellow" aria-hidden="true"></span>Needs you</h2><div class="machine-group-body">${waiting.map(({ row, machine }, index) => renderDashboardSessionCardHtml(row, machine.url || "", index, false, machine.name)).join("")}</div></section>`;
+function renderAttentionHtml(groups: typeof state.lastSessionGroups): string {
+  const query = sessionQuery("dashboard");
+  // A family follows its most urgent promoted member, even when explicitly folded.
+  const families = groups.filter(group => group.online).flatMap(group => {
+    const machine = group.machine;
+    const rows = sessionOrderRows(group.sessions, machine.url || "");
+    const claims = inboxSectionRoots(rows, promotedSection);
+    return rows.filter(root => claims.get(root)?.root === root).map(root => {
+      const members = rows.filter(row => claims.get(row)?.root === root);
+      const lead = members.map(row => row.session).filter(session => promotedSection(session)).sort(compareSessionAttention)[0]!;
+      const matching = members.filter(row => promotedSection(root.session) !== "need" || matchesSessionCardView(row.session));
+      const visible = visibleDelegationRows(matching, machine.url || "", query, true);
+      return { section: claims.get(root)!.section, machine, root, visible, lead };
+    });
+  }).sort((left, right) => compareSessionAttention(left.lead, right.lead));
+  const html = ([["need", "Needs you"], ["seen", "Seen, still waiting"], ["later", "Later"]] as const).map(([section, title]) => {
+    const own = families.filter(family => family.section === section);
+    const cards = own.flatMap(({ machine, root, visible }) => visible.map(row =>
+      ({ row, machine, nested: row.session !== root.session }))).map(({ row, machine, nested }, index) =>
+      renderDashboardSessionCardHtml(row, machine.url || "", index, machine.name, nested)).join("");
+    if (!cards) return "";
+    // Folded by default. The stored preference is the exception, as for session groups.
+    const key = "inbox-" + section;
+    const collapsed = section !== "need" && !query && !collapsedSessionGroups.has(key);
+    return `<section class="machine-group attention ${section === "need" ? "needs-you" : key}" aria-label="${title}"><h2 class="machine-header needs-you-header">${section === "need"
+      ? '<span class="dot yellow" aria-hidden="true"></span>Needs you' : groupToggleHtml(key, key, title, own.length, collapsed, !!query)}</h2><div id="${key}" class="machine-group-body"${collapsed ? " hidden inert" : ""}>${cards}</div></section>`;
+  }).join("");
+  return html && html + '<h2 class="inventory-heading">All sessions</h2>';
+}
+
+function groupToggleHtml(key: string, bodyId: string, label: string, count: number, collapsed: boolean, filtering: boolean): string {
+  return fillTemplate("group-toggle", { key, body: bodyId, label, count, sessions: count === 1 ? "session" : "sessions", expanded: !collapsed,
+    action: collapsed ? "Expand" : "Collapse", state: filtering ? "disabled" : "data-ready", title: filtering ? "Expanded while filtering" : "" });
 }
 
 function sessionLabelGroupsHtml(inventory: readonly DelegationSessionLike[], rows: readonly DelegationSessionRow<DelegationSessionLike>[], machine: string, surface: "main" | "sidebar" | "drawer"): string {
-  const query = surface === "drawer" ? "" : (document.getElementById(surface === "main" ? "dashboard-search" : "sidebar-search") as HTMLInputElement | null)?.value.trim() ?? "";
+  const query = surface === "drawer" ? "" : sessionQuery(surface === "main" ? "dashboard" : surface);
   const filtering = !!query || surface !== "drawer" && state.sessionCardView !== SESSION_CARD_VIEW.ALL;
   return projectSessionGroups(inventory, rows).map(group => {
     const key = sessionGroupKey(machine, group.kind, group.label);
@@ -2080,26 +2133,35 @@ function sessionLabelGroupsHtml(inventory: readonly DelegationSessionLike[], row
     // Obsolete null/unknown collapse preferences must never hide these rows.
     const collapsed = named && !filtering && collapsedSessionGroups.has(key);
     const bodyId = `${surface}-session-group-${encodeURIComponent(key)}`;
-    const visible = query ? group.rows : visibleDelegationRows(group.rows, machine);
+    const visible = visibleDelegationRows(group.rows, machine, query);
     const cards = visible.map((row, index) => surface === "drawer"
       ? drawerItemHtml(row, machine)
-      : surface === "sidebar" ? sidebarCardHtml(row, machine) : renderDashboardSessionCardHtml(row, machine, index, true)).join("");
+      : surface === "sidebar" ? sidebarCardHtml(row, machine) : renderDashboardSessionCardHtml(row, machine, index)).join("");
     const count = group.rows.length;
-    const header = named ? `<button type="button" class="session-group-toggle" aria-description="${count} ${count === 1 ? "session" : "sessions"}" data-group-key="${escAttr(key)}"${filtering ? ' disabled title="Expanded while filtering"' : ""} aria-expanded="${!collapsed}" aria-controls="${escAttr(bodyId)}" aria-label="${collapsed ? "Expand" : "Collapse"} ${escAttr(label)}"><span class="machine-collapse-chevron" aria-hidden="true"></span><span class="session-group-name">${esc(label)}</span><small data-count="${count}"></small></button>` : group.kind === "group" ? "" : `<div class="group-status">${esc(label)}</div>`;
+    const header = named ? groupToggleHtml(key, bodyId, label, count, collapsed, filtering) : group.kind === "group" ? "" : `<div class="group-status">${esc(label)}</div>`;
     return `<section class="session-label-group" data-group="${escAttr(group.label ?? "")}" data-group-kind="${group.kind}" data-machine="${escAttr(machine)}">${header}<div id="${escAttr(bodyId)}" class="session-label-body"${surface === "drawer" ? ` role="list" aria-label="${escAttr(label)}"` : ""}${collapsed ? " hidden inert" : ""}>${cards}</div></section>`;
   }).join("");
 }
 
 document.addEventListener("click", event => {
-  const button = event.target instanceof Element ? event.target.closest<HTMLButtonElement>(".session-group-toggle") : null;
+  const button = event.target instanceof Element ? event.target.closest<HTMLButtonElement>("button[data-group-key]") : null;
   if (!button?.dataset.groupKey) return;
   event.preventDefault(); event.stopPropagation();
   const key = button.dataset.groupKey;
-  if (collapsedSessionGroups.has(key)) collapsedSessionGroups.delete(key); else collapsedSessionGroups.add(key);
   const restore = captureSessionActionFocus(button);
-  const saved = saveSessionGroupCollapse(safeLocalStorage(), collapsedSessionGroups);
+  let saved = true;
+  if (button.matches(".delegation-sidebar-toggle")) {
+    // Only an explicit Inbox fold may override automatic disclosure of urgent rows.
+    const expand = button.getAttribute("aria-expanded") !== "true";
+    if (expand || button.closest(".attention")) delegationExpansion.set(key, expand);
+    else delegationExpansion.delete(key);
+  } else {
+    if (collapsedSessionGroups.has(key)) collapsedSessionGroups.delete(key); else collapsedSessionGroups.add(key);
+    saved = saveSessionGroupCollapse(safeLocalStorage(), collapsedSessionGroups);
+  }
   renderSessionListFromState(); renderSidebar(); if (state.drawerOpen) renderDrawerList();
-  requestAnimationFrame(() => restore?.());
+  // Rendering is synchronous. A later frame could override the user's next focus.
+  restore?.();
   if (!saved) announceSessionOrder("Group preference could not be saved");
 });
 
@@ -2121,12 +2183,17 @@ function renderMachineGroupHtml(g, multiMachine, surface: MachineGroupSurface, i
   if (g.pending) {
     bodyHtml = `<div class="${surface === "sidebar" ? "sidebar-conn-status" : "group-status"}">Connecting...</div>`;
   } else if (g.online) {
-    const rows = g.sessions.length ? sessionOrderRows(g.sessions, machineKey)
-      .filter(row => matchesSessionCardView(row.session)) : [];
+    const ordered = g.sessions.length ? sessionOrderRows(g.sessions, machineKey) : [];
+    const rows = ordered.filter(row => matchesSessionCardView(row.session));
     if (!rows.length && state.sessionCardView !== SESSION_CARD_VIEW.ALL) {
       bodyHtml = idleSessionEmptyHtml();
     } else if (rows.length) {
-      bodyHtml = sessionLabelGroupsHtml(g.sessions, rows, machineKey, surface);
+      // Count all matches above, but show each dashboard card in only one section, with its family.
+      const claimed: ReturnType<typeof inboxSectionRoots> = surface === "main" ? inboxSectionRoots(ordered, promotedSection) : new Map();
+      const away = new Set([...claimed.keys()].map(row => sessionIdentityId(row.session)));
+      const regular = rows.filter(row => !claimed.has(row)).map(row =>
+        row.role === "child" && away.has(row.parent!.wolfpackSessionId) ? { ...row, detached: true } : row);
+      bodyHtml = sessionLabelGroupsHtml(g.sessions, regular, machineKey, surface);
     } else if (surface !== "sidebar") {
       bodyHtml = zeroSessionOnboardingHtml(machineKey);
     }
@@ -2145,7 +2212,7 @@ interface DelegationWorkspaceContext {
 }
 
 function delegationWorkspaceContext(sessionName: string, machineUrl: string): DelegationWorkspaceContext | null {
-  const group = state.lastSessionGroups.find(candidate => (candidate.machine.url || "") === (machineUrl || ""));
+  const group = sessionGroup(machineUrl || "");
   if (!group) return null;
   const target = group.sessions.find(session => session.name === sessionName);
   if (!target) return null;
@@ -2252,6 +2319,7 @@ function openDelegationGrid(rootSession: string, machineUrl = ""): void {
   showView("terminal", true);
   revealWorkspaceTerminals();
   renderDelegationGridCells();
+  acknowledgeGridSession(state.delegationGridSessions[0]);
   renderSidebar();
 }
 
@@ -2405,15 +2473,19 @@ function reconcileMachineSessionGroups(): void {
   publishSessionProjection();
 }
 
-function publishSessionProjection(): void {
+function renderSessionProjection(): void {
   state.allSessions = state.lastSessionGroups.flatMap(group => group.online
     ? group.sessions.map(session => ({ ...session, machineUrl: group.machine.url, machineName: group.machine.name }))
     : []);
   renderSessionListFromState();
   renderSidebar();
   if (state.drawerOpen) renderDrawerList();
+}
+
+function publishSessionProjection(): void {
+  renderSessionProjection();
   syncDelegationWorkspace();
-  refreshOpenPlan?.();
+  refreshOpenPlan?.(state.allSessions);
   checkStateTransitions(state.lastSessionGroups);
   renderDiscoveryHealth();
 }
@@ -2497,14 +2569,17 @@ function loadSessions(force = false): Promise<void> {
   return Promise.all(machines.map(identity => refreshMachineSessions(identity, force))).then(() => undefined);
 }
 
+function onlineSession(machine: string, id: string) {
+  const group = sessionGroup(machine);
+  return group?.online && group.sessions.find(session => sessionIdentityId(session) === id);
+}
+
 async function openSessionFromNotificationRoute(expectedLoadEpoch: number): Promise<void> {
   if (expectedLoadEpoch !== state.loadSessionsEpoch) return;
   const route = parseSessionNotificationRoute(location.search);
   if (!route) return;
   const machineIdentity = route.machineIdentity === LOCAL_MACHINE_IDENTITY ? "" : route.machineIdentity;
-  const group = state.lastSessionGroups.find(candidate =>
-    (candidate.machine.url || "") === machineIdentity && candidate.online);
-  const session = group?.sessions.find(candidate => sessionIdentityId(candidate) === route.sessionId);
+  const session = onlineSession(machineIdentity, route.sessionId);
   if (!session) {
     console.warn("notification target is unavailable; refresh Tailnet discovery and retry");
     return;
@@ -2788,16 +2863,8 @@ function renderProjectNames(projects: readonly string[]): void {
     list.innerHTML = '<div class="empty">No matching projects</div>';
     return;
   }
-  list.innerHTML = projects
-    .map(
-      (project) => `
-<button type="button" class="card" data-action="select-project" data-project="${escAttr(project)}" aria-label="Open project ${escAttr(project)}">
-  <div class="dot brand" title="project"></div>
-  <div class="card-name">${esc(project)}</div>
-</button>
-    `,
-    )
-    .join("");
+  list.innerHTML = projects.map(name => fillTemplate("picker-card", {
+    action: "select-project", key: "project", name, label: `Open project ${name}`, dot: "brand", title: "project" })).join("");
 }
 
 function returnFromProjectPicker(): void {
@@ -3173,12 +3240,8 @@ async function showAgentPicker(): Promise<void> {
       autonomousOption.hidden = !cmds.some(supportsAutonomy);
       pickerHasAutonomyDefault = typeof autonomousDefault === "boolean";
       autonomousInput.checked = !autonomousOption.hidden && autonomousDefault === true;
-      el.innerHTML = cmds.map(cmd => `
-    <button type="button" class="card" data-action="create-agent-session" data-command="${escAttr(cmd)}" aria-label="Start ${escAttr(cmd)}">
-      <div class="dot ${cmd === defaultCmd ? "brand" : "green"}" title="${cmd === defaultCmd ? "default" : "agent"}"></div>
-      <div class="card-name">${esc(cmd)}</div>
-    </button>
-  `).join("");
+      el.innerHTML = cmds.map(name => fillTemplate("picker-card", { action: "create-agent-session", key: "command", name, label: `Start ${name}`,
+        ...name === defaultCmd ? { dot: "brand", title: "default" } : { dot: "green", title: "agent" } })).join("");
       updateAutonomousCommands();
     },
     failed: error => { el.innerHTML = `<div class="empty">${esc(errorMessage(error))}</div>`; },
@@ -3373,15 +3436,7 @@ function renderAgentsList(data: SettingsResponse): void {
   }
   list.innerHTML = cmds.map(c => {
     const isDefault = c.cmd === defaultCmd && c.enabled;
-    return `<div class="agent-row${c.enabled ? "" : " disabled"}">
-      <input type="checkbox" class="agent-row-checkbox" data-action="agent-toggle" data-command="${escAttr(c.cmd)}"
-        ${c.enabled ? "checked" : ""}
-        aria-label="Enable ${escAttr(c.cmd)}">
-      <span class="agent-row-cmd">${esc(c.cmd)}</span>
-      ${isDefault ? '<span class="agent-row-default">default</span>' : ""}
-      <button type="button" class="agent-row-delete" data-action="agent-remove" data-command="${escAttr(c.cmd)}"
-        title="Remove" aria-label="Remove ${escAttr(c.cmd)}">&times;</button>
-    </div>`;
+    return fillTemplate("agent-row", { command: c.cmd, row: c.enabled ? "" : " disabled", state: c.enabled ? "checked" : "data-off", label: isDefault ? "default" : "" });
   }).join("");
 }
 
@@ -3393,40 +3448,13 @@ function renderProviderReadiness(
   if (!list) return;
   const configured = new Set((settings?.settings?.cmds || []).map((entry) => entry.cmd));
   const shellAdded = configured.has(AGENT_KIND.SHELL.id);
-  const shell = `<div class="provider-row installed" data-provider-id="${escAttr(AGENT_KIND.SHELL.id)}">
-    <div class="provider-row-header">
-      <span class="provider-name">Shell</span>
-      <span class="provider-badge installed">built-in</span>
-      <button class="provider-add-btn" data-provider-command="${escAttr(AGENT_KIND.SHELL.id)}"
-        aria-label="${shellAdded ? "Shell added" : "Add Shell"}"
-        ${shellAdded ? "disabled" : ""}>${shellAdded ? "added" : "+ add"}</button>
-    </div>
-    <div class="provider-guidance">Always available as Wolfpack's local terminal fallback.</div>
-  </div>`;
-  list.innerHTML = shell + providers.map((provider) => {
-    if (provider.status === "missing") {
-      return `<div class="provider-row missing" data-provider-id="${escAttr(provider.id)}">
-        <div class="provider-row-header">
-          <span class="provider-name">${esc(provider.displayName)}</span>
-          <span class="provider-badge missing">missing</span>
-        </div>
-        <div class="provider-guidance">install: <code>${esc(provider.installGuidance)}</code></div>
-      </div>`;
-    }
-    const added = configured.has(provider.command);
-    const version = provider.version || "version unavailable";
-    return `<div class="provider-row installed" data-provider-id="${escAttr(provider.id)}">
-      <div class="provider-row-header">
-        <span class="provider-name">${esc(provider.displayName)}</span>
-        <span class="provider-badge installed">installed</span>
-        <button class="provider-add-btn" data-provider-command="${escAttr(provider.command)}"
-          aria-label="${escAttr(added ? `${provider.displayName} added` : `Add ${provider.displayName}`)}"
-          ${added ? "disabled" : ""}>${added ? "added" : "+ add"}</button>
-      </div>
-      <div class="provider-version">${esc(version)}</div>
-      <div class="provider-path">${esc(provider.executablePath)}</div>
-      <div class="provider-guidance">auth unknown · run <code>${esc(provider.loginCommand)}</code> to authenticate or confirm access</div>
-    </div>`;
+  const add = (command: string, name: string, added: boolean) =>
+    ({ command, name, action: added ? `${name} added` : `Add ${name}`, state: added ? "disabled" : "data-ready", label: added ? "added" : "+ add" });
+  list.innerHTML = fillTemplate("provider-shell", add(AGENT_KIND.SHELL.id, "Shell", shellAdded)) + providers.map(provider => {
+    const { id, displayName: name } = provider;
+    if (provider.status === "missing") return fillTemplate("provider-missing", { id, name, install: provider.installGuidance });
+    return fillTemplate("provider-installed", { id, ...add(provider.command, name, configured.has(provider.command)),
+      version: provider.version || "version unavailable", path: provider.executablePath, login: provider.loginCommand });
   }).join("");
 }
 
@@ -3931,7 +3959,9 @@ function createTerminalBootstrapController(
       handleTerminalOpened(entry, wasReconnect);
       if (acknowledgementAttempted) return;
       acknowledgementAttempted = true;
-      void acknowledgeTerminalRuntimeState(session, machine);
+      if (isVisibleSingleTerminal(entry) && state.termTarget?.sessionId) {
+        void acknowledgeRuntimeState(state.termTarget.sessionId, machine);
+      }
     },
     onPtyReady: () => handleTerminalPtyReady(entry),
     onScrollLockChange: locked => container.toggleAttribute("data-scrollback", locked),
@@ -3957,7 +3987,7 @@ function showTerminalMountFailure(
 ): void {
   slowLoad.stop();
   setTerminalLoadVisualState(container, "failed");
-  container.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;height:100%;color:var(--text-muted);font-size:13px;padding:20px;text-align:center">Terminal unavailable — WebAssembly not supported in this browser</div>';
+  container.innerHTML = fillTemplate("terminal-unavailable", {});
 }
 
 function setupMobileTerminalInput(
@@ -4014,6 +4044,7 @@ function showPooledTerminal(key: TerminalPoolKey): boolean {
   if (!entry || !controller) return false;
   const trace = __wfTraceGet(key.session, key.machine);
   __wfTraceEvent(trace, "pool.show", { connected: controller.isConnected });
+  if (controller.isConnected && state.termTarget?.sessionId) void acknowledgeRuntimeState(state.termTarget.sessionId, key.machine);
   const container = entry.element;
   state.terminalController = controller;
   container.style.display = "block";
@@ -4216,7 +4247,7 @@ function setConnState(connState: string): void {
   if (connState === "offline") {
     statusEl.style.display = "block";
     statusEl.style.background = "#cc3333";
-    statusEl.innerHTML = '<img src="/wolfpack-icon.svg" class="conn-icon">connection lost \u2014 cached output is read-only; reconnect for live terminal actions. <button type="button" id="conn-retry-btn" class="conn-retry-btn">Reconnect</button>';
+    statusEl.innerHTML = fillTemplate("connection-lost", {});
     const retryBtn = document.getElementById("conn-retry-btn");
     if (retryBtn) retryBtn.onclick = retryConnection;
     return;
@@ -4444,7 +4475,7 @@ function drawerItemHtml(row: DelegationSessionRow<DelegationSessionLike>, machin
       <span class="dot ${isCurrent ? "active" : "inactive"}" title="${isCurrent ? "current session" : "other session"}"></span>
       ${harnessIconHtml(session.identity?.agentKind)}<span class="drawer-item-name">${esc(session.name)}${stoppingSessions.has(stoppingSessionKey(machineUrl, sessionIdentityId(session))) ? " · Stopping…" : ""}</span>
     </button>
-    ${sidebarDelegationToggleHtml(row, machineUrl)}
+    ${sidebarDelegationToggleHtml(row)}
     ${organizationHtml(session, machineUrl)}
   </div>`;
 }
@@ -4578,7 +4609,7 @@ function closeDrawer(instant?: boolean): void {
       const ex = e.changedTouches[0].clientX, ey = e.changedTouches[0].clientY;
       const dist = Math.abs(ex - startX) + Math.abs(ey - startY);
       if (dt < 300 && dist <= TAP_SLOP_PX && touchTarget) {
-        const disclosure = touchTarget.closest(".delegation-sidebar-toggle");
+        const disclosure = touchTarget.closest("button.delegation-sidebar-toggle");
         if (disclosure && drawer.contains(disclosure)) {
           e.preventDefault();
           disclosure.click();
@@ -5021,10 +5052,13 @@ function sessionSearchActive(): boolean {
   return !!input?.value.trim();
 }
 
+function sessionQuery(surface: SessionSurface): string {
+  return (document.getElementById(`${surface}-search`) as HTMLInputElement | null)?.value.trim().toLocaleLowerCase() || "";
+}
+
 function filterSessionSurface(surface: SessionSurface): void {
-  const input = document.getElementById(`${surface}-search`) as HTMLInputElement | null;
   const root = document.getElementById(surface === "dashboard" ? "session-list" : "sidebar-session-list");
-  const query = input?.value.trim().toLocaleLowerCase() || "";
+  const query = sessionQuery(surface);
   if (!root) return;
   const cards = renderedCards[surface];
   let matched = false;
@@ -5044,8 +5078,10 @@ function filterSessionSurface(surface: SessionSurface): void {
   root.querySelectorAll<HTMLElement>(".session-label-group").forEach(group => {
     group.hidden = !!query && !group.querySelector(".card:not([hidden])");
   });
-  const pinned = root.querySelector<HTMLElement>(".needs-you");
-  if (pinned) pinned.hidden = !pinned.querySelector(".card:not([hidden])");
+  for (const section of root.querySelectorAll<HTMLElement>(".attention")) {
+    section.hidden = !section.querySelector(".card:not([hidden])");
+  }
+  if (surface === "dashboard") inbox?.update();
 }
 document.getElementById("expanded-notifications")?.addEventListener("click", () => void showSettings().then(() => revealSettingsSection("settings-effects")));
 for (const surface of ["dashboard", "sidebar"] as const) {
@@ -5127,14 +5163,8 @@ document.getElementById("mobile-settings")?.addEventListener("click", event => {
 
 // Navigate back to fully expanded sessions view (desktop: expand mode, mobile: just sessions)
 function backToSessions() {
-  if (isDesktop()) {
-    state.sessionsExpanded = true;
-    document.body.classList.add("sessions-expanded");
-    const expandBtn = document.getElementById("sidebar-expand-btn");
-    if (expandBtn) expandBtn.classList.add("active");
-    const sb = document.getElementById("desktop-sidebar");
-    if (sb) { sb.classList.add("collapsed"); state.sidebarCollapsed = true; state.sidebarAutoExpanded = false; }
-  }
+  if (isDesktop()) expandSessionDashboard();
+  else if (state.currentView === "terminal") setState({ currentSession: null, currentMachine: "" });
   showView("sessions");
   loadSessions();
 }
@@ -5173,7 +5203,7 @@ function renderedSessionNavigationTargets(): SessionNavigationTarget[] {
   if (!root) return [];
   return Array.from(root.querySelectorAll<HTMLElement>('[data-action="open-session"]')).flatMap((control) => {
     const name = control.dataset.session;
-    return name && !control.closest("[hidden], .needs-you") ? [{ name, machineUrl: control.dataset.machine ?? "" }] : [];
+    return name && !control.closest("[hidden]") ? [{ name, machineUrl: control.dataset.machine ?? "" }] : [];
   });
 }
 
@@ -5500,10 +5530,7 @@ function renderMachinesList(): void {
     const group = state.lastSessionGroups.find(candidate => candidate.machine.url === machine.url);
     const service = group?.pending ? "connecting" : group?.online ? "available" : group ? machineFailureLabel(group.failure || "unknown") : "not checked";
     const status = machine.ready ? `Handshake verified; sessions: ${service}` : machine.diagnostic || "offline";
-    return `<div class="machine-item">
-      <div class="dot ${dot}" title="${escAttr(status)}"></div>
-      <span class="machine-item-name">${esc(machine.name)}<span class="machine-item-url">${esc(machine.url)}</span><span class="machine-item-url">${esc(status)}${group ? ` · ${esc(machineHealthDetail(group))}` : ""}</span></span>
-    </div>`;
+    return fillTemplate("machine-item", { dot, status, name: machine.name, url: machine.url, health: group ? ` · ${machineHealthDetail(group)}` : "" });
   }).join("");
 }
 
@@ -5720,6 +5747,13 @@ function renderSidebar() {
 }
 
 function _renderSidebarNow() {
+  // A reviewed prompt is no longer unread, but the grid still needs its live status.
+  for (const cell of state.gridSessions) {
+    const badge = cell._cellElement?.querySelector(".triage-badge");
+    if (!badge) continue;
+    const session = cell.sessionId && onlineSession(cell.machine || "", cell.sessionId);
+    badge.hidden = !session || sessionRuntimeState(session) !== AGENT_STATUS_STATE.NEEDS_INPUT;
+  }
   const el = document.getElementById("sidebar-session-list");
   if (!el) return;
   if (!syncSessionChooserOwnership()) {
@@ -5735,14 +5769,7 @@ function _renderSidebarNow() {
   // Don't wipe sidebar with empty content if sessions haven't loaded yet
   if (!groups.length && sidebarInitialRender) return;
   if (groups.length) sidebarInitialRender = true;
-  const multiMachine = groups.some(group => group.machine.url);
-  const local = state.lastSessionGroups.find(group => group.machine.url === "");
-  const sidebarGroups = multiMachine ? groups : local ? [local] : [];
-  let html = "";
-  for (const [index, g] of sidebarGroups.entries()) {
-    html += renderMachineGroupHtml(g, multiMachine, "sidebar", index);
-  }
-  renderSessionSurface("sidebar", el, html);
+  renderSessionSurface("sidebar", el, sessionChooserHtml("sidebar", groups));
 }
 
 function sidebarCardHtml(row: DelegationSessionRow<DelegationSessionLike>, machineUrl: string) {
@@ -5754,9 +5781,7 @@ function sidebarCardHtml(row: DelegationSessionRow<DelegationSessionLike>, machi
   const inGrid = isSessionInGrid(s.name, machineUrl);
   const activeClass = isActive ? " sidebar-active" : (inGrid ? " sidebar-grid" : "");
   const gridAction = inGrid ? "Remove from grid" : "Add to grid";
-  const gridIcon = inGrid
-    ? "⊠"
-    : '<svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"/></svg>';
+  const gridIcon = inGrid ? "⊠" : GRID_ICON;
   const gridBtn = `<button type="button" class="grid-btn${inGrid ? ' in-grid' : ''}" data-action="toggle-grid" data-session="${escAttr(s.name)}" data-machine="${machineUrlAttr}" title="${gridAction}" aria-label="${gridAction}: ${escAttr(s.name)}" aria-pressed="${inGrid ? "true" : "false"}">${gridIcon}</button>`;
   const grouping = delegationCardAttributes(row);
   const ordering = sessionOrderCardHtml(row, machineUrl);
@@ -5764,7 +5789,7 @@ function sidebarCardHtml(row: DelegationSessionRow<DelegationSessionLike>, machi
     <button type="button" class="card-open" data-action="open-session" data-session="${escAttr(s.name)}" data-machine="${machineUrlAttr}" aria-label="Open ${escAttr(s.name)}"${isActive ? ' aria-current="page"' : ''}${ordering.openAttributes}></button>
     <div class="dot ${ui.dot}" title="${ui.title}"></div>
     <div class="card-info">
-      <div class="card-name"><span class="card-name-text">${esc(s.name)}</span>${harnessIconHtml(s.identity?.agentKind)}${sidebarDelegationToggleHtml(row, machineUrl)}</div>
+      <div class="card-name"><span class="card-name-text">${esc(s.name)}</span>${harnessIconHtml(s.identity?.agentKind)}${sidebarDelegationToggleHtml(row)}</div>
       <div class="card-status"><span class="triage-badge ${ui.badge}">${ui.label}</span>${continuationBadgeHtml(s.continuation, machineUrl, sessionIdentityId(s) ?? s.name)}</div>
       ${delegationParentMissingHtml(row)}
       <div class="card-preview"></div>
@@ -5916,7 +5941,7 @@ function moveSessionCardByOffset(moving: SessionOrderCardReference, offset: -1 |
   const context = sessionOrderContext(moving.machineUrl);
   if (!context) return false;
   const scope = sessionOrderSiblingScope(context, moving);
-  const siblings = state.sessionCardView !== SESSION_CARD_VIEW.ALL || sessionSearchActive()
+  const siblings = moving.listId === "session-list" || state.sessionCardView !== SESSION_CARD_VIEW.ALL || sessionSearchActive()
     ? renderedSessionOrderSiblingScope(moving).filter(identity => scope.some(candidate => candidate.sessionId === identity.sessionId))
     : scope;
   const index = siblings.findIndex(identity => identity.sessionId === moving.sessionId);
@@ -6150,7 +6175,6 @@ function bindHtmlEventListeners(): void {
     quickMove: moveQuickCmd,
     quickEdit: index => { void editQuickCmd(index); },
     quickDelete: deleteQuickCmd,
-    delegationToggle: toggleSidebarDelegationChildren,
     newSession: machine => { void showProjectPicker(machine); },
     openSession: (session, machine) => { void openSession(session, machine); },
     killSession: (session, event, machine) => { void killSession(session, event, machine); },
@@ -6308,6 +6332,7 @@ initGridDeps({
   createPtyTerminalController, createConflictOverlay,
   sessionIdFor: (session, machine) => pinnedSessionInspectionTarget(session, machine)?.sessionId ?? null,
   termTarget: () => state.termTarget,
+  acknowledge: acknowledgeRuntimeState,
   inspectSession,
   showNotice: (title, message) => { void showAppDialog({ title, message, confirmLabel: "Close", cancelLabel: null }); },
   canUseWasmTerminal,
@@ -6345,6 +6370,31 @@ window.addEventListener("resize", () => {
   }
   renderSessionListFromState(); // Refresh viewport-specific headers and attention chrome.
 });
+
+document.getElementById("inbox-home")?.addEventListener("click", backToSessions);
+importBundle<typeof import("./inbox")>("inbox").then(module => {
+  inbox = module.createInbox({
+    badge: continuationBadgeHtml,
+    api, compareSessionAttention, fetchApi, importBundle, killSession, refreshMachineSessions,
+    sessionAttention, sessionRequest, sessionRuntimeState, sessionRuntimeUi, showAppDialog,
+    groups: () => state.lastSessionGroups,
+    current: () => {
+      if (state.currentView !== "terminal") return null;
+      const panes = activeGridTerminalSessions();
+      const target = panes ? panes[panes === state.gridSessions ? state.gridFocusIndex : state.delegationGridFocusIndex] : state.termTarget;
+      return target?.sessionId ? { machine: target.machine || "", sessionId: target.sessionId } : null;
+    },
+    // Previews update in the background. Only explicit inspection may prompt for credentials.
+    snapshot: (id, machine, signal) => requestSnapshot(id, machine, signal, false),
+    inspect: (target, invoker) => sessionInspector.open(target, invoker),
+    open: openSession,
+    acknowledge: acknowledgeRuntimeState,
+    refresh: loadSessions,
+  });
+}).catch(error => {
+  console.error("Could not load the Inbox", error);
+  inbox = null; // Ordinary terminal actions remain available if the enhancement failed.
+}).finally(renderSessionListFromState);
 
 /** Explicit terminal navigation must also select its dock tab; geometry alone cannot reveal it. */
 function revealWorkspaceTerminals(): void {
@@ -6459,9 +6509,9 @@ window.addEventListener("pagehide", event => {
 void extensionHost?.refresh();
 
 initSettings();
-for (const id of ["dashboard-session-filter", "sidebar-session-filter"]) {
-  document.getElementById(id)!.innerHTML = sessionCardViewControlsHtml();
-}
+// Keep both filter bars mounted so changes in the queue never replace a focused button.
+document.getElementById("sidebar-session-filter")!.append(document.querySelector(".session-card-view-filter")!.cloneNode(true));
+syncSessionCardViewControls();
 purgeLegacyTerminalRecoverySnapshots();
 renderCmdPalette();
 initSidebar(); // Init sidebar early so pin/expand/hover handlers are ready

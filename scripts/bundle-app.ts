@@ -10,6 +10,7 @@
  *   <script src="/app.bundle.js"></script>
  */
 import { join } from "node:path";
+import { minify } from "terser";
 import { writeFileSync, existsSync } from "node:fs";
 import { APP_MINIFIER_VERSION, minifyBrowserIife } from "./minify-browser-iife.ts";
 
@@ -36,17 +37,33 @@ ${code}
 `;
 }
 
+async function buildLazyModule(entry: string): Promise<string> {
+  const result = await Bun.build({
+    entrypoints: [join(ROOT, "public", entry)],
+    target: "browser", format: "esm", minify: true,
+  });
+  if (!result.success || result.outputs.length !== 1) throw new Error(`${entry} bundle failed: ${result.logs.join("\n")}`);
+  return result.outputs[0].text();
+}
+
+/** The Plan is an ES module, not the app IIFE. Preserve its named exports and public properties. */
+export async function buildPlanBundle(): Promise<string> {
+  const source = await buildLazyModule("continuation-decisions.ts");
+  const { code } = await minify(source, {
+    module: true, ecma: 2020, mangle: { properties: false },
+    compress: { passes: 2, pure_getters: false, unsafe: false, keep_fargs: true, drop_debugger: false },
+  });
+  if (!code) throw new Error("Plan minifier emitted no code");
+  return code;
+}
+
 if (import.meta.main) {
   if (!existsSync(ENTRY)) {
     console.error(`bundle-app: ${ENTRY} not found — skipping`);
     process.exit(0);
   }
-  const plan = await Bun.build({
-    entrypoints: [join(ROOT, "public", "continuation-decisions.ts")],
-    target: "browser", format: "esm", minify: true,
-  });
-  if (!plan.success || plan.outputs.length !== 1) throw new Error(`plan bundle failed: ${plan.logs.join("\n")}`);
-  writeFileSync(join(ROOT, "public", "plan.bundle.js"), await plan.outputs[0].text());
+  writeFileSync(join(ROOT, "public", "plan.bundle.js"), await buildPlanBundle());
+  writeFileSync(join(ROOT, "public", "inbox.bundle.js"), await buildLazyModule("inbox.ts"));
   const bundle = await buildAppBundle();
   writeFileSync(OUT_PATH, bundle);
   const sizeKB = (Buffer.byteLength(bundle) / 1024).toFixed(1);

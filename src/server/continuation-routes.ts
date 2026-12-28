@@ -43,6 +43,20 @@ export function createContinuationRoutes(context: { readonly continuationGateway
       } catch (error) { await failure(res, error, id); }
     };
   }
+  routes["GET /api/continuations/v1/artifact"] = async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Content-Security-Policy", "default-src 'none'; sandbox");
+    try {
+      const bytes = await context.continuationGateway.readReport(new URL(req.url!, "http://localhost").searchParams);
+      res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8" });
+      res.end(bytes);
+    } catch (error) {
+      // Do not leak paths, store diagnostics, or a replacement record.
+      const status = error instanceof ContinuationError ? error.status : 404;
+      await failure(res, new ContinuationError(status, "CONTINUATION_REPORT_UNAVAILABLE", "report unavailable"));
+    }
+  };
   routes["GET /api/continuations/v1/get"] = async (req, res) => {
     try {
       const id = new URL(req.url!, "http://localhost").searchParams.get("id");

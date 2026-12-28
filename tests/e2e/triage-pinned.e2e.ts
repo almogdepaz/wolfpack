@@ -4,15 +4,17 @@ let server: TestServer;
 test.beforeAll(async () => { server = await startTestServer(); });
 test.afterAll(() => server?.close());
 
-async function fixture(page: Page, needs = true) {
+async function fixture(page: Page) {
+  let needs = true;
   await page.route("**/api/tailnet/v1/candidates", route => route.fulfill({ json: { candidates: [] } }));
   await page.route("**/api/sessions", route => route.fulfill({ json: { sessions: [
     { name: "worker", identity: { wolfpackSessionId: "worker", agentKind: "pi" }, runtimeState: { state: "working", authority: "manifest", source: "local-manifest", freshness: "fresh", stale: false } },
     { name: "waiting", lastLine: "Allow write?", identity: { wolfpackSessionId: "waiting", agentKind: "pi" }, runtimeState: { state: needs ? "needs-input" : "done", authority: "manifest", source: "local-manifest", freshness: "fresh", stale: false } },
   ] } }));
+  return () => { needs = false; };
 }
 
-test("need session is pinned and dimmed in its machine group without changing machine counts", async ({ page }, info) => {
+test("a waiting session appears only in Needs you without changing machine counts", async ({ page }, info) => {
   await fixture(page);
   await page.goto(server.baseUrl);
   const pinned = page.locator("#session-list > .needs-you");
@@ -21,9 +23,8 @@ test("need session is pinned and dimmed in its machine group without changing ma
   await expect(pinned.locator(".machine-chip")).not.toBeEmpty();
   await expect(pinned.locator(".card")).toHaveAttribute("data-machine", "");
   const machine = page.locator("#session-list > .machine-group:not(.needs-you)");
-  await expect(machine.locator(".card")).toHaveCount(2);
-  await expect(machine.locator(".card-name-text")).toHaveText(["waiting", "worker"]);
-  await expect(machine.locator('[data-session-order-id="waiting"]')).toHaveCSS("opacity", "0.6");
+  await expect(machine.locator(".card-name-text")).toHaveText(["worker"]);
+  await expect(page.locator('#session-list .card-open[data-session="waiting"]')).toHaveCount(1);
   await expect(machine.locator(".machine-session-count")).toHaveText("2 sessions");
   await expect(page.locator("#session-summary")).toContainText("2 sessions across 1 machine · 1 need you");
   expect(await pinned.evaluate(el => el === el.parentElement?.firstElementChild)).toBe(true);
@@ -69,16 +70,21 @@ test("cross-machine pinning retains routing, waiting children, and both Open act
   expect(new URL(attaches[0]!).hostname).toBe('triage-peer.example.ts.net');
   await page.reload();
   const localGroup = page.locator('#session-list > .machine-group[data-machine=""]');
-  await localGroup.getByRole('button', { name: 'Open local-waiting', exact: true }).click();
+  await expect(localGroup.locator('.machine-session-count')).toHaveText('1 session');
+  await expect(localGroup.locator('.card, .zero-session-card')).toHaveCount(0);
+  await pinned.getByRole('button', { name: 'Open local-waiting', exact: true }).click();
   await expect.poll(() => attaches.length).toBe(2);
   expect(new URL(attaches[1]!).hostname).toBe('127.0.0.1');
 });
 
-test("pinned group is absent when no session needs input", async ({ page }) => {
-  await fixture(page, false);
+test("clearing attention returns the session to its machine exactly once", async ({ page }) => {
+  const resolve = await fixture(page);
   await page.goto(server.baseUrl);
-  await expect(page.locator('#session-list .card')).toHaveCount(2);
+  await expect(page.locator('#session-list .needs-you .card-name-text')).toHaveText('waiting');
+  resolve();
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
   await expect(page.locator('#session-list .needs-you')).toHaveCount(0);
+  await expect(page.locator('#session-list .card-name-text')).toHaveText(['worker', 'waiting']);
 });
 
 test("pinned rows expose no drag or keyboard ordering attributes", async ({ page }) => {

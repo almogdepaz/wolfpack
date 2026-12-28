@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { canonicalJson } from "../canonical-json.js";
 import { isAbsolute } from "node:path";
 import { continuationBranch } from "./branch.js";
-import { continuationApprovalTarget, DECISION_ACTIONS } from "../continuation-actions.js";
+import { continuationApprovalTarget, DECISION_ACTIONS, decisionActions, reminderKind, wakeWouldRetry } from "../continuation-actions.js";
 import { ContinuationError, array, conflict, id, invalid, object, text } from "./validation.js";
 import {
   assessApproach, autonomousStartsEnabled, beginApproach, checkCapacity, conclude, gateReady, nodeScope,
@@ -27,12 +27,19 @@ export interface ContinuationStep extends WorkScope {
   outcome: { status: "succeeded" | "failed"; ref?: string; by: string; at: string } | null; gen: number;
 }
 type OwnerDeliverySupersession = "superseded_by_owner_gone" | "superseded_by_owner_replaced";
+export interface DecisionChoice { id: string; label: string; detail?: string }
 export interface Decision {
   id: string; reason: string; scope: { kind: "step" | "item" | "record" | "gate"; id?: string };
   openedAt: string; openedRevision: number; reports?: Outcome[];
   question?: string;
+  /** Offered by the owner with its question. A human picks one by ID, never by free text. */
+  choices?: DecisionChoice[];
+  /** Inbox acknowledgement only. The unresolved reminder still blocks the scope. */
+  acknowledgedAt?: string;
+  /** A stall became a failure without another wake. Fence viewer input to that generation. */
+  failureGeneration?: number;
   detail?: "not_writable" | "no_program_status";
-  resolution?: { action: string; by: "human"; at: string; opId: string; reportIndex?: number; newSessionId?: string; stepId?: string; additional?: number; ref?: string }
+  resolution?: { action: string; by: "human"; at: string; opId: string; reportIndex?: number; newSessionId?: string; stepId?: string; additional?: number; ref?: string; choiceId?: string }
     | { action: OwnerDeliverySupersession | "superseded_by_withdrawal" | "superseded_by_progress"; by: "server"; at: string; source?: "viewer_submission" };
   notify: { state: "pending" | "sent" | "no_endpoints" | "failed"; attempts: number; lastAt?: string };
 }
@@ -57,12 +64,30 @@ export interface Continuation {
 }
 export interface MutationResult { revision: number; duplicate?: boolean; attempt?: ContinuationStep["attempt"] }
 export const MAX_ESCALATION_QUESTION = 280;
-function escalationQuestion(value: unknown): string {
-  if (typeof value !== "string" || unicodeCodePointLength(value) > MAX_ESCALATION_QUESTION
+export const CHOICE_LIMITS = { MIN: 2, MAX: 6, LABEL: 80, DETAIL: 160 } as const;
+function visibleLine(value: unknown, name: string, limit: number): string {
+  if (typeof value !== "string" || unicodeCodePointLength(value) > limit
     || !/[^\s\p{Default_Ignorable_Code_Point}]/u.test(value) || /[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}]/u.test(value)) {
-    invalid(`question must be non-empty single-line text (at most ${MAX_ESCALATION_QUESTION} characters)`);
+    invalid(`${name} must be non-empty single-line text (at most ${limit} characters)`);
   }
   return value;
+}
+function escalationQuestion(value: unknown): string {
+  return visibleLine(value, "question", MAX_ESCALATION_QUESTION);
+}
+/** The owner supplies the whole list. Two choices that look the same cannot be told apart by a human. */
+function decisionChoices(value: unknown): DecisionChoice[] {
+  const choices = array(value).map(entry => {
+    const { id: choiceId, label, detail, ...unknown } = object(entry);
+    if (Object.keys(unknown).length) invalid("choices accept only id, label and detail");
+    return { id: id(choiceId), label: visibleLine(label, "choice label", CHOICE_LIMITS.LABEL),
+      ...(detail !== undefined && { detail: visibleLine(detail, "choice detail", CHOICE_LIMITS.DETAIL) }) };
+  });
+  if (choices.length < CHOICE_LIMITS.MIN || choices.length > CHOICE_LIMITS.MAX
+    || new Set(choices.map(c => c.id)).size !== choices.length || new Set(choices.map(c => c.label)).size !== choices.length) {
+    invalid(`choices must list ${CHOICE_LIMITS.MIN} to ${CHOICE_LIMITS.MAX} distinct options`);
+  }
+  return choices;
 }
 function status(value: unknown): OutcomeStatus {
   if (value !== "completed" && value !== "failed") invalid("invalid outcome status");
@@ -72,6 +97,10 @@ export function createContinuation(input: { id: string; owner: string; goal: str
   return { format: "wolfpack.continuation/v1", id: id(input.id), revision: 1, owner: { sessionId: id(input.owner) },
     ownerHistory: [], state: "active", goal: text(input.goal, 200), items: [], steps: [], decisions: [], ops: [],
     wake: { owner: { status: "unknown", updatedAtMs: 0, episode: 0 }, keys: {}, undelivered: { settledMs: 0 } } };
+}
+/** Fields that point another action at something else. An answer names only its decision and choice. */
+function hasTarget(fields: Record<string, unknown>): boolean {
+  return fields.stepId !== undefined || fields.newSessionId !== undefined || fields.reportIndex !== undefined;
 }
 /** Validate persisted data before it becomes authority; malformed records are quarantined. */
 export function validateContinuation(value: unknown): value is Continuation {
@@ -153,7 +182,16 @@ export function validateContinuation(value: unknown): value is Continuation {
         if (d.reason !== "owner_request" && d.reason !== "ambiguous_side_effect") return false;
         escalationQuestion(d.question);
       }
+      if (d.choices !== undefined) {
+        if (d.reason !== "owner_request" || d.question === undefined) return false;
+        decisionChoices(d.choices);
+      }
       date(d.openedAt);
+      if (d.failureGeneration !== undefined && (d.reason !== "no_progress_after_wake" || !natural(d.failureGeneration))) return false;
+      if (d.acknowledgedAt !== undefined) {
+        if (d.reason !== "no_progress_after_wake") return false;
+        date(d.acknowledgedAt);
+      }
       if (!natural(d.openedRevision) || Number(d.openedRevision) > Number(r.revision)) return false;
       if (d.reports !== undefined) { const reports = array(d.reports); if (reports.length > 64) return false; reports.forEach(outcome); }
       const notify = object(d.notify);
@@ -163,8 +201,11 @@ export function validateContinuation(value: unknown): value is Continuation {
         if (resolution.source !== undefined && (resolution.source !== "viewer_submission" || resolution.by !== "server"
           || resolution.action !== "superseded_by_progress" || scope.kind !== "step")) return false;
         if (resolution.by === "human") {
-          if (!DECISION_ACTIONS[String(d.reason)]?.includes(String(resolution.action))) return false;
+          if (resolution.action === "acknowledge" || !decisionActions(d as unknown as Decision).includes(String(resolution.action))) return false;
+          if (d.choices !== undefined && hasTarget(resolution)) return false;
           id(resolution.opId);
+          if ((resolution.action === "answer") !== (resolution.choiceId !== undefined)
+            || (resolution.choiceId !== undefined && !(d.choices as DecisionChoice[] | undefined)?.some(c => c.id === resolution.choiceId))) return false;
         } else if (resolution.by !== "server") return false;
         else if (resolution.action === "superseded_by_progress") {
           if (d.reason !== "no_progress_after_wake") return false;
@@ -239,7 +280,9 @@ export function phaseDrained(record: Continuation): boolean {
     && !record.items.some(i => i.gateId === gate.id && !i.consumed));
 }
 export function continuationSummary(record: Continuation): string {
-  if (record.decisions.some(d => !d.resolution)) return "needs_decision";
+  const open = record.decisions.filter(d => !d.resolution);
+  if (open.some(d => !reminderKind(record, d))) return "needs_decision";
+  if (open.length) return open.some(d => reminderKind(record, d) === "blocked") ? "blocked" : "stalled";
   if (runnableSteps(record).length) return "runnable";
   if (phaseDrained(record)) return record.autonomy && !record.terminalAt ? "reassessment_due" : "done_pending_complete";
   if (record.items.some(i => !i.consumed) || record.steps.some(s => s.status === "started")) return "waiting";
@@ -323,10 +366,10 @@ function retainResolvedDecisions(record: Continuation): void {
   record.decisions = record.decisions.filter(d => !retire.has(d.id));
 }
 /** Fit the final persisted representation, including the store's trailing newline.
- * The array is in opening order; only resolved decisions can be retired. */
-export function fitResolvedHistory(record: Continuation): void {
+ * The array is in opening order, except that an answer moves to the end. Only resolved decisions can be retired. */
+export function fitResolvedHistory(record: Continuation, keep?: unknown): void {
   while (Buffer.byteLength(JSON.stringify(record)) + 1 > 64 * 1024) {
-    const oldest = record.decisions.findIndex(d => d.resolution);
+    const oldest = record.decisions.findIndex(d => d.resolution && d.id !== keep);
     if (oldest < 0) conflict("record exceeds 64 KiB");
     record.decisions.splice(oldest, 1);
   }
@@ -338,10 +381,21 @@ export function supersedeNoProgress(next: Continuation, now: string, previous?: 
   // Only the transition itself proves its earlier question is obsolete.
   const finished = next.steps.filter(step => (step.status === "succeeded" || (previous && step.status === "skipped"))
     && previous?.steps.find(s => s.id === step.id)?.status !== step.status);
-  if (!terminal && !finished.length) return false;
   let changed = false;
-  for (const decision of next.decisions) {
+  for (const decision of [...next.decisions]) {
     if (decision.resolution || decision.reason !== "no_progress_after_wake") continue;
+    // A new failure owns its own alert and push identity. Replace the blocker
+    // atomically; a late push for the old stall must not settle this one.
+    // An acknowledged failure that is requeued still blocks its scope, so show that too.
+    const kind = reminderKind(next, decision);
+    if (!terminal && previous && kind !== reminderKind(previous, decision) && (kind === "blocked" || decision.acknowledgedAt)) {
+      decision.resolution = { action: "superseded_by_progress", by: "server", at: now };
+      // The replacement keeps its predecessor's place. A full record must still accept an outcome.
+      const fresh = appendDecision(next, decision.reason, decision.scope, now, Bun.randomUUIDv7());
+      if (kind === "blocked" && decision.scope.kind === "step") fresh.failureGeneration = next.steps.find(s => s.id === decision.scope.id)!.gen;
+      changed = true;
+      continue;
+    }
     if (terminal || (decision.scope.kind === "step" && finished.some(step => step.id === decision.scope.id))) {
       decision.resolution = { action: "superseded_by_progress", by: "server", at: now };
       changed = true;
@@ -365,6 +419,18 @@ export function resumeFromViewer(record: Continuation, startedAt: number, now: s
   let wakeKey: string;
   if (step.status === "started" && step.attempt) {
     wakeKey = `attempt:${step.id}:${step.attempt.id}`;
+  } else if (step.status === "failed") {
+    if (decision.acknowledgedAt || !step.attempt) return false;
+    const written = ["step", "dead"].some(kind => {
+      const key = record.wake.keys[`${kind}:${step.id}:${step.gen}`];
+      return key?.attempts && key.phase === "written" && key.generation === step.gen;
+    });
+    if (!written && decision.failureGeneration !== step.gen) return false;
+    // A viewer can acknowledge the reminder, not authorize a retry.
+    decision.acknowledgedAt = now;
+    record.revision++;
+    fitResolvedHistory(record);
+    return true;
   } else {
     // Ignore only this reminder. Require the ordinary start checks, and never
     // infer a retry, human approval, or permission for a non-repeatable step.
@@ -410,7 +476,7 @@ export function canOpenDecision(record: Continuation, reason: string, scope: Dec
     && !ordinary.some(d => d.reason === "ambiguous_side_effect" && d.scope.kind === "step" && d.scope.id === s.id));
   return ordinary.length + reserved.length < 14 - record.autonomy.gates.length;
 }
-export function openDecision(record: Continuation, reason: string, scope: Decision["scope"], now: string, decisionId: string, question?: string): Decision {
+export function openDecision(record: Continuation, reason: string, scope: Decision["scope"], now: string, decisionId: string, question?: string, choices?: DecisionChoice[]): Decision {
   if (!DECISION_ACTIONS[reason]) invalid("unknown decision reason");
   if (scope.kind === "gate") {
     if (reason !== "gate_reassessment" || !record.autonomy?.gates.some(g => g.id === scope.id && g.status === "blocked")) invalid("invalid reassessment");
@@ -419,10 +485,14 @@ export function openDecision(record: Continuation, reason: string, scope: Decisi
   if (reason === "owner_gone") supersedeOwnerDelivery(record, "superseded_by_owner_gone", now);
   const existing = record.decisions.find(d => !d.resolution && d.reason === reason && d.scope.kind === scope.kind && d.scope.id === scope.id);
   if (existing) {
-    if (question !== undefined && question !== existing.question) conflict(`decision ${existing.id} is already open for this scope; the new question was not posted. Inspect the existing decision and wait for its resolution.`);
+    if (question !== undefined && (question !== existing.question || canonicalJson(choices ?? null) !== canonicalJson(existing.choices ?? null))) conflict(`decision ${existing.id} is already open for this scope; the new question was not posted. Inspect the existing decision and wait for its resolution.`);
     return existing;
   }
-  const decision: Decision = { id: id(decisionId), reason, ...(question !== undefined && { question }), scope: structuredClone(scope), openedAt: now,
+  return appendDecision(record, reason, scope, now, decisionId, question, choices);
+}
+/** Append without admission. Callers must hold capacity for this decision. */
+function appendDecision(record: Continuation, reason: string, scope: Decision["scope"], now: string, decisionId: string, question?: string, choices?: DecisionChoice[]): Decision {
+  const decision: Decision = { id: id(decisionId), reason, ...(question !== undefined && { question }), ...(choices && { choices }), scope: structuredClone(scope), openedAt: now,
     openedRevision: ++record.revision, notify: { state: "pending", attempts: 0 } };
   record.decisions.push(decision);
   return decision;
@@ -437,6 +507,30 @@ export function operationHash(command: Record<string, unknown>, caller: string |
   return createHash("sha256").update(canonicalJson(input)).digest("base64url");
 }
 
+/** An open question blocks its scope. Its answer must not release failed work there as a silent retry.
+ * Leave the same blocker as a stalled failure, which only an explicit human action on that step can clear.
+ * Ignore pauses and other blockers: they can clear later without retry consent. */
+function holdFailedSteps(record: Continuation, answered: Decision, now: string): void {
+  // The newest resolution is the last that history may retire, however old its question is.
+  record.decisions = [...record.decisions.filter(d => d !== answered), answered];
+  // Autonomous failures already need diagnosed recovery.
+  if (record.autonomy) return;
+  const { kind, id: scopeId } = answered.scope;
+  let vacated = true;
+  for (const step of record.steps) {
+    if (step.status !== "failed" || step.rerun !== "safe") continue;
+    if (kind !== "record" && step.id !== scopeId && !dependencies(record, step.id).has(scopeId!)) continue;
+    const scope: Decision["scope"] = { kind: "step", id: step.id };
+    if (record.decisions.some(d => !d.resolution && d.reason === "no_progress_after_wake" && d.scope.kind === "step" && d.scope.id === step.id)) continue;
+    // The first hold takes the question's own place, so a full record still accepts an answer.
+    if (!vacated && !canOpenDecision(record, "no_progress_after_wake", scope)) {
+      conflict("this answer must keep several failed steps blocked, and the Plan has no room for them. Resolve another decision first.");
+    }
+    vacated = false;
+    appendDecision(record, "no_progress_after_wake", scope, now, Bun.randomUUIDv7()).failureGeneration = step.gen;
+  }
+}
+
 export interface MutationEvidence { requestHash?: string; deadSessions?: ReadonlySet<string>; liveSessions?: ReadonlySet<string> }
 function decide(record: Continuation, command: Record<string, unknown>, opId: string, now: string, evidence: MutationEvidence): boolean {
   const decision = record.decisions.find(d => d.id === command.decisionId);
@@ -444,7 +538,7 @@ function decide(record: Continuation, command: Record<string, unknown>, opId: st
   const action = text(command.action, 32);
   if (decision.scope.kind === "gate") {
     if (command.expectRevision === undefined) conflict("gate reassessment requires expectRevision");
-    if (command.stepId !== undefined || command.newSessionId !== undefined || command.reportIndex !== undefined) invalid("unexpected gate resolution target");
+    if (hasTarget(command)) invalid("unexpected gate resolution target");
   }
   if (record.autonomy && action === "retry") conflict("resolve the outcome, then use diagnosed recovery for safe steps");
   if (decision.scope.kind !== "gate" && (command.additional !== undefined || command.ref !== undefined)) invalid("unexpected gate resolution fields");
@@ -452,10 +546,30 @@ function decide(record: Continuation, command: Record<string, unknown>, opId: st
     const resolution = decision.resolution;
     if (resolution.by !== "human") conflict("decision already superseded by the server");
     if (resolution.action !== action || resolution.additional !== command.additional || resolution.ref !== command.ref || resolution.reportIndex !== command.reportIndex
-      || resolution.newSessionId !== command.newSessionId || resolution.stepId !== command.stepId) conflict("decision already resolved differently");
+      || resolution.newSessionId !== command.newSessionId || resolution.stepId !== command.stepId || resolution.choiceId !== command.choiceId) conflict("decision already resolved differently");
     return true;
   }
-  if (!DECISION_ACTIONS[decision.reason]?.includes(action)) invalid("resolution not allowed for this reason");
+  if (!decisionActions(decision).includes(action)) invalid(decision.choices ? "answer with one of the offered choices, or abandon the Plan" : "resolution not allowed for this reason");
+  if (decision.choices && hasTarget(command)) invalid("unexpected answer target");
+  if ((action === "answer") !== (command.choiceId !== undefined)) invalid("only an answer names a choice");
+  if (action === "answer") {
+    if (command.expectRevision === undefined) conflict("answer requires expectRevision");
+    if (!decision.choices?.some(choice => choice.id === command.choiceId)) invalid("unknown choice");
+  }
+  if (wakeWouldRetry(record, decision)) {
+    if (action === "retry_wake") conflict("waking would retry a failed step; choose retry explicitly");
+    if (action === "pause") {
+      record.state = "paused";
+      decision.acknowledgedAt ??= now;
+      return false; // Resuming the Plan must not authorize this retry.
+    }
+  }
+  if (action === "acknowledge") {
+    if (command.expectRevision === undefined) conflict("acknowledgement requires expectRevision");
+    if (decision.acknowledgedAt) return true;
+    decision.acknowledgedAt = now;
+    return false; // Never resolve the blocker: a failed safe step would become runnable.
+  }
   const step = record.steps.find(s => s.id === (decision.scope.id ?? command.stepId));
   const item = record.items.find(i => i.id === decision.scope.id);
   if (record.autonomy && step && !workAllowed(record, step) && decision.scope.kind !== "gate" &&
@@ -465,6 +579,7 @@ function decide(record: Continuation, command: Record<string, unknown>, opId: st
       ...(action === "accept" && { reportIndex: Number(command.reportIndex) }),
       ...(action === "replace_owner" && { newSessionId: id(command.newSessionId) }),
       ...(command.stepId !== undefined && { stepId: id(command.stepId) }),
+      ...(action === "answer" && { choiceId: id(command.choiceId) }),
     };
   };
   switch (action) {
@@ -502,6 +617,8 @@ function decide(record: Continuation, command: Record<string, unknown>, opId: st
       record.wake.undelivered = { settledMs: 0, counting: false };
       // Only the old owner saw the viewer's prompt. Keep spent wakes and uncertain delivery evidence.
       for (const key of Object.values(record.wake.keys)) delete key.viewerResumed;
+      // An acknowledged reminder still blocks its scope. The new owner needs a visible reason.
+      for (const reminder of record.decisions) if (!reminder.resolution) delete reminder.acknowledgedAt;
       supersedeOwnerDelivery(record, "superseded_by_owner_replaced", now);
       for (const started of record.steps.filter(s => s.status === "started")) {
         // New autonomous owners inspect and finish an interrupted safe attempt
@@ -523,6 +640,8 @@ function decide(record: Continuation, command: Record<string, unknown>, opId: st
     case "pause": record.state = "paused"; break;
     case "abandon": record.state = "abandoned"; break;
     case "resume": record.state = "active"; break;
+    // Information for the owner only. The Plan state, steps, approvals and wake ledger stay as they are.
+    case "answer": resolve(); holdFailedSteps(record, decision, now); break;
     default: invalid("resolution requires runtime evidence");
   }
   if (!decision.resolution) resolve();
@@ -542,9 +661,11 @@ export function mutateContinuation(record: Continuation, command: Record<string,
   if (!allowed) throw new ContinuationError(403, "CONTINUATION_CALLER_NOT_ALLOWED", "caller is not allowed; a shell with WOLFPACK_SESSION_ID is an agent, not a human");
   const opId = id(command.opId);
   const previous = record.ops.find(op => op.opId === opId);
-  const hash = record.autonomy ? evidence.requestHash ?? operationHash(command, caller) : undefined;
+  const answer = verb === "decide" && command.action === "answer";
+  // A replayed answer must be the same answer. Bounded Plans otherwise keep no request hash.
+  const hash = record.autonomy || answer ? evidence.requestHash ?? operationHash(command, caller) : undefined;
   if (previous) {
-    if (record.autonomy && previous.hash !== hash) conflict("operation ID reused for a different request");
+    if (previous.hash !== hash) conflict("operation ID reused for a different request");
     return structuredClone(previous.result);
   }
   if (record.state === "complete" || record.state === "abandoned") conflict("terminal continuation cannot be mutated");
@@ -598,7 +719,9 @@ export function mutateContinuation(record: Continuation, command: Record<string,
       const reason = text(command.reason, 64);
       if (!["owner_request", "ambiguous_side_effect"].includes(reason)) invalid("owner cannot open this decision reason");
       const question = escalationQuestion(command.question);
-      openDecision(next, reason, { kind: scope.kind, ...(scope.id !== undefined && { id: id(scope.id) }) }, now, opId, question);
+      if (command.choices !== undefined && reason !== "owner_request") invalid("choices require reason owner_request");
+      const choices = command.choices === undefined ? undefined : decisionChoices(command.choices);
+      openDecision(next, reason, { kind: scope.kind, ...(scope.id !== undefined && { id: id(scope.id) }) }, now, opId, question, choices);
       break;
     }
     case "set-state": {
@@ -683,7 +806,7 @@ export function mutateContinuation(record: Continuation, command: Record<string,
   if (next.autonomy && (["approach", "recover", "assess"].includes(verb) || (verb === "decide" && command.action === "extend" && !duplicate))) {
     delete next.wake.keys["dead:complete"];
   }
-  const reconciled = (verb === "finish" || verb === "decide" || verb === "set-state" || verb === "complete")
+  const reconciled = (verb === "finish" || verb === "consume" || verb === "recover" || verb === "decide" || verb === "set-state" || verb === "complete")
     && supersedeNoProgress(next, now, record);
   const semanticChange = JSON.stringify(next) !== JSON.stringify(record);
   if (semanticChange) next.revision = Math.max(next.revision, record.revision + 1);
@@ -697,7 +820,8 @@ export function mutateContinuation(record: Continuation, command: Record<string,
   const admission = ["approach", "recover", "add", "escalate"].includes(verb)
     || (verb === "finish" && command.ref !== undefined) || (verb === "report" && command.resultRef !== undefined);
   checkCapacity(next, admission);
-  if (terminal || reconciled || next.autonomy) fitResolvedHistory(next);
+  if (answer) fitResolvedHistory(next, command.decisionId);
+  else if (terminal || reconciled || next.autonomy || (verb === "decide" && (command.action === "acknowledge" || command.action === "pause"))) fitResolvedHistory(next);
   else if (Buffer.byteLength(JSON.stringify(next)) > 64 * 1024) conflict("record exceeds 64 KiB");
   Object.assign(record, next);
   return structuredClone(result);

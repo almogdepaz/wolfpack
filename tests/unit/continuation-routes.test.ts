@@ -1,8 +1,9 @@
 import { afterEach, expect, test } from "bun:test";
 import { createServer, type Server } from "node:http";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { openDecision } from "../../src/continuation/domain.js";
 import { ContinuationGateway } from "../../src/continuation/gateway.js";
 import { ContinuationStore } from "../../src/continuation/store.js";
 import { createContinuationRoutes } from "../../src/server/continuation-routes.js";
@@ -50,10 +51,115 @@ test("dashboard and session status expose decision summaries without evaluating 
   } finally { await context.close(); }
 });
 
+test("Keep for later only edits an already reviewed transition on its owning server", async () => {
+  process.env.WOLFPACK_TEST = "1";
+  const { createServerContext } = await import("../../src/server/context.js");
+  const { createRoutes } = await import("../../src/server/routes.js");
+  const { MockBackend } = await import("../../src/server/mock-backend.js");
+  const root = mkdtempSync(join(tmpdir(), "later-")); roots.push(root);
+  const backend = new MockBackend();
+  const sessionId = Bun.randomUUIDv7();
+  Object.assign(await backend.createSession("reader", root, undefined, () => ({ agentCmd: "shell" })), { wolfpackSessionId: sessionId });
+  const context = createServerContext({ backend, observationCacheTtlMs: 60_000, startSupervisor: false, continuationRoot: join(root, "records"),
+    taskRoot: join(root, "tasks"), taskRelayRoot: join(root, "relay") });
+  try {
+    const routes = createRoutes(context);
+    const server = createServer((req, res) => { void routes[`${req.method} ${req.url}`]!(req, res); });
+    servers.push(server); await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address(); if (!address || typeof address === "string") throw new Error("no address");
+    const base = `http://127.0.0.1:${address.port}/api`;
+    const read = async () => (await (await fetch(base + "/sessions")).json()).sessions[0];
+    const first = await read();
+    expect(first.identity.wolfpackSessionId).toBe(sessionId);
+    const transitionSequence = first.runtimeState.transitionSequence;
+    const post = (fields: object) => fetch(base + "/agent-runtime-state/ack", { method: "POST",
+      headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId, transitionSequence, ...fields }) });
+    expect((await post({ keep: true })).ok).toBe(false);
+    expect((await read()).runtimeState.unseen).toBe(true);
+    expect((await post({})).ok).toBe(true);
+    expect((await read()).runtimeState.unseen).toBe(false);
+    expect((await post({ keep: true })).status).toBe(200);
+    expect((await read()).runtimeState.laterSequence).toBe(transitionSequence);
+    for (const body of [{ sessionId: "reader" }, { sessionId: Bun.randomUUIDv7() }, { transitionSequence: transitionSequence + 1 },
+      { keep: null }, { extra: 1 }]) expect((await post({ keep: false, ...body })).ok).toBe(false);
+    expect((await read()).runtimeState.laterSequence).toBe(transitionSequence);
+    expect((await post({ keep: false })).status).toBe(200);
+    expect((await read()).runtimeState.laterSequence).toBeUndefined();
+  } finally { await context.close(); }
+});
+
+test("View report serves only the exact recorded text under current roots without changing the Plan", async () => {
+  const root = mkdtempSync(join(tmpdir(), "report-owner-")), childRoot = mkdtempSync(join(tmpdir(), "report-child-"));
+  roots.push(root, childRoot);
+  const owner = Bun.randomUUIDv7(), child = Bun.randomUUIDv7();
+  const sessions = new Map([[owner, root], [child, childRoot]]);
+  const gateway = new ContinuationGateway({ store: new ContinuationStore(join(root, "records")),
+    session: id => sessions.has(id) ? { sessionId: id, projectPath: sessions.get(id)!, alive: true } : undefined });
+  const routes = createContinuationRoutes({ continuationGateway: gateway });
+  const server = createServer((req, res) => {
+    const route = routes["GET /api/continuations/v1/artifact"];
+    if (route) void route(req, res);
+    else { res.writeHead(404); res.end(); }
+  });
+  servers.push(server);
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address(); if (!address || typeof address === "string") throw new Error("no address");
+  const base = `http://127.0.0.1:${address.port}/api/continuations/v1/artifact?`;
+  const contents = "\uFEFF# 🐺\r\n<script>alert(1)</script>  \n";
+  const resultRef = join(childRoot, "private.md");
+  writeFileSync(resultRef, contents);
+  const { record: { id } } = await gateway.execute("create", { callerSession: owner, goal: "review", opId: Bun.randomUUIDv7(),
+    items: [{ id: "review", childSessionId: child }, { id: "empty" }] });
+  const report = { id, itemId: "review", status: "completed", callerSession: child, resultRef };
+  const { record } = await gateway.execute("report", { ...report, opId: Bun.randomUUIDv7() });
+  const digest = record.items[0]!.outcome!.digest!;
+  const params = { id, owner, itemId: "review", revision: String(record.revision), status: "completed", digest };
+  const get = (override = {}, extra = "") => fetch(base + new URLSearchParams({ ...params, ...override }) + extra);
+  const success = await get();
+  expect(success.status).toBe(200);
+  expect(success.headers.get("content-type")).toMatch(/^text\/plain/i);
+  expect(success.headers.get("cache-control")).toBe("no-store");
+  expect(success.headers.get("x-content-type-options")).toBe("nosniff");
+  expect(Buffer.from(await success.arrayBuffer())).toEqual(Buffer.from(contents));
+  async function denied(override = {}, extra = "") {
+    const response = await get(override, extra);
+    expect(response.ok).toBe(false);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    const body = await response.text();
+    expect(body).not.toContain("private.md");
+    expect(body).not.toContain("script>");
+  }
+  for (const change of [{ id: Bun.randomUUIDv7() }, { owner: child }, { itemId: "empty" }, { digest: "0".repeat(64) },
+    { status: "failed" }, { revision: "0" }, { resultRef }, { reportIndex: "0" }]) await denied(change);
+  await denied({}, "&itemId=review");
+  sessions.set(child, root);
+  await denied();
+  sessions.set(child, childRoot);
+  writeFileSync(resultRef, contents.replace("1", "2"));
+  await denied();
+  unlinkSync(resultRef);
+  await denied();
+  const copy = join(childRoot, "copy");
+  writeFileSync(copy, contents);
+  symlinkSync(copy, resultRef);
+  await denied();
+  expect((await gateway.get(id)).record).toEqual(record);
+  await expect(gateway.execute("report", { ...report, status: "failed", resultRef: copy, opId: Bun.randomUUIDv7() }))
+    .rejects.toMatchObject({ code: "CONTINUATION_CONFLICTING_OUTCOME" });
+  const conflict = (await gateway.get(id)).record;
+  const selected = { revision: String(conflict.revision), decisionId: conflict.decisions[0]!.id, reportIndex: "1", status: "failed" };
+  expect((await get(selected)).status).toBe(200);
+  await denied({ ...selected, reportIndex: "0" });
+  await denied({ ...selected, decisionId: Bun.randomUUIDv7() });
+  await gateway.execute("decide", { id, opId: Bun.randomUUIDv7(), decisionId: selected.decisionId, action: "clear" });
+  await denied({ ...selected, revision: String((await gateway.get(id)).record.revision) });
+});
+
 test("HTTP continuation routes preserve errors, caller identity and owner listing", async () => {
   const root = mkdtempSync(join(tmpdir(), "continuation-routes-")); roots.push(root);
   const owner = Bun.randomUUIDv7();
-  const gateway = new ContinuationGateway({ store: new ContinuationStore(root), session: id => id === owner ? { sessionId: id, projectPath: root, alive: true } : undefined });
+  const store = new ContinuationStore(root);
+  const gateway = new ContinuationGateway({ store, session: id => id === owner ? { sessionId: id, projectPath: root, alive: true } : undefined });
   const routes = createContinuationRoutes({ continuationGateway: gateway });
   const server = createServer((req, res) => { const route = routes[`${req.method} ${new URL(req.url!, "http://localhost").pathname}`]; if (route) void route(req, res); else { res.statusCode = 404; res.end(); } });
   servers.push(server);
@@ -74,6 +180,17 @@ test("HTTP continuation routes preserve errors, caller identity and owner listin
     expect(denied.status).toBe(403);
     expect((await denied.json()).error.code).toBe("CONTINUATION_CALLER_NOT_ALLOWED");
   }
+  const reminder = await store.transact(created.record.id, record =>
+    openDecision(record, "no_progress_after_wake", { kind: "record" }, new Date().toISOString(), Bun.randomUUIDv7()));
+  const ack = { id: created.record.id, decisionId: reminder.id, action: "acknowledge", opId: Bun.randomUUIDv7(), expectRevision: reminder.openedRevision };
+  expect((await post("decide", { ...ack, callerSession: owner })).status).toBe(403);
+  expect((await post("decide", { ...ack, expectRevision: created.record.revision })).status).toBe(409);
+  expect((await post("decide", ack)).status).toBe(200);
+  const saved = await new ContinuationStore(root).get(ack.id);
+  expect(saved.decisions[0]?.acknowledgedAt).toBeTruthy();
+  expect(saved.decisions[0]?.resolution).toBeUndefined();
+  expect((await (await post("decide", ack)).json()).record.revision).toBe(saved.revision);
+
   const abandoned = await post("set-state", { id: created.record.id, callerSession: owner, opId: Bun.randomUUIDv7(), state: "abandoned" });
   expect(abandoned.status).toBe(200);
   const id = Bun.randomUUIDv7(), scope = { id, gateId: "speed", approachId: "local" };

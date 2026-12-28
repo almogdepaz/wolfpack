@@ -53,31 +53,31 @@ describe("delegation descendant status", () => {
     const need = trustedSession("need", "needs-input", "child");
     const failed = trustedSession("failed", "failed", "child");
     const summarize = (...descendants: ReturnType<typeof trustedSession>[]) => projectDelegationSessions([parent, child, ...descendants])[0]!.childSummary;
-    expect(summarize(active, need, failed)).toEqual({ total: 1, status: "fail" });
-    expect(summarize(active, need)).toEqual({ total: 1, status: "need" });
-    expect(summarize(active)).toEqual({ total: 1, status: "work" });
-    expect(summarize()).toEqual({ total: 1, status: "idle" });
-    expect(projectDelegationSessions([parent, child, need])[1]!.childSummary).toEqual({ total: 1, status: "need" });
+    expect(summarize(active, need, failed)).toEqual({ total: 1, status: "fail", text: "1 needs you · 1 failed · 1 working · 1 done" });
+    expect(summarize(active, need)).toEqual({ total: 1, status: "need", text: "1 needs you · 1 working · 1 done" });
+    expect(summarize(active)).toEqual({ total: 1, status: "work", text: "1 working · 1 done" });
+    expect(summarize()).toEqual({ total: 1, status: "idle", text: "1 done" });
+    expect(projectDelegationSessions([parent, child, need])[1]!.childSummary).toEqual({ total: 1, status: "need", text: "1 needs you" });
   });
 
   test("canonical freshness, authority, fallback output and unknown liveness govern status", () => {
     const parent = trustedSession("parent", "done");
     const child = trustedSession("child", "failed", "parent");
     const status = (runtimeState: typeof child.runtimeState, triage = "idle") => projectDelegationSessions([parent, { ...child, runtimeState, triage }])[0]!.childSummary;
-    expect(status({ ...child.runtimeState, stale: true })).toEqual({ total: 1, status: "idle" });
-    expect(status({ ...child.runtimeState, authority: "fallback" })).toEqual({ total: 1, status: "idle" });
-    expect(status({ ...child.runtimeState, freshness: "stale" }, "running")).toEqual({ total: 1, status: "work" });
-    expect(status({ ...child.runtimeState, state: "output", authority: "fallback", source: "screen-fallback" })).toEqual({ total: 1, status: "work" });
-    expect(status({ ...child.runtimeState, state: "needs-input", authority: "program", source: "program-status" })).toEqual({ total: 1, status: "need" });
-    expect(status({ ...child.runtimeState, state: "unknown", authority: AGENT_STATUS_AUTHORITY.BROKER, source: "broker-liveness" })).toEqual({ total: 1, status: "unavailable" });
+    expect(status({ ...child.runtimeState, stale: true })).toEqual({ total: 1, status: "idle", text: "1 unavailable" });
+    expect(status({ ...child.runtimeState, authority: "fallback" })).toEqual({ total: 1, status: "idle", text: "1 idle" });
+    expect(status({ ...child.runtimeState, freshness: "stale" }, "running")).toEqual({ total: 1, status: "work", text: "1 working" });
+    expect(status({ ...child.runtimeState, state: "output", authority: "fallback", source: "screen-fallback" })).toEqual({ total: 1, status: "work", text: "1 working" });
+    expect(status({ ...child.runtimeState, state: "needs-input", authority: "program", source: "program-status" })).toEqual({ total: 1, status: "need", text: "1 needs you" });
+    expect(status({ ...child.runtimeState, state: "unknown", authority: AGENT_STATUS_AUTHORITY.BROKER, source: "broker-liveness" })).toEqual({ total: 1, status: "unavailable", text: "1 unavailable" });
   });
 
   test("unknown is neutral without masking a known actionable descendant", () => {
     const parent = trustedSession("parent", "done");
     const unknown = { ...trustedSession("unknown", "unknown", "parent"), runtimeState: { state: "unknown", authority: AGENT_STATUS_AUTHORITY.BROKER, source: "broker-liveness" } };
     const idle = trustedSession("idle", "done", "parent");
-    expect(projectDelegationSessions([parent, unknown, idle])[0]!.childSummary).toEqual({ total: 2, status: "unavailable" });
-    expect(projectDelegationSessions([parent, unknown, trustedSession("active", "working", "parent")])[0]!.childSummary).toEqual({ total: 2, status: "work" });
+    expect(projectDelegationSessions([parent, unknown, idle])[0]!.childSummary).toEqual({ total: 2, status: "unavailable", text: "1 done · 1 unavailable" });
+    expect(projectDelegationSessions([parent, unknown, trustedSession("active", "working", "parent")])[0]!.childSummary).toEqual({ total: 2, status: "work", text: "1 working · 1 unavailable" });
   });
 
   test("removal and reparenting recompute status; missing UUID parents never link by name", () => {
@@ -126,7 +126,7 @@ describe("delegation session projection", () => {
       "solo",
     ]);
     expect(rows.map(row => row.role)).toEqual(["root", "child", "child", "child", "root"]);
-    expect(rows[0]?.childSummary).toEqual({ total: 3, status: "idle" });
+    expect(rows[0]?.childSummary).toEqual({ total: 3, status: "idle", text: "3 idle" });
     expect(delegationChildSummaryText(rows[0]!.childSummary!)).toBe("3 children");
   });
 
@@ -157,8 +157,8 @@ describe("delegation session projection", () => {
       { name: "orphan-a", role: "orphan" },
       { name: "orphan-a-child", role: "child" },
     ]);
-    expect(rows[0]?.childSummary).toEqual({ total: 1, status: "idle" });
-    expect(rows[2]?.childSummary).toEqual({ total: 1, status: "idle" });
+    expect(rows[0]?.childSummary).toEqual({ total: 1, status: "idle", text: "1 idle" });
+    expect(rows[2]?.childSummary).toEqual({ total: 1, status: "idle", text: "1 idle" });
   });
 
   test("does not trust raw runtime state in child summaries", () => {
@@ -171,7 +171,7 @@ describe("delegation session projection", () => {
       session("done-seen", "child-5", { parentId: "parent-id", parentName: "parent", state: AGENT_STATUS_STATE.DONE, unseen: false }),
     ]);
 
-    expect(rows[0]?.childSummary).toEqual({ total: 5, status: "idle" });
+    expect(rows[0]?.childSummary).toEqual({ total: 5, status: "idle", text: "5 idle" });
     expect(delegationChildSummaryText(rows[0]!.childSummary!)).toBe("5 children");
   });
 
@@ -185,7 +185,7 @@ describe("delegation session projection", () => {
 
     const rows = projectDelegationSessions([parent, child]);
 
-    expect(rows[0]?.childSummary).toEqual({ total: 1, status: "idle" });
+    expect(rows[0]?.childSummary).toEqual({ total: 1, status: "idle", text: "1 idle" });
     expect(delegationChildSummaryText(rows[0]!.childSummary!)).toBe("1 child");
   });
 

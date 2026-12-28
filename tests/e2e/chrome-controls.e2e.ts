@@ -74,7 +74,8 @@ test("single terminal retains global navigation and confirmed row Stop", async (
   await page.screenshot({ path: info.outputPath(`single-terminal-${width}.png`) });
   await expect(page.locator("#terminal-chrome")).toHaveCount(0);
   const geometry = await page.locator("#terminal-view").evaluate(view => ({
-    viewTop: view.getBoundingClientRect().top,
+    // The desktop Inbox bar is the only chrome above the terminal.
+    viewTop: view.getBoundingClientRect().top + document.getElementById("inbox-bar")!.offsetHeight,
     terminalTop: document.getElementById("desktop-terminal-container")!.getBoundingClientRect().top,
   }));
   expect(geometry.terminalTop).toBeCloseTo(geometry.viewTop, 0);

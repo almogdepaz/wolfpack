@@ -167,30 +167,27 @@ test("desktop groups structured sub-agents directly under their parent", async (
 
   const cards = page.locator("#session-list .machine-group:not(.needs-you) .card");
   await expect(cards.locator(".card-name-text")).toHaveText(["wolfpack", "orphan-child", "unrelated"]);
-  await cards.getByRole("button", { name: "Expand 2 child agents; a descendant needs input", exact: true }).click();
-  await expect(cards).toHaveCount(5);
+  await cards.getByRole("button", { name: "Expand 2 child agents: 1 needs you · 1 idle", exact: true }).click();
+  await expect(cards).toHaveCount(4);
   await expect(page.locator("#session-list .needs-you .card-name-text")).toHaveText(["wolfpack-sub-agent"]);
   await expect.poll(() => cards.locator(".card-name").evaluateAll((names) =>
     names.map((name) => name.querySelector(".card-name-text")?.textContent),
   )).toEqual([
     "wolfpack", // its waiting descendant pulls the whole tree above working roots
-    "wolfpack-sub-agent",
     "wolfpack-sub-agent-2",
     "orphan-child",
     "unrelated",
   ]);
-  await expect(cards.locator(".harness-icon[data-harness=\"pi\"][aria-label=\"pi\"]")).toHaveCount(5);
-  await expect(cards.nth(0)).toContainText("2 agents");
+  await expect(page.locator('#session-list').locator(".harness-icon[data-harness=\"pi\"][aria-label=\"pi\"]")).toHaveCount(5);
+  await expect(cards.nth(0)).toContainText("1 needs you · 1 idle");
   await expect(cards.nth(0)).toHaveClass(/delegation-parent-card/);
   await expect(cards.nth(1)).toHaveClass(/sub-session-card/);
   await expect(cards.nth(1)).toHaveAttribute("data-parent-session", "wolfpack");
   await expect(cards.nth(1)).not.toContainText("parent: wolfpack");
   await expect(cards.nth(1).locator(".delegation-parent-link")).toHaveCount(0);
-  await expect(cards.nth(2)).toHaveClass(/sub-session-card/);
-  await expect(cards.nth(2)).toHaveAttribute("data-parent-session", "wolfpack");
-  await expect(cards.nth(3)).toHaveClass(/orphan-session-card/);
-  await expect(cards.nth(3)).toContainText("missing parent: gone <parent> & \"quoted\"");
-  await expect(cards.nth(3).locator("script")).toHaveCount(0);
+  await expect(cards.nth(2)).toHaveClass(/orphan-session-card/);
+  await expect(cards.nth(2)).toContainText("missing parent: gone <parent> & \"quoted\"");
+  await expect(cards.nth(2).locator("script")).toHaveCount(0);
 
   await collapseInitialSessionMenu(page);
   const parentSidebarCard = page.locator("#sidebar-session-list .delegation-parent-card").first();
@@ -206,7 +203,7 @@ test("desktop groups structured sub-agents directly under their parent", async (
   await parentSidebarCard.locator(".delegation-sidebar-toggle").click();
 
   await expect(childSidebarCards).toHaveCount(0);
-  await expect(parentSidebarCard.locator(".delegation-sidebar-toggle")).toHaveAccessibleName("Expand 2 child agents; a descendant needs input");
+  await expect(parentSidebarCard.locator(".delegation-sidebar-toggle")).toHaveAccessibleName("Expand 2 child agents: 1 needs you · 1 idle");
   await expect(parentSidebarCard.locator(".delegation-sidebar-toggle")).toHaveText(/2 agents$/);
   await parentSidebarCard.locator(".delegation-sidebar-toggle").click();
   await expect(childSidebarCards).toHaveCount(2);
@@ -261,10 +258,9 @@ test("desktop opens and refreshes an ephemeral delegation grid without changing 
   await page.route("**/api/sessions", async (route) => {
     await route.fulfill({ contentType: "application/json", body: JSON.stringify({ sessions }) });
   });
-  await page.goto(srv.baseUrl);
-  let delegationSnapshotRequests = 0;
+  const snapshotSessionIds: (string | null)[] = [];
   await page.route("**/api/session-control/snapshot?**", async (route) => {
-    delegationSnapshotRequests++;
+    snapshotSessionIds.push(new URL(route.request().url()).searchParams.get("sessionId"));
     const sessionId = new URL(route.request().url()).searchParams.get("sessionId");
     expect(sessionId).toBe("attention-child-id");
     await route.fulfill({
@@ -281,6 +277,9 @@ test("desktop opens and refreshes an ephemeral delegation grid without changing 
       }),
     });
   });
+  await page.goto(srv.baseUrl);
+  // The Inbox pane reads one automatic preview. Count it apart from the explicit inspection below.
+  await expect.poll(() => snapshotSessionIds).toEqual(["attention-child-id"]);
   await openSessionFromUi(page, "manual-one");
   await expect.poll(() => sockets.has("manual-one")).toBe(true);
   await page.locator("#sidebar-hover-edge").dispatchEvent("mouseenter");
@@ -313,7 +312,7 @@ test("desktop opens and refreshes an ephemeral delegation grid without changing 
   await expect(sidebarCard("delegation-parent").locator(".grid-btn")).toHaveClass(/in-grid/);
   await expect(sidebarCard("attention-child")).toHaveCount(0);
   await expect(sidebarCard("idle-child")).toHaveCount(0);
-  await expect(sidebarCard("delegation-parent").locator(".delegation-sidebar-toggle")).toHaveAccessibleName("Expand 2 child agents; a descendant needs input");
+  await expect(sidebarCard("delegation-parent").locator(".delegation-sidebar-toggle")).toHaveAccessibleName("Expand 2 child agents: 1 needs you · 1 idle");
   await sidebarCard("delegation-parent").locator(".delegation-sidebar-toggle").click();
   await expect(sidebarCard("attention-child").locator(".grid-btn")).toHaveClass(/in-grid/);
   await expect(sidebarCard("idle-child").locator(".grid-btn")).toHaveClass(/in-grid/);
@@ -411,10 +410,11 @@ test("desktop opens and refreshes an ephemeral delegation grid without changing 
   const conflict = attentionCell.locator(".viewer-conflict-overlay");
   await expect(conflict).toBeVisible();
   const inspect = conflict.getByRole("button", { name: "Inspect attention-child", exact: true });
+  expect(snapshotSessionIds.splice(0)).toEqual(["attention-child-id"]);
   await inspect.click();
   const dialog = page.getByRole("dialog", { name: "Inspect attention-child", exact: true });
   await expect(dialog).toContainText("delegation conflict snapshot");
-  expect(delegationSnapshotRequests).toBe(1);
+  expect(snapshotSessionIds).toEqual(["attention-child-id"]);
   await dialog.getByRole("button", { name: "Close inspection", exact: true }).click();
   await expect(conflict).toBeVisible();
   await expect(inspect).toBeFocused();

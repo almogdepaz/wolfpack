@@ -12,6 +12,11 @@ test("schema publishes every continuation verb and digest authority", () => {
   for (const verb of [...Object.keys(CONTINUATION_MUTATION_FIELDS), "get", "list"]) {
     expect(schema.http[`continuation_${verb}`]?.route).toBe(`${verb === "get" || verb === "list" ? "GET" : "POST"} /api/continuations/v1/${verb}`);
   }
+  const artifact = schema.http.continuation_artifact!;
+  expect(artifact.route).toBe("GET /api/continuations/v1/artifact");
+  expect(artifact.request.required).toEqual(["id", "owner", "itemId", "revision", "digest", "status"]);
+  expect(artifact.request.properties).not.toHaveProperty("resultRef");
+  expect(schema.http.ackAgentRuntimeState!.request.properties.keep).toMatchObject({ type: "boolean" });
   expect(schema.http.continuation_escalate!.request.required).toContain("question");
   expect(schema.http.continuation_escalate!.request.properties.question).toMatchObject({ type: "string", maxLength: 280 });
   expect(schema.http.continuation_create!.request.properties).toHaveProperty("autonomy");
