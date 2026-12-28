@@ -1015,7 +1015,16 @@ test("a failed review acknowledgement leaves the update queued and does not atta
 });
 
 test("preview exposes the prompt above Next and preserves reading position on refresh", async ({ page }, info) => {
-  await page.setViewportSize(desktop(info) ? { width: 1280, height: 720 } : { width: 390, height: 844 });
+  await checkPreview(page, info, desktop(info) ? { width: 1280, height: 720 } : { width: 390, height: 844 });
+});
+
+test("preview exposes the prompt above Next when the desktop brief wraps", async ({ page }, info) => {
+  test.skip(!desktop(info), "desktop pane");
+  await checkPreview(page, info, { width: 1100, height: 680 });
+});
+
+async function checkPreview(page: Page, info: TestInfo, viewport: { width: number; height: number }) {
+  await page.setViewportSize(viewport);
   const f = await open(page, [session("base", "working")]);
   await page.route("**/api/session-control/snapshot?*", route => route.fulfill({ json: {
     session: "ask", sessionId: "id-ask", text: "build output\n".repeat(20) + "Allow edit? (y/n)",
@@ -1042,7 +1051,7 @@ test("preview exposes the prompt above Next and preserves reading position on re
   expect(await pre.evaluate(el => el.scrollTop)).toBe(12);
   expect(f.input).toEqual([]);
   expect(f.attaches).toEqual([]);
-});
+}
 
 test("a brief explains the request and only explicit review acknowledges a request, without attaching or sending", async ({ page }, info) => {
   const f = await open(page, [

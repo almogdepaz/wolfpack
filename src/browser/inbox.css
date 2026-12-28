@@ -148,6 +148,12 @@
 @media (min-width: 1100px) {
   #inbox-layout.with-detail { display: flex; flex: 1; min-height: 0; width: 100%; max-width: 1296px; margin: 0 auto; }
   body.sessions-expanded #sessions-view .with-detail #session-list { grid-template-columns: minmax(0, 1fr); align-content: start; padding-right: 24px; }
+  /* Let the preview shrink above Next when the request or controls wrap. */
+  #inbox-detail :is(.brief-body, .brief-rest):has(.brief-preview pre) {
+    display: flex; flex-direction: column; min-height: 0;
+  }
+  #inbox-detail .brief-preview:has(pre) { display: contents; }
+  #inbox-detail .brief-preview pre { min-height: 4lh; }
   #inbox-detail:not([hidden]) {
     display: flex; flex: none; flex-direction: column; width: clamp(380px, 36%, 460px); margin: 16px 48px 28px 0; min-height: 0;
     border: 1px solid var(--hairline-strong); border-radius: 14px; background: var(--surface-1); overflow: hidden;
