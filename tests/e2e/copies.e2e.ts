@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
 import { startTestServer, type TestServer } from "./helpers.ts";
 
@@ -588,6 +589,9 @@ test("Settings turns isolated copies on and off for this machine", async ({ page
   supported = false;
   await page.goto(`${server.baseUrl}/#settings-copies`);
   await expect(page.locator("#isolated-copies-status")).toHaveText("Needs a Linux machine.");
+  // The guide and its section exist in this repository.
+  const [file, section] = (await page.getByRole("link", { name: "When to use one" }).getAttribute("href"))!.split("/blob/main/")[1]!.split("#");
+  expect(readFileSync(file!, "utf8")).toContain(`## ${section!.replaceAll("-", " ")}\n`);
   await expect(toggle).toBeDisabled();
 });
 

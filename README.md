@@ -95,6 +95,7 @@ The multi-machine dashboard and desktop sidebar show only local sessions and cur
 
 - [installation and first success](docs/installation.md) — install Wolfpack and verify the first working URL.
 - [first session](docs/first-session.md) — create, use, and reopen a persistent browser terminal.
+- [isolated copies](docs/isolated-copies.md) — run Pi on the machine you use every day without giving it your files, logins or network, and review its work before your project changes (experimental, Linux host).
 - [phone, PWA, and notifications](docs/phone-pwa-notifications.md) — install the app route and recover mobile notification issues.
 - [troubleshooting](docs/troubleshooting.md) — recover from setup, service, broker, and remote-access failures.
 - [complete documentation router](docs/README.md) — choose canonical guides by audience and task.

@@ -22,6 +22,8 @@ Choose one of the listed projects, or select **Open a folder** to use an existin
 
 Retain or edit the proposed session name. Then choose an enabled installed agent. If no coding-agent CLI is available, choose **Shell**; setup enables it as the fallback.
 
+These sessions run as you and can read everything you can. To keep an agent away from the rest of the machine, a Linux host can also offer an [isolated copy](isolated-copies.md).
+
 ## 5. run a harmless command or task
 
 For **Shell**, run:

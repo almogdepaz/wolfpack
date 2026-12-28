@@ -8,6 +8,7 @@ Choose the audience and task that matches what you need. These links route to th
 
 - [Install and verify Wolfpack](installation.md) — choose an install path and confirm the first working URL.
 - [Create your first session](first-session.md) — open a project, start a session, and return to it later.
+- [Work in an isolated copy](isolated-copies.md) — keep Pi away from the rest of the machine it runs on, then review and apply its work (experimental, Linux host).
 - [Set up phone, PWA, and notifications](phone-pwa-notifications.md) — choose the verified phone route and recover common mobile states.
 - [Recover from common failures](troubleshooting.md) — find the canonical setup, service, broker, and remote-access checks.
 
