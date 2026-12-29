@@ -7,6 +7,7 @@ import type { TestServer } from "./helpers.ts";
 
 interface ListenerTerminal {
   open(container: HTMLElement): void;
+  focus(): void;
   write(bytes: string): void;
   dispose(): void;
 }
@@ -38,6 +39,33 @@ async function loadRenderer(page: Page, format: "esm" | "umd"): Promise<void> {
     await page.route("**/__listener_renderer__.js", (route) => route.fulfill({ body, contentType: "application/javascript" }));
   }
 }
+
+test("terminal startup and deferred focus cannot take a control back from the user", async ({ page }) => {
+  await loadRenderer(page, "umd");
+  const result = await page.evaluate(async () => {
+    const api = (window as unknown as { GhosttyWeb: ListenerApi }).GhosttyWeb;
+    await api.init();
+    const term = new api.Terminal({ ghostty: await api.Ghostty.load(), cols: 40, rows: 8, scrollback: 2000, cursorBlink: false });
+    const host = document.createElement("div"), button = document.createElement("button");
+    document.body.append(host, button);
+    try {
+      button.focus();
+      term.open(host);
+      const kept = document.activeElement === button;
+      term.focus();
+      const explicit = document.activeElement === host;
+      button.focus();
+      // Cross the task boundary where Ghostty used to repeat its focus request.
+      await new Promise(resolve => setTimeout(resolve, 0));
+      return { kept, explicit, stillFocused: document.activeElement === button };
+    } finally {
+      term.dispose();
+      host.remove();
+      button.remove();
+    }
+  });
+  expect(result).toEqual({ kept: true, explicit: true, stillFocused: true });
+});
 
 for (const format of ["esm", "umd"] as const) {
   for (const eventType of ["beforeinput", "wheel"] as const) {

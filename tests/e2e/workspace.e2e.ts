@@ -41,9 +41,9 @@ const elsewhere = (): Session[] => [
   session("digest", "done", { path: "/work/zoo", minutes: 30, line: "Digest sent" }),
 ];
 
-interface Fixture { local: Session[]; peer: Session[]; peerOnline: boolean; attaches: string[]; input: number; writes: { origin: string; path: string; body: Record<string, unknown> }[]; snapshots: string[]; planReads: number; revision: number }
+interface Fixture { local: Session[]; peer: Session[]; peerOnline: boolean; pending?: (() => void)[]; attaches: string[]; input: number; writes: { origin: string; path: string; body: Record<string, unknown> }[]; snapshots: string[]; planReads: number; revision: number }
 
-async function open(page: Page, local = standard(), peer = elsewhere()): Promise<Fixture> {
+async function open(page: Page, local = standard(), peer = elsewhere(), snapshot?: string): Promise<Fixture> {
   const f: Fixture = { local, peer, peerOnline: true, attaches: [], input: 0, writes: [], snapshots: [], planReads: 0, revision: 4 };
   page.on("request", request => {
     const url = new URL(request.url());
@@ -72,7 +72,7 @@ async function open(page: Page, local = standard(), peer = elsewhere()): Promise
   await page.route("**/api/session-control/snapshot?*", route => {
     const url = new URL(route.request().url()), id = url.searchParams.get("sessionId")!;
     f.snapshots.push(`${url.origin === PEER_ORIGIN ? "peer" : "local"}:${id}`);
-    return route.fulfill({ headers: cors, json: { session: id, sessionId: id, text: Array.from({ length: 80 }, (_, line) => `${id} line ${line}`).join("\n"),
+    return route.fulfill({ headers: cors, json: { session: id, sessionId: id, text: snapshot ?? Array.from({ length: 80 }, (_, line) => `${id} line ${line}`).join("\n"),
       capturedAt: new Date().toISOString(), cols: 80, rows: 24, truncated: false, freshness: "fresh" } });
   });
   await page.route("**/api/continuations/v1/get?*", route => {
@@ -93,7 +93,11 @@ async function open(page: Page, local = standard(), peer = elsewhere()): Promise
     if (data.type === "input") f.input++;
     if (data.type !== "attach") return;
     f.attaches.push(new URL(socket.url()).searchParams.get("session")!);
-    for (const type of ["attach_ack", "prefill_done", "pty_ready"]) socket.send(JSON.stringify({ type }));
+    const ready = () => {
+      for (const type of ["attach_ack", "prefill_done", "pty_ready"]) socket.send(JSON.stringify({ type }));
+    };
+    if (f.pending) f.pending.push(ready);
+    else ready();
   }));
   await page.goto(server.baseUrl);
   await expect(page.locator("#workspace h1")).toBeVisible();
@@ -253,6 +257,78 @@ test("a quiet project shows its work and results, and opens nothing by itself", 
   await expect(review(page)).toBeHidden();
   await expect(row(page, "lead")).toBeFocused();
   expect(f.writes).toEqual([]);
+});
+
+test("project tabs stay clear of New session at the narrow desktop breakpoint", async ({ page }, info) => {
+  test.skip(!desktop(info), "desktop tabs");
+  await page.setViewportSize({ width: 769, height: 750 });
+  await open(page, [session("lead", "working", { path: "/work/project-with-a-long-name" })], []);
+  const action = page.locator("#ws-head .ws-action");
+  const last = tab(page, "Activity");
+  await expect(last).toBeVisible();
+  const a = (await action.boundingBox())!, b = (await last.boundingBox())!;
+  expect(b.x + b.width <= a.x || b.y >= a.y + a.height).toBe(true);
+  await last.click();
+  await expect(last).toHaveAttribute("aria-current", "page");
+});
+
+test("dark Workspace separates navigation, reading surface and grouped rows", async ({ page }, info) => {
+  await page.emulateMedia({ colorScheme: "dark" });
+  await open(page);
+  if (desktop(info)) await inbox(page).click();
+  const [rail, canvas, list] = await page.locator("#ws-rail, #ws-scroll, #ws-before > .ws-rows").evaluateAll(nodes => nodes.map(node => {
+    const css = getComputedStyle(node);
+    return { background: css.backgroundColor, edge: css.borderRightWidth };
+  }));
+  expect(list!.edge).toBe("1px");
+  expect(new Set([rail!.background, canvas!.background, list!.background]).size).toBe(3);
+  expect([rail, canvas, list].map(panel => panel!.background)).not.toContain("rgba(0, 0, 0, 0)");
+});
+
+test("Workspace wraps snapshots without changing terminal text, focus, or session state", async ({ page }, info) => {
+  const phone = !desktop(info);
+  if (phone) await page.setViewportSize({ width: 320, height: 640 });
+  const text = `❯ Inspect the output\n$ bun test\n  ✓ <button>literal</button>\n• ${"unbroken".repeat(40)}\n${"row\n".repeat(10)}last prompt`;
+  const terminalText = "row\n".repeat(21) + text;
+  const f = await open(page, standard(), [], terminalText);
+  if (phone) await row(page, "Publish").click();
+  const cell = page.locator(".ws-cell").first();
+  for (const panel of [review(page), cell]) {
+    if (panel === cell) await tab(page, "Terminals").click();
+    const shown = panel === cell ? terminalText : "row\n" + text;
+    const output = panel.locator("pre[tabindex]").last();
+    const wrap = panel.getByRole("button", { name: "Wrap lines" });
+    await expect(output).toContainText("last prompt");
+    expect(await output.textContent()).toBe(shown);
+    await expect(output.locator("button")).toHaveCount(0);
+    await expect(wrap).toHaveAttribute("aria-pressed", "true");
+    await expect(output).toHaveCSS("white-space", "pre-wrap");
+    const horizontal = () => output.evaluate(node => node.scrollWidth - node.clientWidth);
+    const atBottom = () => output.evaluate(node => node.scrollHeight - node.clientHeight - node.scrollTop);
+    expect(await horizontal()).toBe(0);
+    expect(await atBottom()).toBeLessThan(2);
+    const reads = f.snapshots.length;
+    await wrap.press("Space");
+    await expect(wrap).toBeFocused();
+    await expect(wrap).toHaveAttribute("aria-pressed", "false");
+    expect(await horizontal()).toBeGreaterThan(0);
+    expect(await output.textContent()).toBe(shown);
+    await wrap.press("Enter");
+    expect(await atBottom()).toBeLessThan(2);
+    expect(await horizontal()).toBe(0);
+    expect(f.snapshots).toHaveLength(reads);
+  }
+  if (phone) await expect(page.getByRole("button", { name: "Open terminal lead" })).toBeInViewport({ ratio: 1 });
+  const output = cell.locator("pre");
+  await cell.getByRole("button", { name: "Wrap lines" }).click();
+  await output.evaluate(node => { node.scrollTop = 30; node.scrollLeft = 60; });
+  expect(await output.evaluate(node => [node.scrollTop, node.scrollLeft])).toEqual([30, 60]);
+  await page.getByRole("button", { name: "Pin lead" }).click();
+  await expect(output).toHaveCSS("white-space", "pre");
+  expect(await output.evaluate(node => [node.scrollTop, node.scrollLeft])).toEqual([30, 60]);
+  expect(f.attaches).toEqual([]);
+  expect(f.writes).toEqual([]);
+  expect(f.input).toBe(0);
 });
 
 test("terminals follow the selection beside pinned ones, with bounded reads and an explicit open", async ({ page }, info) => {
@@ -598,6 +674,22 @@ test("stopping a project's last session leaves focus on the surviving project vi
   await page.locator("#app-dialog-confirm").click();
   await expect(page.locator("#ws-before .ws-calm")).toContainText("No live sessions");
   await expect(title(page)).toBeFocused();
+});
+
+test("late grid reveal leaves keyboard focus and input with the Inbox button", async ({ page }, info) => {
+  test.skip(!desktop(info), "desktop terminal bar");
+  const f = await open(page);
+  f.pending = [];
+  await review(page).getByRole("button", { name: "Open terminal", exact: true }).click();
+  await expect.poll(() => f.pending?.length).toBe(3);
+  const home = page.locator("#inbox-home");
+  await home.focus();
+  await expect(home).toBeFocused();
+  for (const ready of f.pending) ready();
+  await expect(page.locator(".grid-cell.hydrated")).toHaveCount(3);
+  await expect(home).toBeFocused();
+  await page.keyboard.press("n");
+  expect(f.input).toBe(0);
 });
 
 test("shortcuts are off until chosen, never act while typing, and look without marking as seen", async ({ page }, info) => {

@@ -7,6 +7,7 @@ import type { InboxGroup, InboxSession, InboxTarget } from "./inbox-model";
 import { recordSection } from "./plan-progress";
 import { loadPreview } from "./screen-preview";
 import type { PreviewSlot } from "./screen-preview";
+import { atPrompt, formatSnapshot } from "./snapshot-view";
 import { sessionIdentityId, sessionParentReference } from "./session-reference";
 import { sessionSection } from "./session-triage";
 import { activityFeed, landingProject, planOwner, projectOf, projects, workSection } from "./workspace-model";
@@ -25,6 +26,7 @@ export interface ReviewActions {
 export interface Workspace {
   /** Reconcile. Tells whether the review is on screen, or undefined while the session list owns it. */
   place(): boolean | undefined;
+  formatSnapshot: typeof formatSnapshot;
   /** Review a session from the list. False while the list is its own view. */
   review(target: InboxTarget): boolean;
   /** The reader closed the review. False while the session list owns it. */
@@ -97,7 +99,7 @@ export function createWorkspace(host: InboxHost, surface: Surface, inbox: Review
   const painted = new WeakMap<Element, string>();
   /** Pins last for this visit. */
   const pins: InboxTarget[] = [];
-  const screens = new Map<string, PreviewSlot>();
+  const screens = new Map<string, PreviewSlot & { position?: ScrollToOptions }>();
   /** A pinned terminal keeps its name after its session is gone. */
   const names = new Map<string, string>();
 
@@ -374,29 +376,36 @@ export function createWorkspace(host: InboxHost, surface: Surface, inbox: Review
       // The project in the heading already places its own sessions.
       const elsewhere = session && owner !== project ? ` · ${owner?.name}${several() ? ` · ${group.machine.name}` : ""}` : "";
       const label = `aria-label="${pinned ? "Unpin" : "Pin"} ${escAttr(name)}"${!pinned && pins.length >= MAX_PINS ? ` disabled title="Unpin another terminal first"` : ""}`;
-      return `<section class="ws-cell" data-cell="${escAttr(key)}" aria-label="${escAttr(name)}"><div class="ws-cell-head"><div><strong>${esc(name)}</strong><small><span class="ws-state"></span>${esc(elsewhere)}</small></div>${
-        button("pin", pinned ? "Unpin" : "Pin", `${attributes(target)} ${label}`, "pin:" + key)}${
-        session ? button("open", "Open terminal", `${attributes(target)} aria-label="Open terminal ${escAttr(name)}"`, "open:" + key) : ""}</div>
-        <p class="ws-note"></p><pre tabindex="0" data-k="ws:screen:${escAttr(key)}" aria-label="Screen of ${escAttr(name)}"></pre></section>`;
+      const tools = `<div class="ws-tools">${button("pin", pinned ? "Unpin" : "Pin", `${attributes(target)} ${label}`, "pin:" + key)}${
+        session ? button("open", "Open terminal", `${attributes(target)} aria-label="Open terminal ${escAttr(name)}"`, "open:" + key) : ""}</div>`;
+      return `<section class="ws-cell" data-cell="${escAttr(key)}" aria-label="${escAttr(name)}"><div class="ws-cell-head"><div><strong>${esc(name)}</strong><small><span class="ws-state"></span>${esc(elsewhere)}</small></div>${phone.matches ? "" : tools}</div>
+        <p class="ws-note"></p><pre tabindex="0" data-k="ws:screen:${escAttr(key)}" aria-label="Screen of ${escAttr(name)}"></pre>${phone.matches ? tools : ""}</section>`;
     }).join("");
     return `<div class="ws-strip"><div role="group" aria-label="Terminals in ${escAttr(project.name)}">${chips}</div>${
-      targets.length > 1 && !phone.matches ? button("grid", "Open as grid", 'class="ws-action"') : ""}</div><div class="ws-cells" data-count="${targets.length}">${cells || '<p class="ws-calm">No terminal to show.</p>'}</div>`;
+      targets.length > 1 && !phone.matches ? button("grid", "Open as grid", 'class="ws-action"') : ""}</div><div class="ws-cells">${cells || '<p class="ws-calm">No terminal to show.</p>'}</div>`;
+  }
+
+  function readingPosition(output: HTMLElement): ScrollToOptions {
+    return { left: output.scrollLeft, top: atPrompt(output) ? undefined : output.scrollTop };
   }
 
   function fillScreens(): void {
     for (const cell of before.querySelectorAll<HTMLElement>(".ws-cell")) {
-      const preview = screens.get(cell.dataset.cell!)?.preview;
+      const slot = screens.get(cell.dataset.cell!);
+      const preview = slot?.preview;
       const [machine, sessionId] = JSON.parse(cell.dataset.cell!) as [string, string];
       const { session, status } = resolveTarget(host.groups(), { machine, sessionId });
       const text = preview?.text ?? session?.lastLine ?? "";
       const output = cell.querySelector("pre")!;
       write(cell.querySelector(".ws-state")!, session ? stateLabel(session) : status === "offline" ? "Machine not connected" : "Closed or replaced");
       write(cell.querySelector(".ws-note")!, preview?.note ?? "");
-      if (output.textContent === text) continue;
+      if (output.textContent === text && cell.querySelector(".snapshot-bar")) continue;
       // Follow new output, but leave a reader who scrolled back where they are.
-      const follow = !output.textContent || output.scrollTop + output.clientHeight >= output.scrollHeight - 8;
+      const position = slot?.position ?? readingPosition(output);
       output.textContent = text;
-      if (follow) output.scrollTop = output.scrollHeight;
+      formatSnapshot(output, preview);
+      output.scrollTo({ ...position, top: position.top ?? output.scrollHeight });
+      if (slot) slot.position = undefined;
     }
   }
 
@@ -504,6 +513,13 @@ export function createWorkspace(host: InboxHost, surface: Surface, inbox: Review
     const targets = tab === "terminals" ? watched(project, spot) : [];
     const [first, rest] = tab === "overview" ? overviewHtml(project, spot.target)
       : [tab === "terminals" ? terminalsHtml(project, spot, targets) : tab === "activity" ? activityHtml(project) : "", ""];
+    // Pinning or changing another session rebuilds the strip and its cells.
+    if (targets.length && painted.get(before) !== first) {
+      for (const cell of before.querySelectorAll<HTMLElement>(".ws-cell")) {
+        const slot = screens.get(cell.dataset.cell!);
+        if (slot) slot.position = readingPosition(cell.querySelector("pre")!);
+      }
+    }
     paint(before, first);
     paint(after, rest);
     readScreens(targets);
@@ -812,6 +828,9 @@ export function createWorkspace(host: InboxHost, surface: Surface, inbox: Review
   if (home()) el("ws-pane").append(pane.root);
   return {
     place, review,
+    formatSnapshot(output, preview) {
+      if (root.contains(output)) formatSnapshot(output, preview);
+    },
     close() {
       if (!home()) return false;
       const spot = route?.at === "project" ? spotOf(route.key) : null;

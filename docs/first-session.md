@@ -64,7 +64,7 @@ Choose **Recent changes** (the clock on a phone) for a timeline of the latest st
 The Inbox opens on **Projects**. A project is one exact folder on one machine. Subsessions stay with the project of the session that started them, also when they run in another worktree. The same folder name on two machines stays two projects.
 
 - **Overview** shows the open request first, then work in progress and results. If nothing needs you, it says so.
-- **Terminals** shows a read-only screen of the selected session. Pin up to three more to keep them beside it for this visit. These are snapshots, not live terminals. **Open terminal** and **Open as grid** attach to the real ones.
+- **Terminals** shows a read-only screen of the selected session. Pin up to three more to keep them beside it for this visit. These are snapshots, not live terminals. Turn off **Wrap** to see columns in their original spacing and scroll sideways. **Open terminal** and **Open as grid** attach to the real ones.
 - **Activity** lists the latest changes that Wolfpack observed in this project.
 - The Plan of the project is beside its review on a wide screen, and in a **Plan** tab on a smaller one.
 - Looking through projects, tabs and screens never marks an update as seen. Select a request or result in a list, or **Mark as seen** in its review, to do that.

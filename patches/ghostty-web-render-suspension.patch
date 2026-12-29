@@ -192,6 +192,15 @@
          fontSize: this.options.fontSize,
          fontFamily: this.options.fontFamily,
          cursorStyle: this.options.cursorStyle,
+@@ -2493,7 +2504,7 @@
+         E.preventDefault(), E.stopPropagation();
+         const C = (I = E.clipboardData) == null ? void 0 : I.getData("text");
+         C && this.paste(C);
+-      }), this.linkDetector = new v(this), this.linkDetector.registerProvider(new X(this)), this.linkDetector.registerProvider(new _(this)), A.addEventListener("mousedown", this.handleMouseDown, { capture: !0 }), A.addEventListener("mousemove", this.handleMouseMove), A.addEventListener("mouseleave", this.handleMouseLeave), A.addEventListener("click", this.handleClick), document.addEventListener("mouseup", this.handleMouseUp), A.addEventListener("wheel", this.handleWheel, { passive: !1, capture: !0 }), this.renderer.render(this.wasmTerm, !0, this.viewportY, this, this.scrollbarOpacity), this.startRenderLoop(), this.focus();
++      }), this.linkDetector = new v(this), this.linkDetector.registerProvider(new X(this)), this.linkDetector.registerProvider(new _(this)), A.addEventListener("mousedown", this.handleMouseDown, { capture: !0 }), A.addEventListener("mousemove", this.handleMouseMove), A.addEventListener("mouseleave", this.handleMouseLeave), A.addEventListener("click", this.handleClick), document.addEventListener("mouseup", this.handleMouseUp), A.addEventListener("wheel", this.handleWheel, { passive: !1, capture: !0 }), this.renderer.render(this.wasmTerm, !0, this.viewportY, this, this.scrollbarOpacity), this.startRenderLoop(), !this.options.disableStdin && document.activeElement === document.body && this.focus();
+     } catch (B) {
+       throw this.isOpen = !1, this.cleanupComponents(), new Error(`Failed to open terminal: ${B}`);
+     }
 @@ -2517,7 +2528,7 @@
      if (resizePending) this.wasmTerm.update(), this.wasmTerm.markClean();
      this.wasmTerm.write(A);
@@ -206,11 +215,13 @@
     */
    focus() {
 -    this.isOpen && this.element && (this.element.focus({ preventScroll: !0 }), setTimeout(() => {
-+    this.isOpen && !this.renderingSuspended && this.element && (this.element.focus({ preventScroll: !0 }), setTimeout(() => {
-       var A;
+-      var A;
 -      (A = this.element) == null || A.focus({ preventScroll: !0 });
-+      if (this.isOpen && !this.renderingSuspended) (A = this.element) == null || A.focus({ preventScroll: !0 });
-     }, 0));
+-    }, 0));
++    // Focus is synchronous. A queued retry can steal the user's next keystroke.
++    if (this.isOpen && !this.renderingSuspended && this.element) {
++      this.element.focus({ preventScroll: true });
++    }
    }
    /**
 @@ -2738,6 +2749,8 @@

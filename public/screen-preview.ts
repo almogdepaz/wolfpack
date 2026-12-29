@@ -39,7 +39,7 @@ export function loadPreview(
     current.stamp = stamp;
     current.text = result.text.trimEnd().split("\n").slice(-lines).join("\n");
     const captured = Date.parse(result.capturedAt);
-    current.note = Number.isFinite(captured) ? `Screen at ${new Date(captured).toLocaleTimeString()}, not live` : "Screen preview, not live";
+    current.note = Number.isFinite(captured) ? `Snapshot at ${new Date(captured).toLocaleTimeString()}, not live` : "Screen preview, not live";
   }).catch(() => {
     current.text = null;
     current.note = "Screen preview unavailable. Last known line:";

@@ -467,7 +467,8 @@ async function mountGridController(gs, cell, idx) {
     disableStdin: idx !== focusIndexForGridSession(gs),
     resetPty: gs._resetPty,
     prefillMode: TERMINAL_PREFILL_MODE.VIEWPORT,
-    shouldFocus: () => sessionsForGridSession(gs)[focusIndexForGridSession(gs)] === gs,
+    // Selection outlives keyboard focus. Reveal must not undo a move to another control.
+    shouldFocus: () => document.activeElement === document.body && sessionsForGridSession(gs)[focusIndexForGridSession(gs)] === gs,
     shouldReconnect: () => sessionsForGridSession(gs).includes(gs),
     canAcceptInput: () => !!(gs.controller && gs.controller.isConnected && sessionsForGridSession(gs)[focusIndexForGridSession(gs)] === gs),
     canSendResize: () => !!(gs.controller && gs.controller.isConnected),

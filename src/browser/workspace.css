@@ -15,7 +15,15 @@
 #workspace[data-view="loading"] .ws-loading { display: block; }
 
 /* ── Shared text and controls ── */
-#ws-main, #ws-rail, #ws-side { min-width: 0; min-height: 0; color: var(--text-2); font: 400 14px/1.45 var(--font-ui); }
+[data-home] #sessions-view, [data-home] #mobile-tab-bar {
+  --surface-1: #29313e; --surface-2: #354155; --surface-3: #404e63;
+  --text-1: #f5f7fc; --text-2: #dce2ed; --text-3: #bbc8dc; --text-muted: var(--text-3);
+  --hairline: #526177; --hairline-strong: #687a93; --attn: #ffcb78; --attn-fill: #473b2e;
+  --pick: #a5c9ff; --line: 1px solid var(--hairline); --panel: #303947; --selected: #344967;
+  --rail: #1b2029; background: var(--rail);
+}
+[data-home] #sessions-view #expanded-toolbar { background: inherit; border-bottom: var(--line); }
+#ws-main, #ws-rail, #ws-side { min-width: 0; min-height: 0; color: var(--text-2); font: 400 15px/1.45 var(--font-ui); }
 /* No specificity: the review keeps its own controls, and every rule below can override this. */
 :where(#workspace) button:where(:not(#inbox-detail *, .continuation-badge)) { border: 0; border-radius: 8px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 :where(#workspace) button:where(:disabled) { opacity: .45; cursor: default; }
@@ -24,11 +32,12 @@
 :where(#workspace) b { color: var(--attn); font-weight: 600; }
 :where(#workspace) small { font-size: 13px; }
 #workspace h1 { color: var(--text-1); font: 600 18px/1.3 var(--font-ui); letter-spacing: -.01em; outline: none; overflow-wrap: anywhere; }
-#workspace h2:not([data-k]) { color: var(--text-3); font: 500 13px/1.4 var(--font-ui); }
-.ws-action { flex: none; min-height: 34px; padding: 0 12px; border-radius: 8px; background: var(--surface-2); color: var(--text-1); font-weight: 500; font-size: 13px; }
-.ws-action:hover { background: var(--surface-3); }
+#workspace h2:not([data-k]) { font: 600 15px/1.4 var(--font-ui); }
+.ws-action, .ws-machines button, .ws-tools button, #workspace .ws-plan .continuation-badge {
+  flex: none; min-height: 36px; padding: 0 11px; border: var(--line); background: var(--surface-2); color: var(--text-1); font-size: 13px;
+}
 .ws-note, .ws-place { color: var(--text-3); font-size: 13px; }
-.ws-place { font-weight: 400; }
+.ws-place { float: right; margin-left: 6px; font-weight: 400; }
 .ws-calm { color: var(--text-1); font-size: 16px; }
 .ws-calm + .ws-action { margin-top: 14px; }
 .ws-dot { flex: none; box-sizing: border-box; width: 9px; height: 9px; border: 1.5px solid; border-radius: 50%; color: var(--text-5); }
@@ -40,53 +49,56 @@
 .ws-chevron { flex: none; width: 7px; height: 7px; margin: 0 4px 0 2px; border: solid var(--text-3); border-width: 1.5px 1.5px 0 0; transform: rotate(45deg); }
 [aria-expanded="true"] > .ws-chevron { transform: rotate(135deg); }
 .ws-fold { display: flex; align-items: center; gap: 10px; min-height: 32px; padding: 0 10px; border-radius: 7px; color: var(--text-3); font-size: 13px; }
-.ws-row:hover, .ws-fold:hover, .ws-project:hover, .ws-session:hover, .ws-inbox:hover, .ws-chip:hover, .ws-links button:hover { background: var(--surface-2); }
+.ws-row:hover, .ws-fold:hover, .ws-project:hover, .ws-session:hover, .ws-inbox:hover, .ws-chip:hover, .ws-links button:hover, .ws-action:hover, .ws-tools button:hover { background: var(--surface-3); }
 .ws-machines li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 10px; }
 .ws-machines small { display: block; color: var(--text-3); }
-.ws-machines button { flex: none; min-height: 34px; padding: 0 10px; border-radius: 8px; background: var(--surface-2); font-size: 13px; }
 
 /* ── Projects ── */
-#ws-rail { display: flex; flex-direction: column; border-right: 1px solid var(--hairline); background: rgba(0, 0, 0, .18); }
-#ws-nav { flex: 1; min-height: 0; overflow: auto; padding: 10px; }
+#ws-rail { display: flex; flex-direction: column; border-right: var(--line); background: var(--rail); }
+#ws-nav { flex: 1; overflow: auto; padding: 14px 12px; }
 #ws-nav > h2 { padding: 16px 10px 4px; }
-.ws-inbox, .ws-project { display: block; width: 100%; padding: 7px 10px; border-radius: 8px; }
-.ws-inbox > span, .ws-project > span { display: block; color: var(--text-1); font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ws-inbox > small, .ws-project > small { display: block; color: var(--text-3); }
-.ws-inbox[aria-current], .ws-project[aria-current] { background: var(--surface-3); }
-.ws-projects > li { margin-bottom: 4px; }
-.ws-tree { padding: 3px 0 0; }
-.ws-session { display: flex; align-items: center; gap: 9px; width: 100%; min-height: 30px; padding: 0 10px 0 14px; border-radius: 7px; font-size: 13px; }
+.ws-inbox, .ws-project { display: block; width: 100%; padding: 9px 10px; }
+.ws-inbox { display: flex; align-items: center; justify-content: space-between; background: var(--panel); border: var(--line); }
+.ws-inbox > span, .ws-project > span { display: block; color: var(--text-1); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ws-project > small { display: block; color: var(--text-3); }
+.ws-inbox[aria-current], .ws-project[aria-current] { background: var(--selected); box-shadow: inset 3px 0 var(--pick); }
+.ws-projects > li + li { border-top: 1px solid #394354; padding-top: 4px; margin-top: 4px; }
+.ws-tree { margin: 5px 0 10px 13px; padding-left: 8px; border-left: var(--line); }
+.ws-session { display: flex; align-items: center; gap: 9px; width: 100%; min-height: 34px; padding: 0 10px; font-size: 14px; }
 .ws-session > span:not(.visually-hidden) { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ws-session[aria-current] { background: var(--accent-tint); color: var(--text-1); }
-#ws-rail .ws-fold { width: 100%; padding-left: 16px; min-height: 28px; }
-#ws-rail .ws-rows { margin: 0; padding-left: 14px; }
+.ws-session[aria-current] { background: var(--selected); color: #cce0ff; }
+#ws-rail .ws-fold { width: 100%; }
+#ws-rail .ws-rows { padding-left: 12px; }
 .ws-links { flex: none; display: grid; grid-template-columns: 1fr 1fr; padding: 8px 10px; border-top: 1px solid var(--hairline); }
 .ws-links button { min-height: 32px; padding: 0 10px; border-radius: 7px; color: var(--text-3); font-size: 13px; }
 
 /* ── Project ── */
-#ws-main { display: grid; grid-template: "title tabs action" auto "place place place" auto "scroll scroll scroll" minmax(0, 1fr) / auto minmax(0, 1fr) auto; column-gap: 26px; }
+#ws-main { display: grid; grid-template: "title tabs action" auto "place place place" auto "scroll scroll scroll" minmax(0, 1fr) / auto minmax(0, 1fr) auto; column-gap: 22px; background: var(--surface-1); --pad: clamp(16px, 2vw, 30px); }
 #ws-head { display: contents; }
-#ws-head h1 { grid-area: title; align-self: center; padding-left: 32px; }
-#ws-head p { grid-area: place; padding: 0 32px 4px; overflow: hidden; color: var(--text-3); font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
-#ws-head .ws-action { grid-area: action; align-self: center; margin-right: 32px; }
-#ws-tabs { grid-area: tabs; display: flex; gap: 20px; }
+#ws-head h1 { grid-area: title; align-self: center; padding-left: var(--pad); max-width: 22ch; }
+#ws-head p { grid-area: place; padding: 0 var(--pad) 10px; overflow: hidden; color: var(--text-3); font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
+#ws-head .ws-action { grid-area: action; align-self: center; margin-right: var(--pad); }
+#ws-tabs { grid-area: tabs; display: flex; flex-wrap: wrap; gap: 0 16px; }
 #ws-tabs button { min-height: 52px; border-bottom: 2px solid transparent; border-radius: 0; color: var(--text-3); white-space: nowrap; }
 #ws-tabs button:hover { color: var(--text-1); }
-#ws-tabs button[aria-current] { border-color: var(--text-1); color: var(--text-1); font-weight: 550; }
-#ws-scroll { grid-area: scroll; overflow: auto; padding: 18px 32px 64px; }
-#ws-scroll > * { max-width: 700px; }
-.ws-title { margin-bottom: 18px; }
+#ws-tabs button[aria-current] { border-color: var(--pick); color: var(--pick); font-weight: 600; }
+#ws-scroll { grid-area: scroll; overflow: auto; padding: 18px var(--pad) 44px; background: #232a35; border-top: var(--line); }
+#ws-scroll > * { max-width: 780px; margin-inline: auto; }
+.ws-title { margin-bottom: 14px; }
 #workspace .ws-title h1 { font-size: 24px; letter-spacing: -.017em; }
 #ws-scroll :is(#ws-before, #ws-after) > h2 { margin: 26px 0 4px; }
 #ws-scroll #ws-before > :first-child { margin-top: 0; }
-.ws-rows { margin: 0 -12px; }
-.ws-row { display: flex; align-items: flex-start; gap: 11px; width: 100%; padding: 9px 12px; border-radius: 9px; }
+#ws-scroll .ws-rows { background: var(--panel); border: var(--line); border-radius: 12px; overflow: hidden; }
+#ws-scroll .ws-rows > li + li { border-top: var(--line); }
+#ws-scroll .ws-rows button:focus-visible { outline-offset: -3px; }
+.ws-row { display: flex; align-items: flex-start; gap: 11px; width: 100%; padding: 13px; border-radius: 0; }
+.ws-row:has([data-state=need]) { box-shadow: inset 3px 0 var(--attn); }
 .ws-row > .ws-dot { margin-top: 6px; }
 .ws-row > .ws-chevron { align-self: center; }
 .ws-child .ws-row { padding-left: 34px; }
 .ws-text { flex: 1; min-width: 0; }
 .ws-text > * { display: block; overflow-wrap: anywhere; }
-.ws-text strong { color: var(--text-1); font-weight: 550; }
+.ws-text strong { color: var(--text-1); font-weight: 600; font-size: 16px; }
 .ws-text > :not(strong) { color: var(--text-3); font-size: 13px; }
 .ws-line { overflow: hidden; color: var(--text-2) !important; text-overflow: ellipsis; white-space: nowrap; }
 .ws-line:empty { display: none; }
@@ -94,46 +106,36 @@
 .ws-event > time { width: 58px; }
 #ws-scroll .ws-fold { margin: 14px 0 2px -12px; }
 
-/* The review is the same surface as beside the session list. Here it is part of the page. */
-#ws-pane #inbox-detail:not([hidden]) { display: flex; flex-direction: column; width: auto; margin: 0 0 22px; border: 0; border-radius: 0; background: none; overflow: visible; }
-#ws-before:has(.ws-row) + * + #ws-pane #inbox-detail:not([hidden]) { margin-top: 8px; padding-top: 12px; border-top: 1px solid var(--hairline); }
-#ws-pane .brief-head { min-height: 0; padding: 0; border: 0; background: none; box-shadow: none; }
-#ws-pane .brief-close { border: 0; background: none; color: var(--text-3); }
-#ws-pane .brief-body { padding: 0; overflow: visible; }
-#ws-pane h2 { font-size: 22px; line-height: 1.3; letter-spacing: -.016em; }
-#ws-pane .brief-foot { padding: 14px 0 0; border: 0; }
-#ws-pane .brief-next { border: 0; background: none; margin: 0 -12px; width: calc(100% + 24px); }
+/* Hosted review. Keep the question and evidence together, separate from the work list. */
+#ws-pane #inbox-detail:not([hidden]) { display: flex; flex-direction: column; width: auto; margin: 12px 0 22px; border: var(--line); border-radius: 14px; background: var(--panel); overflow: hidden; }
+#ws-pane .brief-head { background: var(--surface-1); padding-block: 8px; }
+#ws-pane .brief-body { overflow: visible; }
+#ws-pane .continuation-card { background: var(--surface-1); border-color: var(--hairline-strong); border-left-color: var(--attn); }
+#ws-pane .continuation-primary { background: #365a51; color: #abffdb; border-color: #65b69a; }
 #ws-pane .brief-stop { display: block; margin-top: 20px; padding: 0; border: 0; background: none; color: var(--danger); font: 500 13px var(--font-ui); cursor: pointer; }
-#ws-pane .brief-next:hover { background: var(--surface-2); }
 
 /* ── Plan context ── */
-#ws-side { width: 336px; overflow: auto; padding: 14px 22px 32px; border-left: 1px solid var(--hairline); background: var(--surface-1); }
-.ws-plan > div:first-child { display: grid; gap: 4px; margin-bottom: 14px; }
+#ws-side { width: 336px; overflow: auto; padding: 20px 18px; border-left: var(--line); background: #252d3b; }
+.ws-plan > div:first-child { display: grid; gap: 6px; margin-bottom: 14px; padding-bottom: 16px; border-bottom: var(--line); overflow-wrap: anywhere; }
 .ws-plan > div:first-child p { color: var(--text-3); font-size: 13px; }
-#workspace .ws-plan > div:first-child h2 { color: var(--text-1); font: 600 15px/1.35 var(--font-ui); overflow-wrap: anywhere; }
-#workspace .ws-plan .continuation-badge { justify-self: start; min-height: 32px; margin: 4px 0 0; padding: 0 12px; border-radius: 8px; background: var(--surface-2); color: var(--text-1); font-size: 13px; }
-.ws-plan .continuation-record { padding: 0; border: 0; background: none; }
+#workspace .ws-plan h2 { color: var(--text-1); font-size: 18px; }
+#workspace .ws-plan .continuation-badge { justify-self: start; margin: 0; }
 .ws-plan .continuation-steps { max-height: none; }
+.ws-plan .continuation-steps li { padding-block: 11px; color: var(--text-2); font-size: 14px; border-top: var(--line); }
 
 /* ── Terminals ── */
 [data-page="project"] #ws-before:has(.ws-cells) { max-width: none; }
-.ws-strip { display: flex; align-items: flex-start; gap: 12px; margin: 0 -10px 12px; }
-.ws-strip > div { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: 2px; }
-.ws-chip { display: flex; align-items: center; gap: 8px; min-height: 34px; padding: 0 10px; border-radius: 8px; font-size: 13px; }
-.ws-chip[aria-current] { background: var(--surface-3); color: var(--text-1); }
-.ws-cells { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
-.ws-cells[data-count="1"] { grid-template-columns: minmax(0, 1fr); }
-.ws-cell { min-width: 0; border: 1px solid var(--hairline); border-radius: 12px; background: var(--bg-terminal); }
-.ws-cell-head { display: flex; align-items: center; gap: 4px; padding: 8px 8px 0 14px; }
-.ws-cell-head > div { flex: 1; min-width: 0; }
+.ws-strip { display: flex; gap: 12px; margin-bottom: 14px; align-items: flex-start; }
+.ws-strip > div { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.ws-chip { display: flex; flex: none; max-width: 100%; overflow-wrap: anywhere; align-items: center; gap: 8px; min-height: 34px; padding: 0 10px; background: var(--panel); border: var(--line); font-size: 14px; }
+.ws-chip[aria-current] { background: var(--selected); border-color: var(--pick); color: var(--text-1); }
+.ws-cells { display: grid; grid-template-columns: repeat(auto-fit, minmax(clamp(48%, 440px, 100%), 1fr)); gap: 16px; align-items: start; }
+.ws-cell-head, .ws-tools { display: flex; align-items: center; gap: 8px; }
+.ws-cell-head { padding: 14px; background: var(--surface-2); }
+.ws-cell-head > div:first-child { flex: 1; min-width: 0; }
 .ws-cell strong, .ws-cell small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ws-cell strong { color: var(--text-1); font-weight: 550; }
-.ws-cell small { color: var(--text-3); }
-.ws-cell-head button { flex: none; min-height: 32px; padding: 0 9px; border-radius: 7px; color: var(--text-1); font-size: 13px; }
-.ws-cell-head button:hover { background: var(--surface-3); }
-.ws-cell > .ws-note { padding: 0 14px; }
-.ws-cell pre { height: max(220px, calc(50dvh - 150px)); margin: 6px 0 0; padding: 8px 14px 14px; overflow: auto; color: var(--text-1); font: 12px/1.5 var(--font-mono); white-space: pre; touch-action: pan-x pan-y; }
-.ws-cells[data-count="1"] pre { height: max(260px, calc(100dvh - 300px)); }
+.ws-cell strong { color: var(--text-1); font-size: 17px; }
+.ws-tools [data-act=open] { flex: 1; background: #c0d8ff; color: #14263c; font-weight: 600; text-align: center; }
 
 /* ── Shortcuts ── */
 #ws-keys dl { margin: 14px 0; }
@@ -155,14 +157,11 @@
   #ws-rail, #ws-keys:not([open]) { display: none; }
   #inbox-projects { width: 44px; min-height: 44px; margin: -4px -12px -4px 0; padding: 0; border: 0; background: none; }
   #inbox-projects span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-  #ws-main { flex: 1; grid-template: "title action" auto "place place" auto "scroll scroll" minmax(0, 1fr) "tabs tabs" auto / minmax(0, 1fr) auto; column-gap: 8px; font-size: 15px; }
-  #workspace small, #workspace .ws-text > :not(strong), #workspace time, #workspace .ws-place, #workspace .ws-note { font-size: 14px; }
-  #ws-head h1 { padding: 8px 0 0 20px; }
-  #ws-head p { padding: 0 20px 8px; }
-  #ws-head .ws-action { min-height: 44px; margin: 4px 20px 0 0; }
-  #ws-scroll { padding: 8px 20px 32px; overscroll-behavior: contain; }
-  .ws-row { min-height: 56px; padding: 11px 12px; }
-  .ws-fold, .ws-chip, .ws-cell-head button, .ws-machines button { min-height: 44px; font-size: 14px; }
+  #ws-main { flex: 1; grid-template: "title action" auto "place place" auto "scroll scroll" minmax(0, 1fr) "tabs tabs" auto / minmax(0, 1fr) auto; column-gap: 8px; --pad: 14px; }
+  #workspace small, #workspace .ws-text > :not(strong), #workspace time, #workspace .ws-place { font-size: 14px; }
+  #ws-head .ws-action { margin-block: 4px 0; }
+  #ws-scroll { padding-block: 14px 32px; overscroll-behavior: contain; }
+  .ws-fold, .ws-chip, .ws-tools button, .ws-machines button, .ws-action { min-height: 44px; font-size: 14px; }
   .ws-title { min-height: 44px; padding-right: 52px; }
   #ws-scroll .ws-links { margin: 24px -12px 0; padding: 12px 0 0; }
   .ws-links button { min-height: 48px; padding: 0 12px; color: var(--text-2); font-size: 15px; }
@@ -176,20 +175,17 @@
   [data-page="list"] #inbox-layout { flex: 1; }
   /* A project replaces the app tabs with its own, in the same reach of the thumb. */
   [data-page="project"] body:has(#sessions-view.visible) #mobile-tab-bar { display: none; }
-  #ws-tabs { gap: 0; padding-bottom: env(safe-area-inset-bottom); border-top: 1px solid var(--hairline); background: var(--glass-bg); }
+  #ws-tabs { flex-wrap: nowrap; gap: 0; padding: 0 4px env(safe-area-inset-bottom); border-top: var(--line); }
   #ws-tabs:empty { display: none; }
   #ws-tabs button { flex: 1 1 auto; min-width: 0; min-height: 56px; padding: 0 4px; border: 0; border-top: 2px solid transparent; font-size: 13px; text-align: center; }
-  #ws-tabs button[aria-current] { color: var(--accent); border-color: var(--accent); }
   #ws-tabs .ws-back { color: var(--text-1); }
   .ws-back::before { content: "‹ "; }
-  .ws-cells { grid-template-columns: minmax(0, 1fr); }
-  #workspace .ws-cell pre { height: min(46dvh, 380px); }
-  .ws-strip > div { flex-wrap: nowrap; overflow-x: auto; touch-action: pan-x pan-y; }
-  .ws-chip { flex: none; }
+  .ws-strip > div { flex-wrap: nowrap; overflow-x: auto; }
+  .ws-tools { padding: 12px; border-top: var(--line); }
+  .ws-cell-head > div { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
   #ws-pane .brief-actions > * { flex: 1 1 auto; }
+  #ws-pane .brief-body { padding: 12px; }
 }
 @media (max-width: 360px) {
-  #ws-head h1, #ws-head p { padding-left: 14px; }
-  #ws-scroll { padding-inline: 14px; }
   #ws-tabs button { padding: 0 1px; font-size: 12px; }
 }

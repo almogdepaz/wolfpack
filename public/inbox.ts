@@ -194,7 +194,7 @@ export function createInbox(host: InboxHost): Inbox {
     const target = readTarget(control);
     items = attentionItems(host.groups());
     const item = items.find(candidate => sameTarget(candidate, target));
-    if (!item) { update(); announce("That request is no longer waiting."); return; }
+    if (!item) { update(); announce(note("answered")); return; }
     requests.visit(items, item);
     openTerminal(item, item.session.name);
   }
@@ -213,7 +213,7 @@ export function createInbox(host: InboxHost): Inbox {
 
   function show(view: Surface, target: InboxTarget, replace: boolean): void {
     const pinned = pin(target);
-    if (!pinned) { update(); announce("That session is no longer available."); return; }
+    if (!pinned) { update(); announce(note("closed")); return; }
     const previous = view.stack.at(-1);
     if (replace && previous && previous !== "recent") {
       // Leaving the initial selection counts for navigation, not acknowledgement.
@@ -248,7 +248,7 @@ export function createInbox(host: InboxHost): Inbox {
 
   function openBrief(target: InboxTarget, focusAfter: string): void {
     const pinned = pin(target);
-    if (!pinned) { update(); announce("That session is no longer available."); return; }
+    if (!pinned) { update(); announce(note("closed")); return; }
     const item = items.find(candidate => sameTarget(candidate, target));
     if (item) requests.seen(item, items);
     openSheet(pinned, focusAfter);
@@ -480,9 +480,9 @@ export function createInbox(host: InboxHost): Inbox {
     const offline = host.groups().filter(group => !group.online);
     const rows = observedChanges(host.groups()).map(change => {
       const facts = change.latest === null ? ["No time recorded"] : [
-        change.status === null ? "Status time not available" : `Status changed ${timeHtml(change.status)}`,
+        change.status === null ? note("status") : `Status changed ${timeHtml(change.status)}`,
         change.output !== null ? `Last output seen ${timeHtml(change.output)}`
-          : change.outputAvailable ? "Output time unavailable" : "Output time not available from this machine",
+          : change.outputAvailable ? note("output") : "Output time not available from this machine",
       ];
       return `<li>${button(`show:${change.machine}:${change.sessionId}`, "", `class="brief-link" ${targetAttributes(change)}`,
         `<strong class="recent-name">${esc(change.session.name)}</strong><small class="brief-kind" data-kind="${attentionKind(change.session) ?? "none"}">${
@@ -504,18 +504,22 @@ export function createInbox(host: InboxHost): Inbox {
     const adrift = view.adrift && (!active?.getClientRects().length || active === document.body || active === view.root);
     view.adrift = false;
     const html = !top ? [] : top === "recent" ? recentHtml(view) : briefHtml(view, top);
-    const focused = view.root.contains(document.activeElement) ? document.activeElement as HTMLElement : null;
+    const focused = view.root.contains(active) ? active as HTMLElement : null;
     const key = focused?.dataset.k ? `[data-k="${CSS.escape(focused.dataset.k)}"]` : ".continuation-badge";
-    const offset = view.displayed === view.preview ? view.body.querySelector(".brief-preview pre")?.scrollTop : undefined;
-    const screenChanged = html[2] !== view.html[2];
+    const screen = () => view.body.querySelector<HTMLElement>(".brief-preview pre");
+    const changed = html[2] !== view.html[2];
+    const offset = changed && view.displayed === view.preview ? screen()?.scrollTop : undefined;
     for (const [index, part] of view.parts.entries()) if (html[index] !== view.html[index]) part.innerHTML = html[index] ?? "";
     view.html = html;
     view.displayed = view.preview?.text ? view.preview : undefined;
     if (view.shown !== top) view.body.scrollTop = 0;
     view.shown = top;
     // Start at the prompt, then leave the reader in control across status refreshes.
-    const screen = screenChanged && view.body.querySelector(".brief-preview pre");
-    if (screen) screen.scrollTop = offset ?? screen.scrollHeight;
+    const output = changed && screen();
+    if (output) {
+      workspace?.formatSnapshot(output, view.preview);
+      output.scrollTop = offset ?? output.scrollHeight;
+    }
     if (adrift) { focusTitle(view); return; }
     if (!focused || focused === view.root || focused.isConnected) return;
     const target = view.root.querySelector<HTMLElement>(key);
@@ -569,7 +573,7 @@ export function createInbox(host: InboxHost): Inbox {
       if (focused) home.focus({ preventScroll: true });
     }
     // A new UUID at the old name cannot use the attached terminal controller.
-    if (current && !session) now.textContent = "Session unavailable. Reopen from Inbox.";
+    if (current && !session) now.textContent = note("reopen");
     const following = current && !session ? null : requests.peek(items, current);
     next.hidden = !following;
     if (!following) return;
