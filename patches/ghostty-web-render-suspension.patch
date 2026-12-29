@@ -210,7 +210,7 @@
    }
    /**
     * Write data with newline
-@@ -2575,9 +2586,9 @@
+@@ -2575,10 +2586,10 @@
     * Focus terminal input
     */
    focus() {
@@ -224,6 +224,7 @@
 +    }
    }
    /**
+    * Blur terminal (remove focus)
 @@ -2738,6 +2749,8 @@
     * @param targetY Target viewport Y position (in lines, can be fractional)
     */

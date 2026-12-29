@@ -2,7 +2,7 @@
   "formatVersion": 1,
   "package": { "name": "ghostty-web", "version": "0.4.0" },
   "basePatchSha256": "5b5072963696f455368a5d5c7bff7b372e05706722de1b549747355374482873",
-  "patchSha256": "6ec593c2fd89e64bfff52c037ae1bac206244189420c5ab01275d1b5778f092e",
+  "patchSha256": "5c480b77940c7446c24079a0dac69101e7799b33de8009c671f89bff326a569b",
   "inputs": {
     "dist/ghostty-web.js": { "bytes": 690180, "sha256": "63f0122591d02a1a307162a7cc7edc1f0b75536bc1935ea234b3ef81168a974e" },
     "dist/index.d.ts": { "bytes": 56343, "sha256": "c145f0b435dba0351c6c20760eb85b9ec3aa23e1b0ec99ec035dc8948d3b5d5e" },
