@@ -228,12 +228,13 @@ test("Tree opens a newly created parent with its own Plan and no automatic worke
     body: { project: "app", cmd: "shell", sessionName: "fresh" } }]);
 });
 
-test("Tree returns to the parent picker, including after reload", async ({ page }, info) => {
+test("Tree returns to Workspaces, including after reload", async ({ page }, info) => {
   const f = await openTree(page, standard(), []);
   await startParent(page, "lead").click();
   await expect(page.locator("#desktop-terminal-container.hydrated canvas")).toBeVisible();
   if (!desktop(info)) await page.locator("#tree-nav").click();
-  await page.locator("#tree-projects").getByRole("button", { name: "All parents" }).click();
+  await page.getByRole("navigation", { name: "Projects and workspaces" }).getByRole("button", { name: "All workspaces" }).click();
+  await expect(page.getByRole("region", { name: "Workspaces" }).getByRole("heading", { name: "Workspaces", exact: true })).toBeVisible();
   await expect(page.locator("#tree-resume")).toBeVisible();
   await expect.poll(() => page.evaluate(() => !!history.state?.wolfpackTerminal)).toBe(false);
   await page.reload();
@@ -318,7 +319,7 @@ test("Tree exposes search, overview and All sessions without attaching", async (
   await page.locator('#session-list [data-session="lead"].card-open').first().click();
   await expect(question(page, "Publish")).toBeVisible();
   if (!desktop(info)) await page.locator("#ws-tabs .ws-back").click();
-  await page.locator(".tree-return").click();
+  await page.getByRole("button", { name: "Workspaces", exact: true }).click();
   await expect(page.locator("#tree-start")).toBeVisible();
   await page.locator("#tree-start [data-act=sessions]").click();
   await expect(page.locator("#session-list")).toBeVisible();

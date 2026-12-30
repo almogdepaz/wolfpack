@@ -176,9 +176,9 @@
       </div>
       <div id="dashboard-search-status" class="session-search-status" role="status"></div>
       <div id="workspace" data-view="loading">
-        <section id="tree-start" class="tree-ui" aria-label="Parent terminals" hidden>
+        <section id="tree-start" class="tree-ui" aria-labelledby="tree-heading" hidden>
           <div>
-            <h2 tabindex="-1">Parent terminals</h2>
+            <h2 id="tree-heading" tabindex="-1">Workspaces</h2>
             <button id="tree-resume" type="button" hidden></button>
             <div id="tree-parents" class="tree-list"></div>
             <div class="tree-actions">
@@ -190,7 +190,7 @@
           </div>
         </section>
         <nav id="ws-rail" aria-label="Projects">
-          <button type="button" class="tree-return" hidden>Parent terminals</button>
+          <button type="button" class="tree-return" hidden>Workspaces</button>
           <div id="ws-nav"></div>
           <div class="ws-links">
             <button type="button" data-action="new-session">New session…</button>
@@ -625,7 +625,7 @@
       </aside>
       <dialog id="tree-switcher" class="tree-ui" aria-label="Switch parent">
         <form method="dialog"><button type="submit" aria-label="Close projects">×</button></form>
-        <nav id="tree-projects" class="tree-ui tree-list" aria-label="Projects and parent terminals"></nav>
+        <nav id="tree-projects" class="tree-ui tree-list" aria-label="Projects and workspaces"></nav>
       </dialog>
     </div>
 

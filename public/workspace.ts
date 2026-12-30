@@ -571,7 +571,7 @@ export function createWorkspace(host: InboxHost, surface: Surface, inbox: Review
   host.importBundle<typeof import("./tree")>("tree").then(module => {
     tree = module.createTree(host, inbox, { updatePlan, loadPreview, formatSnapshot, readingPosition, newSessionHere });
   }).catch(error => {
-    console.error("Could not load parent terminals", error);
+    console.error("Could not load workspaces", error);
     tree = null; // Project overview remains usable.
   }).finally(pane.update);
 

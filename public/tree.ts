@@ -244,7 +244,7 @@ export function createTree(host: InboxHost, inbox: ReviewActions, shared: Shared
       el("tree-title").textContent = el("tree-title").title = title;
       const mount = phone.matches ? picker : rail;
       if (nav.parentElement !== mount) { picker.close(); mount.append(nav); }
-      paint(nav, projectList(groups, false) + `<div class="tree-actions"><button type="button" data-tree="leave">All parents</button>${
+      paint(nav, projectList(groups, false) + `<div class="tree-actions"><button type="button" data-tree="leave">All workspaces</button>${
         button("new", "", `New session in ${esc(project.name)}…`, targetAttrs(project.machine, active.id))}</div>`);
     }
     renderPanel();
