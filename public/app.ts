@@ -623,9 +623,7 @@ async function createTerminalInstance({ fontSize, scrollback, cursorBlink = true
     lineHeight: tp.lineHeight,
     fontFamily: termFontFamily,
     ...(isolatedGhostty ? { ghostty: isolatedGhostty } : {}),
-    theme: document.body.classList.contains("tree-active")
-      ? { ...WOLFPACK_TERMINAL_THEME, background: "#24282c", foreground: "#e9eeee", brightBlack: "#b0bbc4" }
-      : WOLFPACK_TERMINAL_THEME,
+    theme: WOLFPACK_TERMINAL_THEME,
     scrollback,
   });
   __wfTraceEvent(trace, "terminal.instance.created", { isolatedGhostty: !!isolatedGhostty, prewarmed: usedPrewarmedGhostty });

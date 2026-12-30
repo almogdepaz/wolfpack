@@ -2933,11 +2933,11 @@ body > header { height: 52px; min-height: 52px; }
 .snapshot-bar { display: flex; align-items: center; gap: 8px; padding: 4px 12px; border-block: var(--line); }
 .snapshot-bar p { flex: 1; overflow-wrap: anywhere; }
 .ws-cell pre { max-height: 55dvh; }
-.snapshot-bar .snapshot-wrap { background: none; flex: none; min-height: 34px; padding: 0 9px; color: var(--pick); cursor: pointer; font: 500 13px var(--font-ui); border: 0; border-radius: 7px; }
-.snapshot-bar .snapshot-wrap[aria-pressed=true] { background: var(--selected); }
-.snapshot-wrap:hover { outline: 1px solid var(--pick); }
+.snapshot-bar .snapshot-wrap { background: none; flex: none; min-height: 34px; padding: 0 9px; color: var(--accent); cursor: pointer; font: 500 13px var(--font-ui); border: 0; border-radius: 7px; }
+.snapshot-bar .snapshot-wrap[aria-pressed=true] { background: var(--accent-tint); }
+.snapshot-wrap:hover { outline: 1px solid var(--accent); }
 .ws-cell pre, #ws-pane .brief-preview pre {
-  margin: 0; padding: 16px; border: 0; border-radius: 0; overflow: auto; background: #171d27; color: #dce6f7;
+  margin: 0; padding: 16px; border: 0; border-radius: 0; overflow: auto; background: rgba(0,0,0,.35); color: var(--text-1);
   font: 14px/1.6 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; touch-action: pan-x pan-y;
 }
 #workspace pre.original, #ws-pane pre.original { white-space: pre; overflow-wrap: normal; }
@@ -2945,7 +2945,7 @@ body > header { height: 52px; min-height: 52px; }
 .snapshot-bar + pre:not(.original) {
   & .prompt { font: 600 16px/1.5 var(--font-ui); color: var(--text-1); }
   & .prose { font: 15px/1.55 var(--font-ui); }
-  & .command, & span span { color: var(--pick); }
+  & .command, & span span { color: var(--accent); }
   & span .check { color: var(--accent); }
 }
 @media (max-width: 768px) {
