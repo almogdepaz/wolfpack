@@ -53,8 +53,8 @@ You can work in as many copies at once as you like, with one Pi per copy. Each s
 
 1. **Start.** Check what will be copied. The page lists the uncommitted files it will include and those it leaves out (names that look like secrets, links, files over 16 MB). Ignored files are never included. Tick the skills Pi should have. **Committed history is copied as it is**, with any secret that is in it.
 2. **Work.** Pi can commit in the copy, but it has no remote, network or credentials. Locked packages are installed first (Bun, npm, pnpm and Yarn lockfiles), with scripts off.
-3. **Review.** A bar above the terminal and a link in the header lead to the review. After a longer turn you get one notification. Files that can run by themselves come first; that marking is a hint, not a complete list. If the page cannot show every changed line, it says so and does not offer Apply.
-4. **Apply.** Writes exactly the reviewed result as uncommitted edits: every file or none. It refuses if a touched file changed meanwhile. Nothing is committed or pushed, and no hooks run. You can go on and apply again; the next review shows only what is new.
+3. **Review.** When Pi stops, a bar above the terminal and a button in the header or sidebar say how many files changed. The review opens over the terminal, which stays connected; Escape or **Close** leaves everything as it is. After a longer turn you get one notification. Files that can run by themselves come first; that marking is a hint, not a complete list. If the page cannot show every changed line, it says so and does not offer Apply.
+4. **Apply.** Writes exactly the reviewed result as uncommitted edits: every file or none. It refuses if a touched file changed meanwhile. After Apply the panel closes and you are back with Pi. Nothing is committed or pushed, and no hooks run. You can go on and apply again; the next review shows only what is new.
 5. **Discard** stops Pi and any shell of the copy, then deletes it and the saved originals. It asks first.
 
 ## when Pi needs something from outside

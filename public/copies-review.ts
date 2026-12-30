@@ -49,8 +49,11 @@ function fileView(change: Change, section: string | undefined): HTMLElement {
       ...lines.map(({ kind, text }) => el("span", { className: kind === "at" ? "file" : kind, textContent: `${text}\n` })))] : []));
 }
 
+/** How the review ends when it is a panel over the terminal instead of a page of its own. */
+export interface Panel { readonly signal: AbortSignal; close(applied?: { files: number; place: string }): void }
+
 /** The screen a finished piece of work leads to: what changed, and one decision. */
-export async function showReview(page: HTMLElement, id: string): Promise<void> {
+export async function showReview(page: HTMLElement, id: string, panel?: Panel): Promise<void> {
   const state = el("span", { className: "state soft", role: "status" });
   const top = el("div");
   const request = el("div");
@@ -76,14 +79,17 @@ export async function showReview(page: HTMLElement, id: string): Promise<void> {
     });
     return node;
   };
+  const closeButton = act("Close", async () => panel?.close());
   const place = () => copy!.from ?? "this machine";
-  const discard = () => act("Discard", async () => { if (await discardCopy(copy!)) location.assign("/copies.html"); });
+  const discard = () => act("Discard", async () => { if (!await discardCopy(copy!)) return; if (panel) panel.close(); else location.assign("/copies.html"); });
 
   const drawTop = () => {
     const { session, project } = copy!;
-    top.replaceChildren(
-      el("div", { className: "top" }, el("a", session ? { href: sessionPath(session.name, session.id), textContent: "← Pi" } : { href: "/copies.html", textContent: "← Isolated copies" })),
-      el("h1", { textContent: project }));
+    // Redrawn at every round: keep the button that a keyboard may be on.
+    if (!panel || !top.childElementCount) top.replaceChildren(panel
+      ? el("div", { className: "top" }, el("h1", { textContent: project }), closeButton)
+      : el("div", { className: "top" }, el("a", session ? { href: sessionPath(session.name, session.id), textContent: "← Pi" } : { href: "/copies.html", textContent: "← Isolated copies" })),
+      ...(panel ? [] : [el("h1", { textContent: project })]));
     state.className = `state soft ${!session ? "" : session.working && !copy!.ask ? "working" : "waiting"}`;
     state.textContent = !session ? "Pi is not running" : copy!.ask ? "Pi waits for your answer" : session.working ? "Pi is still working" : "Pi is waiting for you";
   };
@@ -105,11 +111,13 @@ export async function showReview(page: HTMLElement, id: string): Promise<void> {
       ...(newer ? [act("Show the latest changes", load, possible ? "" : "main")] : []),
       ...(possible ? [act(`Apply ${files(changes.length)} to ${copy!.project}${copy!.from ? ` on ${copy!.from}` : ""}`, async () => {
         applying = true;
+        page.ariaBusy = "true";
         note.className = "soft";
         note.textContent = "Applying…";
         try {
           const reply = await call<{ applied?: number; originals?: string }>("/copies/apply", { id, digest }, copy!.from ?? "", LONG_MS);
           if (typeof reply.applied !== "number") throw new Error(`The answer was incomplete. Check the project on ${place()} before trying again.`);
+          if (panel) return panel.close({ files: reply.applied, place: place() });
           const done = `Applied ${files(reply.applied)} to ${copy!.project} on ${place()}, as uncommitted changes. Nothing was committed or pushed.`;
           // The approved result is no longer on offer, whatever the next request answers.
           shown = undefined;
@@ -118,7 +126,7 @@ export async function showReview(page: HTMLElement, id: string): Promise<void> {
             ...(reply.originals ? [el("p", { className: "soft", textContent: `Your files as they were before are saved on ${place()} in ${reply.originals}, until you discard this copy.` })] : []),
             el("p", {}, "You can keep working with Pi here. The next review shows only what is new.")));
           note.textContent = "";
-        } finally { applying = false; }
+        } finally { applying = false; page.ariaBusy = null; }
       }, "main")] : []),
       discard());
     if (newer && !applying) { note.className = "soft"; note.textContent = "Pi has worked since you opened this. You are looking at the earlier changes."; }
@@ -175,5 +183,7 @@ export async function showReview(page: HTMLElement, id: string): Promise<void> {
     fail(error);
     if (!copy) return;
   }
-  setInterval(() => { if (!document.hidden) follow().catch(() => { /* offline: the next round tries again */ }); }, REFRESH_MS);
+  const timer = setInterval(() => { if (!document.hidden) follow().catch(() => { /* offline: the next round tries again */ }); }, REFRESH_MS);
+  if (panel?.signal.aborted) clearInterval(timer);
+  panel?.signal.addEventListener("abort", () => clearInterval(timer));
 }

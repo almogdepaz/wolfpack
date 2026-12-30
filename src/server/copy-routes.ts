@@ -288,10 +288,12 @@ export function createCopyRoutes(ctx: Pick<ServerContext, "devDir"> & Partial<Pi
       if (req.headers["content-type"] !== PACKAGE_TYPE) return json(res, { error: "Invalid isolated copy request." }, 415);
       json(res, await receive(file => save(req, file)));
     }),
-    "POST /api/copies/review": command(["id"], async (body, res) => {
+    // `only: "count"` is for the link that leads here: whether there is anything to read.
+    "POST /api/copies/review": command(["id", "only"], async (body, res) => {
       const id = text(body.id);
       const copies = hosted();
       const { digest, changes, unsupported, base } = await copies.freeze(id);
+      if (body.only === "count") return json(res, { digest, count: changes.length + unsupported.length });
       const { text: diff, truncated: diffTruncated } = copies.diff(id, digest);
       json(res, {
         digest, unsupported, diff, diffTruncated, appliedBefore: base !== START,

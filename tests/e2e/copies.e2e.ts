@@ -268,9 +268,9 @@ test("the terminal app shows a Review link that turns green when Pi waits", asyn
   const link = page.locator("[data-copy-review]:visible").first();
   await expect(page.locator("[data-copy-review]:visible")).toHaveCount(0);
   copies = [{ id, project: "app", createdAt: 1, session: { name: "x", id: "s", working: true } }];
-  await expect(link).toHaveText("Pi is working", { timeout: 8000 });
+  await expect(link).toHaveAttribute("aria-label", "Pi is working", { timeout: 8000 });
   copies = [{ id, project: "app", createdAt: 1, session: { name: "x", id: "s", working: false } }];
-  await expect(link).toHaveText("Review", { timeout: 8000 });
+  await expect(link).toHaveAttribute("aria-label", "Review", { timeout: 8000 });
   await expect(link).toHaveClass(/waiting/);
   await expect(link).toHaveAttribute("href", `/copies.html?review=${id}`);
   expect(await page.locator("[data-copy-review]:visible").evaluateAll(nodes => nodes.some(node => {
@@ -278,6 +278,16 @@ test("the terminal app shows a Review link that turns green when Pi waits", asyn
     const at = document.elementFromPoint((left + right) / 2, (top + bottom) / 2);
     return left >= 0 && right <= innerWidth && at === node;
   }))).toBe(true);
+  // Whatever it says, a phone's page stays as wide as its screen.
+  await page.locator('#session-list [data-action="open-session"]').first().click();
+  for (const next of [{ session: { name: "x", id: "s", working: true } }, { session: { name: "x", id: "s", working: false } }, { shells: [{ name: "y", id: "z" }] }]) {
+    copies = [{ id, project: "app", createdAt: 1, ...next }, ...(next.shells ? [{ id: digest.slice(0, 36), project: "b", createdAt: 1, ...next }] : [])];
+    await page.waitForResponse("**/api/copies");
+    await page.waitForTimeout(100);
+    expect(await page.evaluate(() => innerWidth)).toBe(page.viewportSize()!.width);
+    // The session's name gives way, not the buttons beside it.
+    expect(await page.evaluate(() => document.querySelector("#session-chip")!.getBoundingClientRect().right <= document.querySelector(".header-right")!.getBoundingClientRect().left)).toBe(true);
+  }
   if (process.env.WOLFPACK_COPIES_SHOT) await page.screenshot({ path: `${process.env.WOLFPACK_COPIES_SHOT}-app-${test.info().project.name}.png` });
 });
 
@@ -287,10 +297,10 @@ test("with several copies at work, the link counts those that wait and the list 
   await page.route("**/api/copies", route => route.fulfill({ json: { supported: true, enabled: true, copies } }));
   await page.goto(server.baseUrl);
   const link = page.locator("[data-copy-review]:visible").first();
-  await expect(link).toHaveText("Copies (3)", { timeout: 8000 });
+  await expect(link).toHaveAttribute("aria-label", "Copies (3)", { timeout: 8000 });
   await expect(link).not.toHaveClass(/waiting/);
   copies = [copy(1, false), copy(2, true), copy(3, false)];
-  await expect(link).toHaveText("Copies (2 waiting)", { timeout: 8000 });
+  await expect(link).toHaveAttribute("aria-label", "Copies (2 waiting)", { timeout: 8000 });
   await expect(link).toHaveClass(/waiting/);
   await expect(link).toHaveAttribute("href", "/copies.html");
   await page.goto(`${server.baseUrl}/copies.html`);
@@ -335,6 +345,104 @@ test("a copy's own terminal carries the way to its review; other terminals do no
   await expect(page.locator("#desktop-sidebar")).toHaveClass(/collapsed/);
   await page.waitForTimeout(4500);
   await expect(link).toBeInViewport();
+});
+
+/** The terminal app with one copy open in its terminal; `state` is what Pi has done there. */
+async function openCopyTerminal(page: Page) {
+  const state = { working: false, files: 2, applied: false, fail: false };
+  const calls: string[] = [];
+  await page.route(/\/api\/copies/, async route => {
+    const action = new URL(route.request().url()).pathname.slice("/api/copies".length);
+    const body = route.request().method() === "POST" ? route.request().postDataJSON() : undefined;
+    if (body) calls.push(`${action}${body.only ? `:${body.only}` : ""}${body.digest ? ` ${body.digest.slice(0, 4)}` : ""}`);
+    const digest = String(state.files).repeat(64);
+    if (action === "") return route.fulfill({ json: { supported: true, enabled: true, copies: [{ id, project: "app", createdAt: 1, session: { name: "test-project", id: "s", working: state.working } }] } });
+    if (action === "/review" && body.only === "count") return route.fulfill({ json: { digest, count: state.files } });
+    if (action === "/review") return route.fulfill({ json: { digest, unsupported: [], diffTruncated: false, appliedBefore: state.applied,
+      changes: Array.from({ length: state.files }, (_, index) => ({ path: `f${index}.ts`, kind: "added", runsAutomatically: false })),
+      diff: Array.from({ length: state.files }, (_, index) => `diff --git b/f${index}.ts b/f${index}.ts\nnew file mode 100644\n@@ -0,0 +1 @@\n+<b>${index}</b>\n`).join("") } });
+    if (action === "/apply") {
+      if (state.fail) return route.fulfill({ status: 409, json: { error: "f0.ts changed in your project meanwhile." } });
+      const applied = state.files;
+      Object.assign(state, { files: 0, applied: true });
+      return route.fulfill({ json: { applied, originals: "/x/original" } });
+    }
+    return route.fulfill({ json: { ok: true } });
+  });
+  await page.goto(server.baseUrl);
+  await page.locator('#session-list [data-action="open-session"][data-session="test-project"]').first().click();
+  return { state, calls, link: page.locator("[data-copy-review]:visible, #copy-bar a:visible").first(), panel: page.getByRole("dialog", { name: "Review of app" }) };
+}
+
+test("review and Apply happen over the terminal, which stays connected", async ({ page }) => {
+  const sockets: string[] = [];
+  page.on("websocket", socket => { sockets.push("open"); socket.on("close", () => sockets.push("closed")); });
+  const { state, calls, link, panel } = await openCopyTerminal(page);
+  // The number says whether there is something to read.
+  await expect(link).toHaveAttribute("aria-label", "Review 2 files", { timeout: 8000 });
+  await expect(page.locator("#terminal-view")).toHaveClass(/visible/);
+  const before = sockets.join();
+  let loads = 0;
+  page.on("request", request => { if (request.isNavigationRequest()) loads++; });
+  await link.click();
+  await expect(panel).toBeVisible();
+  await expect(panel.locator("details.change .name")).toHaveText(["f0.ts", "f1.ts"]);
+  await expect(panel.locator(".diff").first()).toContainText("+<b>0</b>");
+  const apply = panel.getByRole("button", { name: "Apply 2 files to app" });
+  await expect(apply).toBeInViewport();
+  expect(await panel.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+  // All of it, also on a phone, where the link in the header must not make the page wider than the screen.
+  expect(await page.evaluate(() => innerWidth)).toBe(page.viewportSize()!.width);
+  await expect.poll(() => panel.evaluate(node => { const { left, right, top, bottom } = node.getBoundingClientRect(); return [left >= 0, right === innerWidth, top === 0, bottom === innerHeight]; })).toEqual([true, true, true, true]);
+  if (process.env.WOLFPACK_COPIES_SHOT) await page.screenshot({ path: `${process.env.WOLFPACK_COPIES_SHOT}-panel-${test.info().project.name}.png` });
+  // A refusal stays in view; nothing closes over it.
+  state.fail = true;
+  await apply.click();
+  await expect(panel.getByRole("status").filter({ hasText: "changed in your project meanwhile" })).toBeVisible();
+  state.fail = false;
+  await apply.click();
+  await expect(panel).toBeHidden();
+  expect(calls.filter(call => call.startsWith("/apply"))).toEqual(["/apply 2222", "/apply 2222"]);
+  // It says what happened, and that there is nothing left to do here.
+  await expect(link).toHaveAttribute("aria-label", "Applied 2 files");
+  if (test.info().project.name === "desktop") await expect(page.locator("#copy-bar")).toContainText("Applied 2 files to app, as uncommitted changes.");
+  await expect(link).toHaveAttribute("aria-label", "Nothing new", { timeout: 15_000 });
+  expect([loads, sockets.join()]).toEqual([0, before]);
+});
+
+test("the review panel closes without a decision, and never applies what it did not show", async ({ page }) => {
+  const { state, calls, link, panel } = await openCopyTerminal(page);
+  await expect(link).toHaveAttribute("aria-label", "Review 2 files", { timeout: 8000 });
+  await link.click();
+  await expect(panel.getByRole("button", { name: "Apply 2 files to app" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(panel).toBeHidden();
+  await link.click();
+  await expect(panel.getByRole("button", { name: "Apply 2 files to app" })).toBeVisible();
+  await panel.getByRole("button", { name: "Close" }).click();
+  await expect(panel).toBeHidden();
+  expect(calls.some(call => call.startsWith("/apply"))).toBe(false);
+  // A closed panel asks nothing more.
+  const asked = () => calls.filter(call => call === "/review").length;
+  const settled = asked();
+  // Pi goes on: the number follows only when it is done.
+  state.working = true;
+  await expect(link).toHaveAttribute("aria-label", /^(Pi is working|Review changes)$/, { timeout: 8000 });
+  state.files = 3;
+  state.working = false;
+  await expect(link).toHaveAttribute("aria-label", "Review 3 files", { timeout: 8000 });
+  expect(asked()).toBe(settled);
+  await link.click();
+  await expect(panel.getByRole("button", { name: "Apply 3 files to app" })).toBeVisible();
+});
+
+test("without its panel the review still opens as a page", async ({ page }) => {
+  await page.route("**/copy-panel.bundle.js*", route => route.abort());
+  const { link } = await openCopyTerminal(page);
+  await expect(link).toHaveAttribute("aria-label", "Review 2 files", { timeout: 8000 });
+  await link.click();
+  await expect(page).toHaveURL(new RegExp(`copies\\.html\\?review=${id}`));
+  await expect(page.getByRole("button", { name: "Apply 2 files to app" })).toBeVisible();
 });
 
 test("late answers cannot change the choice on screen, and a launch uses what was chosen at Start", async ({ page }) => {

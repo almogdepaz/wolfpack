@@ -34,6 +34,7 @@ CLAUDE.md
 src/public-assets.ts
 public/app.bundle.js
 public/copies.bundle.js
+public/copy-panel.bundle.js
 public/copy-review.bundle.js
 public/chatgpt-settings.bundle.js
 public/plan.bundle.js

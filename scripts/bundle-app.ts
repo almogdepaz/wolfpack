@@ -64,6 +64,7 @@ if (import.meta.main) {
   }
   writeFileSync(join(ROOT, "public", "plan.bundle.js"), await buildPlanBundle());
   writeFileSync(join(ROOT, "public", "inbox.bundle.js"), await buildLazyModule("inbox.ts"));
+  writeFileSync(join(ROOT, "public", "copy-panel.bundle.js"), await buildLazyModule("copy-panel.ts"));
   const bundle = await buildAppBundle();
   writeFileSync(OUT_PATH, bundle);
   const sizeKB = (Buffer.byteLength(bundle) / 1024).toFixed(1);

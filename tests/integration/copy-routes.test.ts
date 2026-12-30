@@ -93,6 +93,22 @@ sandboxed("a project goes to another machine, is changed there and comes back on
   expect(existsSync(projectDir)).toBe(false);
 });
 
+sandboxed("the number of files to review comes without their content", async () => {
+  const root = temporary();
+  const host = await machine(root, "here");
+  project(host.devDir);
+  const { id } = (await host.call("create", { project: "app", fingerprint: (await host.call("preview", { project: "app" })).body.fingerprint })).body;
+  const count = async () => (await host.call("review", { id, only: "count" })).body;
+  expect(await count()).toMatchObject({ count: 0 });
+  const work = host.copies.workDir(id);
+  writeFileSync(join(work, "a.txt"), "two\n");
+  writeFileSync(join(work, "new.txt"), "new\n");
+  symlinkSync("/etc", join(work, "link"));
+  const { digest } = (await host.call("review", { id })).body;
+  // A result that cannot be applied still needs a look.
+  expect(await count()).toEqual({ digest, count: 3 });
+});
+
 sandboxed("every kind of change adds up on the review page", async () => {
   const root = temporary();
   const host = await machine(root, "linux");

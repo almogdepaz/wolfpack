@@ -163,6 +163,7 @@ header.fading { opacity: 0; }
   align-items: center;
   gap: 8px;
   justify-self: start;
+  max-width: 100%;
 }
 .header-center {
   display: flex;
@@ -3107,6 +3108,8 @@ body > header { height: 52px; min-height: 52px; }
 /* Link to the review of an isolated copy; amber once Pi waits for its owner. */
 .copy-review { display: inline-flex; align-items: center; min-height: 36px; padding: 0 12px; border-radius: var(--r-control); border: 1px solid var(--border-strong); color: var(--text-1); font: 600 13px var(--font-ui); text-decoration: none; white-space: nowrap; }
 .copy-review[hidden] { display: none; }
+header .copy-review { padding: 0 8px; }
+header:has(.copy-review:not([hidden])) { grid-template-columns: minmax(0,1fr) auto auto; }
 .copy-review.waiting { color: var(--accent-on); background: var(--accent); border-color: var(--accent); }
 .sidebar-header + .copy-review { margin: 10px 12px 0; justify-content: center; }
 .sidebar-header + .copy-review[hidden] { margin: 0; }
