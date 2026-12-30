@@ -115,7 +115,7 @@ test("a copy starts from the files that were shown and changes the project only 
   await apply.click();
   await expect(page.locator("#page")).toContainText("Applied 4 files to botwash on sgt, as uncommitted changes. Nothing was committed or pushed.");
   await expect(page.locator("#page")).toContainText("saved on sgt in /home/me/.wolfpack/x/original, until you discard this copy");
-  expect(calls.at(-1)).toEqual(["sgt copies/apply", { id, digest }]);
+  expect(calls.filter(([name]) => name.endsWith("/apply")).at(-1)).toEqual(["sgt copies/apply", { id, digest }]);
   await expect(page.getByRole("button", { name: /^Apply/ })).toHaveCount(0);
   page.once("dialog", dialog => void dialog.accept());
   await page.getByRole("button", { name: "Discard" }).click();
@@ -348,8 +348,8 @@ test("a copy's own terminal carries the way to its review; other terminals do no
 });
 
 /** The terminal app with one copy open in its terminal; `state` is what Pi has done there. */
-async function openCopyTerminal(page: Page) {
-  const state = { working: false, files: 2, applied: false, fail: false };
+async function openCopyTerminal(page: Page, start: object = {}) {
+  const state = { working: false, files: 2, applied: false, fail: false, uncommitted: 0, unpushed: 0, own: [] as string[], hooks: [] as string[], problem: "", ...start };
   const calls: string[] = [];
   await page.route(/\/api\/copies/, async route => {
     const action = new URL(route.request().url()).pathname.slice("/api/copies".length);
@@ -357,15 +357,31 @@ async function openCopyTerminal(page: Page) {
     if (body) calls.push(`${action}${body.only ? `:${body.only}` : ""}${body.digest ? ` ${body.digest.slice(0, 4)}` : ""}`);
     const digest = String(state.files).repeat(64);
     if (action === "") return route.fulfill({ json: { supported: true, enabled: true, copies: [{ id, project: "app", createdAt: 1, session: { name: "test-project", id: "s", working: state.working } }] } });
-    if (action === "/review" && body.only === "count") return route.fulfill({ json: { digest, count: state.files } });
+    if (action === "/review" && body.only === "count") return route.fulfill({ json: { digest, count: state.files, uncommitted: state.uncommitted } });
     if (action === "/review") return route.fulfill({ json: { digest, unsupported: [], diffTruncated: false, appliedBefore: state.applied,
       changes: Array.from({ length: state.files }, (_, index) => ({ path: `f${index}.ts`, kind: "added", runsAutomatically: false })),
       diff: Array.from({ length: state.files }, (_, index) => `diff --git b/f${index}.ts b/f${index}.ts\nnew file mode 100644\n@@ -0,0 +1 @@\n+<b>${index}</b>\n`).join("") } });
     if (action === "/apply") {
       if (state.fail) return route.fulfill({ status: 409, json: { error: "f0.ts changed in your project meanwhile." } });
       const applied = state.files;
-      Object.assign(state, { files: 0, applied: true });
+      Object.assign(state, { files: 0, applied: true, uncommitted: applied });
       return route.fulfill({ json: { applied, originals: "/x/original" } });
+    }
+    if (action === "/commit" && body.only) return route.fulfill({ json: { state: "c1", branch: "main", own: state.own, hooks: state.hooks, ...(state.problem && { state: "", problem: state.problem }),
+      files: Array.from({ length: state.uncommitted }, (_, index) => ({ path: `src/f${index}<b>.ts`, kind: "changed" })) } });
+    if (action === "/commit") {
+      calls.push(`message ${body.message}`);
+      if (body.state !== "c1" || state.fail) return route.fulfill({ status: 409, json: { error: "The project changed since this list was shown. Look at it again." } });
+      Object.assign(state, { uncommitted: 0, unpushed: 2 });
+      return route.fulfill({ json: { commit: "abc123", branch: "main" } });
+    }
+    if (action === "/push" && body.only) return route.fulfill({ json: { state: "p1", to: "origin/main", urls: ["https://example.invalid/app.git"], isNew: false, more: 0, hooks: [],
+      commits: ["Fix it", "An <i>earlier</i> one"].slice(0, state.unpushed).map((subject, index) => ({ id: `id${index}`, subject })) } });
+    if (action === "/push") {
+      calls.push(`push ${body.state}`);
+      const pushed = state.unpushed;
+      state.unpushed = 0;
+      return route.fulfill({ json: { to: "origin/main", pushed } });
     }
     return route.fulfill({ json: { ok: true } });
   });
@@ -406,8 +422,61 @@ test("review and Apply happen over the terminal, which stays connected", async (
   // It says what happened, and that there is nothing left to do here.
   await expect(link).toHaveAttribute("aria-label", "Applied 2 files");
   if (test.info().project.name === "desktop") await expect(page.locator("#copy-bar")).toContainText("Applied 2 files to app, as uncommitted changes.");
-  await expect(link).toHaveAttribute("aria-label", "Nothing new", { timeout: 15_000 });
+  // Then the next step, which nobody has to take.
+  await expect(link).toHaveAttribute("aria-label", "Commit 2 files", { timeout: 15_000 });
   expect([loads, sockets.join()]).toEqual([0, before]);
+});
+
+test("commit and push follow over the terminal, each shown first and on its own press", async ({ page }) => {
+  const { state, calls, link, panel } = await openCopyTerminal(page, { files: 0, applied: true, uncommitted: 2, own: ["src/f0<b>.ts"], hooks: ["pre-commit"] });
+  await expect(link).toHaveAttribute("aria-label", "Commit 2 files", { timeout: 12_000 });
+  await link.click();
+  await expect(panel.getByRole("heading", { name: "Commit to main" })).toBeVisible();
+  await expect(panel.locator(".files li")).toHaveText(["± src/f0<b>.ts", "± src/f1<b>.ts"]);
+  await expect(panel).toContainText("Also has edits of your own that were not committed before: src/f0<b>.ts");
+  await expect(panel).toContainText("This project has its own checks (pre-commit). They do not run here");
+  const text = panel.getByLabel("Message");
+  await expect(text).toHaveValue("Change f0<b>.ts and f1<b>.ts");
+  await text.fill("Fix it\n\nProperly.");
+  if (process.env.WOLFPACK_COPIES_SHOT) await page.screenshot({ path: `${process.env.WOLFPACK_COPIES_SHOT}-commit-${test.info().project.name}.png` });
+  expect(await panel.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+  // A refusal keeps the message that was written.
+  state.fail = true;
+  await panel.getByRole("button", { name: "Commit 2 files" }).click();
+  await expect(panel.getByRole("status").filter({ hasText: "changed since this list was shown" })).toBeVisible();
+  await expect(text).toHaveValue("Fix it\n\nProperly.");
+  state.fail = false;
+  await panel.getByRole("button", { name: "Commit 2 files" }).click();
+  await expect(panel).toContainText("Committed abc123 to main. Nothing was pushed.");
+  expect(calls).toContain("message Fix it\n\nProperly.");
+  expect(calls.some(call => call.startsWith("push "))).toBe(false);
+  // Every commit that would go, also the owner's earlier one.
+  await expect(panel.locator(".files li")).toHaveText(["id0 Fix it", "id1 An <i>earlier</i> one"]);
+  await expect(panel).toContainText("https://example.invalid/app.git");
+  if (process.env.WOLFPACK_COPIES_SHOT) await page.screenshot({ path: `${process.env.WOLFPACK_COPIES_SHOT}-push-${test.info().project.name}.png` });
+  await panel.getByRole("button", { name: "Push 2 commits to origin/main" }).click();
+  await expect(panel).toBeHidden();
+  expect(calls.filter(call => call.startsWith("push "))).toEqual(["push p1"]);
+  await expect(link).toHaveAttribute("aria-label", "Pushed");
+  await expect(link).toHaveAttribute("aria-label", "Nothing new", { timeout: 15_000 });
+});
+
+test("new changes come before the commit, and what cannot be committed here says why", async ({ page }) => {
+  const { state, calls, link, panel } = await openCopyTerminal(page, { files: 1, applied: true, uncommitted: 2, problem: "The project is in the middle of a merge. Finish it first." });
+  await expect(link).toHaveAttribute("aria-label", "Review 1 file", { timeout: 12_000 });
+  await link.click();
+  await expect(panel.getByRole("button", { name: "Apply 1 file to app" })).toBeVisible();
+  await expect(panel.getByRole("heading", { name: /^Commit/ })).toHaveCount(0);
+  await panel.getByRole("button", { name: "Close" }).click();
+  state.files = 0;
+  state.working = true;
+  await expect(link).toHaveAttribute("aria-label", /^(Pi is working|Review changes)$/, { timeout: 8000 });
+  state.working = false;
+  await expect(link).toHaveAttribute("aria-label", "Commit 2 files", { timeout: 12_000 });
+  await link.click();
+  await expect(panel).toContainText("in the middle of a merge. Finish it first.");
+  await expect(panel.getByRole("button", { name: /^(Commit|Push)/ })).toHaveCount(0);
+  expect(calls.some(call => /^(message|push) /.test(call))).toBe(false);
 });
 
 test("the review panel closes without a decision, and never applies what it did not show", async ({ page }) => {

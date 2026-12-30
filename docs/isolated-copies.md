@@ -55,7 +55,11 @@ You can work in as many copies at once as you like, with one Pi per copy. Each s
 2. **Work.** Pi can commit in the copy, but it has no remote, network or credentials. Locked packages are installed first (Bun, npm, pnpm and Yarn lockfiles), with scripts off.
 3. **Review.** When Pi stops, a bar above the terminal and a button in the header or sidebar say how many files changed. The review opens over the terminal, which stays connected; Escape or **Close** leaves everything as it is. After a longer turn you get one notification. Files that can run by themselves come first; that marking is a hint, not a complete list. If the page cannot show every changed line, it says so and does not offer Apply.
 4. **Apply.** Writes exactly the reviewed result as uncommitted edits: every file or none. It refuses if a touched file changed meanwhile. After Apply the panel closes and you are back with Pi. Nothing is committed or pushed, and no hooks run. You can go on and apply again; the next review shows only what is new.
-5. **Discard** stops Pi and any shell of the copy, then deletes it and the saved originals. It asks first.
+5. **Commit and push**, if you want, from the same panel: first **Commit**, then **Push**, each with its own button. You can also do both in a terminal as always.
+   - A commit has only the files applied from this copy. What else you have staged or edited stays as it is. If one of those files also has edits of your own from before, the panel says so. If one changed after Apply, commit in a terminal.
+   - A push shows every commit it sends, and to where. It never forces.
+   - **Hooks of the project do not run** (for example `pre-commit`), because applied files can change what they do. The panel names those it skips. Files with a Git filter, and pushes of projects with Git LFS, need a terminal.
+6. **Discard** stops Pi and any shell of the copy, then deletes it and the saved originals. It asks first.
 
 ## when Pi needs something from outside
 

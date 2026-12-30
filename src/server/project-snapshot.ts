@@ -7,6 +7,7 @@ import { collide, COPY_ID, COPY_LIMITS, gitArgs, isResultHeader, IsolatedCopyErr
 import { folderIdentity, ProjectApply, type ApplySteps } from "./project-apply.js";
 import { removeLeftovers } from "./isolated-copy.js";
 import { openProjectGit } from "./project-git.js";
+import { ProjectPublish } from "./project-publish.js";
 
 
 const hasRealParents = (root: string, path: string) => { try { requireRealParents(root, path); return true; } catch { return false; } };
@@ -30,6 +31,8 @@ export interface ProjectSnapshot {
   readonly machine?: string;
   /** The project folder's identity, so a result never lands in another folder that took its place. */
   readonly root?: string;
+  /** The owner's own uncommitted files that went along; absent in copies of older versions. */
+  readonly dirty?: readonly string[];
 }
 
 /** The copy does not know yet that an earlier result was applied. */
@@ -56,9 +59,10 @@ export function looksSecret(path: string): boolean {
 
 function isSnapshot(value: unknown): value is ProjectSnapshot {
   if (!value || typeof value !== "object") return false;
-  const { id, projectDir, commit, createdAt, machine, root } = value as Record<string, unknown>;
+  const { id, projectDir, commit, createdAt, machine, root, dirty } = value as Record<string, unknown>;
   return typeof id === "string" && COPY_ID.test(id) && typeof projectDir === "string" && isAbsolute(projectDir)
-    && typeof commit === "string" && Number.isSafeInteger(createdAt) && (machine === undefined || typeof machine === "string") && (root === undefined || typeof root === "string");
+    && typeof commit === "string" && Number.isSafeInteger(createdAt) && (machine === undefined || typeof machine === "string") && (root === undefined || typeof root === "string")
+    && (dirty === undefined || (Array.isArray(dirty) && dirty.every(path => typeof path === "string")));
 }
 
 /**
@@ -96,7 +100,7 @@ export class ProjectSnapshots {
         contents.push(bytes);
         return { path, hash: sha256(bytes), mode, size: bytes.length };
       });
-      const snapshot: ProjectSnapshot = { id, projectDir, commit, createdAt: Date.now(), root: folderIdentity(projectDir), ...(sent && { machine: sent.machine }) };
+      const snapshot: ProjectSnapshot = { id, projectDir, commit, createdAt: Date.now(), root: folderIdentity(projectDir), dirty: files.map(({ path }) => path), ...(sent && { machine: sent.machine }) };
       writePackage(join(temp, "snapshot"), { kind: "snapshot", id, commit, project: basename(projectDir), ...(sent && { from: sent.from }), history, files: local }, [{ file: bundle }, ...contents]);
       rmSync(bundle);
       writePrivateJsonFile(join(temp, "snapshot.json"), snapshot);
@@ -123,6 +127,15 @@ export class ProjectSnapshots {
   /** The digest of the last result applied from this copy; what the copy's next result must start from. */
   revision(id: string): string {
     return this.applies(id).map(apply => apply.record()).findLast(record => record?.state === "applied")?.digest ?? START;
+  }
+
+  /** Commit and push of everything applied from this copy. */
+  publisher(id: string): ProjectPublish {
+    const { projectDir, root, dirty } = this.get(id);
+    this.settle(id, true);
+    const now = folderIdentity(projectDir);
+    if (!now || (root !== undefined && now !== root)) throw new IsolatedCopyError(`The project folder ${projectDir} is missing or was replaced since the copy was made.`);
+    return new ProjectPublish(projectDir, this.applies(id).flatMap(apply => { const record = apply.record(); return record?.state === "applied" ? record.changes : []; }), dirty);
   }
 
   /** What the owner still has to look at because the last Apply was undone, for example after a crash. */

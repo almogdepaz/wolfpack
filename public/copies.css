@@ -4,6 +4,7 @@ main { max-width: 760px; margin: 0 auto; padding: 20px 16px 64px; font-size: 15p
 main h1 { font-size: 22px; margin: 12px 0 4px; } main h2 { font-size: 17px; margin: 0 0 8px; }
 main p { margin: 6px 0; } .soft { color: var(--text-dim, #a3afa7); } .warn { color: var(--attn); }
 .box { border: 1px solid var(--border); border-radius: var(--r-card); background: var(--bg-surface); padding: 16px; margin: 16px 0; }
+.box textarea { width: 100%; font: inherit; font-size: 16px; padding: 10px; background: var(--bg-inset); color: inherit; border: 1px solid var(--border-input); border-radius: var(--r-control); resize: vertical; }
 .box label { display: block; margin: 12px 0 4px; } .box select, .box #name { width: 100%; box-sizing: border-box; min-height: 44px; font-size: 16px; background: var(--bg-inset); color: inherit; border: 1px solid var(--border-input); border-radius: var(--r-control); padding: 0 10px; }
 #cost { color: var(--text, #e6ece8); }
 [hidden] { display: none !important; }

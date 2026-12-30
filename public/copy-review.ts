@@ -18,8 +18,11 @@ let running: Copy[] = [];
 /** What there is to review in each copy whose Pi waits: a number of files, or unknown. Asked once each time Pi stops. */
 const counts = new Map<string, number | undefined>();
 const SHORT: Partial<Record<string, string>> = { "Pi is working": "Working", "Nothing new": "Review" };
-const APPLIED_MS = 8_000;
-let applied: { id: string; files: number; place: string } | undefined;
+const DONE_MS = 4_000;
+/** What the panel has just done, shown for a moment. */
+let done: { id: string; short: string; text: string } | undefined;
+/** Applied but not committed, where that is known. */
+const uncommitted = new Map<string, number>();
 const files = (count: number) => `${count} ${count === 1 ? "file" : "files"}`;
 
 const review = (copy: Copy) => `/copies.html?review=${copy.id}`;
@@ -31,9 +34,9 @@ function openSessions(): Set<string | undefined> {
 }
 
 function label(copy: Copy, unknown: string): string {
-  if (applied?.id === copy.id) return `Applied ${files(applied.files)}`;
+  if (done?.id === copy.id) return done.short;
   const count = counts.get(copy.id);
-  return count === undefined ? unknown : count ? `Review ${files(count)}` : "Nothing new";
+  return count === undefined ? unknown : count ? `Review ${files(count)}` : uncommitted.get(copy.id) ? `Commit ${files(uncommitted.get(copy.id)!)}` : "Nothing new";
 }
 
 async function post<T>(path: string, body: object): Promise<T> {
@@ -48,8 +51,9 @@ function count({ id, session }: Copy): void {
   if (!session || session.working) { counts.delete(id); return; }
   if (counts.has(id)) return;
   counts.set(id, undefined);
-  void post<{ count?: number }>("/api/copies/review", { id, only: "count" }).then(({ count: found }) => {
+  void post<{ count?: number; uncommitted?: number }>("/api/copies/review", { id, only: "count" }).then(({ count: found, uncommitted: left }) => {
     if (!counts.has(id) || typeof found !== "number") return;
+    uncommitted.set(id, left ?? 0);
     counts.set(id, found);
     draw();
   }, () => undefined);
@@ -68,13 +72,14 @@ document.addEventListener("click", event => {
   void (async () => {
     try {
       const { openReview } = await import(document.querySelector<HTMLMetaElement>('meta[name="wolfpack-copy-panel-src"]')!.content) as typeof import("./copy-panel");
-      const done = await openReview(copy.id, copy.project);
-      if (done) {
-        applied = { id: copy.id, ...done };
-        counts.set(copy.id, 0);
-        setTimeout(() => { applied = undefined; draw(); }, APPLIED_MS);
-        draw();
+      const result = await openReview(copy.id, copy.project);
+      if (result) {
+        done = { id: copy.id, ...result };
+        setTimeout(() => { done = undefined; draw(); }, DONE_MS);
       }
+      // Also after a mere look: a commit may have been made.
+      if (counts.get(copy.id) === 0 || result) { counts.delete(copy.id); count(copy); }
+      draw();
       void refresh();
     } catch { location.assign(link!.href); } finally { opening = false; }
   })();
@@ -91,7 +96,7 @@ function draw(): void {
     link.href = asking ? review(asking) : only && running.length === 1 ? review(only) : "/copies.html";
     const text = asking ? "Pi asks" : running.length > 1 ? waits ? `Copies (${waits} waiting)` : `Copies (${running.length})` : waiting && only ? label(only, "Review") : "Pi is working";
     // A phone's header has room for a word; more would push the page wider than the screen.
-    link.textContent = link.closest("header") ? SHORT[text] ?? text.replace(/ files?$/, "").replace(/^Applied.*/, "Applied").replace(/^Copies \((\d+).*/, "Copies $1") : text;
+    link.textContent = link.closest("header") ? SHORT[text] ?? text.replace(/ files?$/, "").replace(/^Applied.*/, "Applied").replace(/^Commit .*/, "Commit").replace(/^Copies \((\d+).*/, "Copies $1") : text;
     link.ariaLabel = text;
     link.classList.toggle("waiting", waiting && !(running.length === 1 && counts.get(only!.id) === 0));
   }
@@ -102,7 +107,7 @@ function draw(): void {
   bar.hidden = !open;
   if (request) request.hidden = !open?.session;
   if (!open) return;
-  const text = applied?.id === open.id ? `Applied ${files(applied.files)} to ${open.project}${applied.place === "this machine" ? "" : ` on ${applied.place}`}, as uncommitted changes.` : `Isolated copy of ${open.project}${!open.session ? "" : ` · ${open.ask ? "Pi waits for your answer" : open.session.working ? "Pi is working" : "Pi is waiting for you"}`}`;
+  const text = done?.id === open.id ? done.text : `Isolated copy of ${open.project}${!open.session ? "" : ` · ${open.ask ? "Pi waits for your answer" : open.session.working ? "Pi is working" : "Pi is waiting for you"}`}`;
   const [state, link] = [bar.querySelector("span")!, bar.querySelector("a")!];
   if (state.textContent !== text) state.textContent = text;
   link.href = review(open);

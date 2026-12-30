@@ -1,6 +1,7 @@
 import { call, discardCopy, el, findMachines, LONG_MS, message, MINUTES, sessionPath, visible, type Copy } from "./copies-shared";
 import { askView } from "./copy-ask";
 import { diffSections, wholeDiff } from "./copy-diff";
+import { showPublish } from "./copy-publish";
 
 interface Change { path: string; kind: "added" | "changed" | "deleted"; runsAutomatically: boolean; hidden?: true; sameContent?: true }
 interface Review { digest: string; unsupported: string[]; diff: string; diffTruncated: boolean; appliedBefore: boolean; changes: Change[] }
@@ -50,7 +51,7 @@ function fileView(change: Change, section: string | undefined): HTMLElement {
 }
 
 /** How the review ends when it is a panel over the terminal instead of a page of its own. */
-export interface Panel { readonly signal: AbortSignal; close(applied?: { files: number; place: string }): void }
+export interface Panel { readonly signal: AbortSignal; close(done?: { short: string; text: string; applied?: true }): void }
 
 /** The screen a finished piece of work leads to: what changed, and one decision. */
 export async function showReview(page: HTMLElement, id: string, panel?: Panel): Promise<void> {
@@ -61,10 +62,11 @@ export async function showReview(page: HTMLElement, id: string, panel?: Panel): 
   /** What the last Apply left for the owner to look at. */
   const lastApply = el("p", { className: "warn" });
   const content = el("div", {}, el("p", { className: "soft", textContent: "Loading the changes…" }));
+  const publish = el("div");
   const note = el("p", { role: "status" });
   const actions = el("div", { className: "row" });
   const bar = el("div", { className: "bar", hidden: true }, note, actions);
-  page.replaceChildren(top, state, request, lastApply, content, bar);
+  page.replaceChildren(top, state, request, lastApply, content, publish, bar);
   let copy: Copy | undefined;
   let shown: Review | undefined;
   let applying = false;
@@ -103,6 +105,12 @@ export async function showReview(page: HTMLElement, id: string, panel?: Panel): 
     request.replaceChildren(...(ask ? [askView(ask, answer => call("/copies/answer", { id, ask: ask.id, answer }, "", LONG_MS))] : []));
   };
 
+  /** What was applied before, once nothing new is in the way. The project's machine may be asleep or have an older Wolfpack: then nothing is offered. */
+  const offerPublish = () => {
+    void showPublish(publish, id, copy!.from ?? "", working => { applying = working; page.ariaBusy = working ? "true" : null; },
+      text => { if (panel) panel.close({ short: "Pushed", text }); }).catch(() => undefined);
+  };
+
   const drawActions = () => {
     if (!shown) return;
     const { changes, unsupported, diff, diffTruncated, digest } = shown;
@@ -117,7 +125,7 @@ export async function showReview(page: HTMLElement, id: string, panel?: Panel): 
         try {
           const reply = await call<{ applied?: number; originals?: string }>("/copies/apply", { id, digest }, copy!.from ?? "", LONG_MS);
           if (typeof reply.applied !== "number") throw new Error(`The answer was incomplete. Check the project on ${place()} before trying again.`);
-          if (panel) return panel.close({ files: reply.applied, place: place() });
+          if (panel) return panel.close({ applied: true, short: `Applied ${files(reply.applied)}`, text: `Applied ${files(reply.applied)} to ${copy!.project}${copy!.from ? ` on ${copy!.from}` : ""}, as uncommitted changes.` });
           const done = `Applied ${files(reply.applied)} to ${copy!.project} on ${place()}, as uncommitted changes. Nothing was committed or pushed.`;
           // The approved result is no longer on offer, whatever the next request answers.
           shown = undefined;
@@ -126,6 +134,7 @@ export async function showReview(page: HTMLElement, id: string, panel?: Panel): 
             ...(reply.originals ? [el("p", { className: "soft", textContent: `Your files as they were before are saved on ${place()} in ${reply.originals}, until you discard this copy.` })] : []),
             el("p", {}, "You can keep working with Pi here. The next review shows only what is new.")));
           note.textContent = "";
+          offerPublish();
         } finally { applying = false; page.ariaBusy = null; }
       }, "main")] : []),
       discard());
@@ -157,6 +166,8 @@ export async function showReview(page: HTMLElement, id: string, panel?: Panel): 
     note.textContent = "";
     draw();
     drawActions();
+    publish.replaceChildren();
+    if (reply.appliedBefore && !reply.changes.length) offerPublish();
     // From the project's machine, which may be asleep, or have an older Wolfpack that does not know this question.
     void call<{ note?: string }>("/copies/note", { id }, copy?.from ?? "").then(answer => { lastApply.textContent = answer.note ?? ""; }, () => undefined);
   }

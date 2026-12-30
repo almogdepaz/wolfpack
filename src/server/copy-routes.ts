@@ -89,6 +89,8 @@ export async function recoverCopies(devDir: string = DEV_DIR, origin = projectSn
   await new IsolatedCopies(copiesRoot(devDir)).cleanUp();
 }
 
+const publishing = new Set<string>();
+
 async function tailnetAddress(machine: string): Promise<string> {
   // This machine's own verified name supplies the tailnet; the request supplies only the first label.
   const own = canonicalTailnetOrigin(loadConfig()?.tailscaleHostname);
@@ -195,6 +197,16 @@ export function createCopyRoutes(ctx: Pick<ServerContext, "devDir"> & Partial<Pi
     if (!hasOnlyKeys(body, new Set(keys)) || Object.values(body).some(value => typeof value !== "string")) return json(res, { error: "Invalid isolated copy request." }, 400);
     await handler(body, res);
   });
+  /** One commit or push at a time in a project, also from two tabs. */
+  const inProject = async <T>(id: string, action: () => Promise<T>): Promise<T> => {
+    const { projectDir } = origin.get(id);
+    if (publishing.has(projectDir)) throw new IsolatedCopyError("Another commit or push of this project is still running.");
+    publishing.add(projectDir);
+    try { return await action(); } catch (error) {
+      if (error instanceof IsolatedCopyError && error.cause) log.warn("commit or push failed", { id, error: error.message, said: String(error.cause) });
+      throw error;
+    } finally { publishing.delete(projectDir); }
+  };
   const text = (value: unknown) => typeof value === "string" ? value : "";
   const project = (body: Record<string, unknown>, res: ServerResponse) => {
     const selection = resolveExistingProjectSelection({
@@ -266,6 +278,21 @@ export function createCopyRoutes(ctx: Pick<ServerContext, "devDir"> & Partial<Pi
         json(res, outcome);
       } finally { removeFile(received); }
     }),
+    // Each on its own press. `only: "plan"` says what would happen; `state` from there is what the press approves.
+    "POST /api/copies/commit": command(["id", "only", "state", "message"], async (body, res) => {
+      const id = text(body.id);
+      if (body.only === "plan") return json(res, await origin.publisher(id).commitPlan());
+      const done = await inProject(id, () => origin.publisher(id).commit(text(body.state), text(body.message)));
+      log.info("applied changes committed", { id, ...done });
+      json(res, done);
+    }),
+    "POST /api/copies/push": command(["id", "only", "state"], async (body, res) => {
+      const id = text(body.id);
+      if (body.only === "plan") return json(res, await origin.publisher(id).pushPlan());
+      const done = await inProject(id, () => origin.publisher(id).push(text(body.state)));
+      log.info("commits pushed", { id, ...done });
+      json(res, done);
+    }),
     "POST /api/copies/note": command(["id"], async (body, res) => json(res, { note: origin.note(text(body.id)) })),
     "POST /api/copies/forget": command(["id"], async (body, res) => { await origin.discard(text(body.id)); json(res, { ok: true }); }),
 
@@ -293,7 +320,11 @@ export function createCopyRoutes(ctx: Pick<ServerContext, "devDir"> & Partial<Pi
       const id = text(body.id);
       const copies = hosted();
       const { digest, changes, unsupported, base } = await copies.freeze(id);
-      if (body.only === "count") return json(res, { digest, count: changes.length + unsupported.length });
+      if (body.only === "count") {
+        // When the project is on this machine too: what was applied but not committed yet.
+        const uncommitted = copies.get(id).from ? undefined : await (async () => (await origin.publisher(id).commitPlan()).files.length)().catch(() => undefined);
+        return json(res, { digest, count: changes.length + unsupported.length, ...(uncommitted !== undefined && { uncommitted }) });
+      }
       const { text: diff, truncated: diffTruncated } = copies.diff(id, digest);
       json(res, {
         digest, unsupported, diff, diffTruncated, appliedBefore: base !== START,

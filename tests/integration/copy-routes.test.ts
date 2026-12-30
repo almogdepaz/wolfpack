@@ -106,7 +106,48 @@ sandboxed("the number of files to review comes without their content", async () 
   symlinkSync("/etc", join(work, "link"));
   const { digest } = (await host.call("review", { id })).body;
   // A result that cannot be applied still needs a look.
-  expect(await count()).toEqual({ digest, count: 3 });
+  expect(await count()).toEqual({ digest, count: 3, uncommitted: 0 });
+});
+
+sandboxed("what was applied is committed and pushed on the project's machine, each on its own request", async () => {
+  const root = temporary();
+  const there = await machine(root, "there");
+  const addresses: Record<string, string> = { there: there.url };
+  const here = await machine(root, "here", { address: async name => addresses[name] ?? "http://127.0.0.1:1" });
+  const app = project(here.devDir);
+  app.git("config", "user.name", "Owner");
+  app.git("config", "user.email", "owner@example.invalid");
+  const remote = join(root, "remote.git");
+  Bun.spawnSync(["/usr/bin/git", "init", "-q", "--bare", remote], { env: { HOME: root, PATH: "/usr/bin" } });
+  app.git("remote", "add", "origin", remote);
+  writeFileSync(join(app.dir, "a.txt"), "mine\n");
+  writeFileSync(join(app.dir, "other.txt"), "mine too\n");
+  const { id } = (await here.call("create", { project: "app", machine: "there", fingerprint: (await here.call("preview", { project: "app" })).body.fingerprint })).body;
+  // Nothing applied yet: nothing of the owner's own is offered.
+  expect((await here.call("commit", { id, only: "plan" })).body).toMatchObject({ files: [] });
+  writeFileSync(join(there.copies.workDir(id), "a.txt"), "mine\nand Pi's\n");
+  const { digest } = (await there.call("review", { id })).body;
+  expect((await there.call("review", { id, only: "count" })).body).toEqual({ digest, count: 1 });
+  expect((await here.call("apply", { id, digest })).status).toBe(200);
+  const plan = (await here.call("commit", { id, only: "plan" })).body;
+  expect(plan).toMatchObject({ files: [{ path: "a.txt", kind: "changed" }], own: ["a.txt"] });
+  const head = app.git("rev-parse", "HEAD");
+  expect(await here.call("commit", { id, state: "0".repeat(64), message: "x" })).toMatchObject({ status: 409, body: { error: expect.stringContaining("changed since this list was shown") } });
+  expect((await here.call("commit", { id, state: plan.state })).status).toBe(409);
+  expect((await here.call("commit", { id, state: plan.state, message: 5 })).status).toBe(400);
+  expect(app.git("rev-parse", "HEAD")).toBe(head);
+  // Twice at once makes one commit.
+  const both = await Promise.all([1, 2].map(() => here.call("commit", { id, state: plan.state, message: "Both of us" })));
+  expect(both.map(reply => reply.status).sort()).toEqual([200, 409]);
+  expect(app.git("log", "--format=%s", "-2")).toBe("Both of us\nbase\n");
+  expect(app.git("status", "--porcelain")).toBe("?? other.txt\n");
+  expect(Bun.spawnSync(["/usr/bin/git", "branch"], { cwd: remote, env: { HOME: root, PATH: "/usr/bin" } }).stdout.toString()).toBe("");
+  const push = (await here.call("push", { id, only: "plan" })).body;
+  expect(push).toMatchObject({ isNew: true, commits: [{ subject: "Both of us" }, { subject: "base" }] });
+  expect((await here.call("push", { id, state: push.state })).body).toMatchObject({ pushed: 2 });
+  // The copy's machine knows nothing of the project, so it cannot do either.
+  expect((await there.call("commit", { id, only: "plan" })).status).toBe(409);
+  expect((await there.call("push", { id, state: push.state })).status).toBe(409);
 });
 
 sandboxed("every kind of change adds up on the review page", async () => {
