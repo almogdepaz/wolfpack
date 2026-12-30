@@ -8,7 +8,7 @@ Open the printed local URL in a browser on the Wolfpack host. Use the verified T
 
 ## 2. start a new session
 
-Select **New session** on the machine where you want to work. In the Inbox, look for the `+` beside the machine name.
+Select **New session**. To start on a different machine, open **All sessions** and select the `+` beside its name.
 
 ## 3. choose a project
 
@@ -36,9 +36,17 @@ In a single terminal, scroll up to read earlier output. Select **↓ Latest** to
 
 ## 6. reopen the same session
 
-Return to the **Inbox**, find the session name you chose, and reopen the same session. The terminal is a broker-owned PTY, so it remains available across browser navigation, browser reconnection, and Wolfpack server upgrades and restarts while that PTY is still running.
+Return to **Parent terminals**, find the session name you chose, and reopen the same session. The terminal is a broker-owned PTY, so it remains available across browser navigation, browser reconnection, and Wolfpack server upgrades and restarts while that PTY is still running.
 
 This persistence is bounded: the session does not survive when you explicitly stop or kill it. Do not assume it survives a host reboot or another unsupported host lifecycle event.
+
+## work in the parent terminal
+
+Select a parent to open its live terminal. **Resume** offers the last parent you used if it still exists. Loading the page never opens it for you.
+
+- Select a project on the left to return to its last parent. On a phone, tap **Projects**.
+- **Plan** shows this parent's progress. **Agents** lists its workers. Select a worker to read a timestamped snapshot beside the terminal, or below it on a phone. Typing still goes to the parent. Viewing the snapshot does not mark anything as seen.
+- To attach the family on desktop, select **Open family grid** under **Agents**. This opens live terminals, unlike the snapshots.
 
 ## catch up in the Inbox
 
@@ -61,14 +69,14 @@ Choose **Recent changes** (the clock on a phone) for a timeline of the latest st
 
 ### projects and All sessions
 
-The Inbox opens on **Projects**. A project is one exact folder on one machine. Subsessions stay with the project of the session that started them, also when they run in another worktree. The same folder name on two machines stays two projects.
+Choose **Project overview** on the parent list to browse all work without opening a terminal. A project is one exact folder on one machine. Subsessions stay with the project of the session that started them, also when they run in another worktree. The same folder name on two machines stays two projects.
 
 - **Overview** shows the open request first, then work in progress and results. If nothing needs you, it says so.
 - **Terminals** shows a read-only screen of the selected session. Pin up to three more to keep them beside it for this visit. These are snapshots, not live terminals. Turn off **Wrap** to see columns in their original spacing and scroll sideways. **Open terminal** and **Open as grid** attach to the real ones.
 - **Activity** lists the latest changes that Wolfpack observed in this project.
 - The Plan of the project is beside its review on a wide screen, and in a **Plan** tab on a smaller one.
 - Looking through projects, tabs and screens never marks an update as seen. Select a request or result in a list, or **Mark as seen** in its review, to do that.
-- On a phone, the first screen lists requests, projects and up to five latest results. Open a project for more results. Use Back to return to your place.
+- On a phone, **Project overview** lists requests, projects and up to five latest results. Open a project for more results. Use Back to return to your place.
 - In a terminal, tap or click the exposed terminal to close the session drawer, review or Full Plan and return focus. This does not answer a question or dismiss a confirmation. A green dot in the drawer means the session is working, not that it is selected.
 - Single-key shortcuts are off until you turn them on under **Shortcuts** on a desktop. They never act while you type.
 

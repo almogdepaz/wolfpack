@@ -22,7 +22,7 @@ export async function buildStylesheet(source = join(ROOT, "src/browser/styles.cs
 }
 
 if (import.meta.main) {
-  for (const name of ["styles.css", "inbox.css", "workspace.css"]) {
+  for (const name of ["styles.css", "inbox.css", "workspace.css", "tree.css"]) {
     const css = await buildStylesheet(join(ROOT, "src/browser", name));
     const out = join(ROOT, "public", name);
     writeFileSync(out, css);

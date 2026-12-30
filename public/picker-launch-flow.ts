@@ -125,7 +125,7 @@ export function createPickerLaunchFlow(deps: PickerLaunchDependencies) {
     },
 
     async createSession(selection: PickerSelection & { readonly autonomous?: boolean }, cmd: string, sessionName: string, ui: {
-      created: (session: string) => void;
+      created: (session: string, sessionId?: string) => void;
       failed: (error: unknown) => void;
     }): Promise<void> {
       // A repeated Start in this view must not supersede an in-flight create.
@@ -142,7 +142,7 @@ export function createPickerLaunchFlow(deps: PickerLaunchDependencies) {
           autonomous: selection.autonomous,
           sessionName: sessionName || undefined,
         };
-        const data = await deps.api<{ readonly session?: string }>("/create", {
+        const data = await deps.api<{ readonly session?: string; readonly sessionId?: string }>("/create", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(body),
@@ -152,7 +152,7 @@ export function createPickerLaunchFlow(deps: PickerLaunchDependencies) {
           deps.refreshMachineSessions(machine);
           return;
         }
-        ui.created(data.session);
+        ui.created(data.session, typeof data.sessionId === "string" ? data.sessionId : undefined);
       } catch (error) {
         if (pendingCreate !== request) return;
         ui.failed(error);

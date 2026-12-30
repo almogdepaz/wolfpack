@@ -63,7 +63,7 @@ if (import.meta.main) {
     process.exit(0);
   }
   writeFileSync(join(ROOT, "public", "plan.bundle.js"), await buildPlanBundle());
-  for (const name of ["inbox", "workspace"]) writeFileSync(join(ROOT, "public", `${name}.bundle.js`), await buildLazyModule(`${name}.ts`));
+  for (const name of ["inbox", "workspace", "tree"]) writeFileSync(join(ROOT, "public", `${name}.bundle.js`), await buildLazyModule(`${name}.ts`));
   const bundle = await buildAppBundle();
   writeFileSync(OUT_PATH, bundle);
   const sizeKB = (Buffer.byteLength(bundle) / 1024).toFixed(1);

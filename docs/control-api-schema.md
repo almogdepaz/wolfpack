@@ -24,6 +24,10 @@ Compatibility rules:
 - Breaking changes include removing or renaming stable fields/routes/messages, making optional fields required, changing auth expectations, or tightening stable enum/pattern constraints.
 - Breaking changes need release notes that name the changed operation/message and migration path.
 
+## session creation
+
+`POST /api/create` returns the created session's `sessionId` alongside `session` (its display name). Older machines may omit the ID. Do not recover it from a later name match: a replacement can reuse the name.
+
 ## Inbox review
 
 Send each request to the owning machine. All of them use the normal API authentication policy.

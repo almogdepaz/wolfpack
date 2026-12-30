@@ -20,7 +20,7 @@ type FetchApi<T> = (path: string, options: RequestInit | undefined, machine: str
 export interface InboxHost extends InboxClassification {
   api: FetchApi<unknown>;
   fetchApi: FetchApi<Response>;
-  importBundle<T = { planView: typeof planView }>(name: "plan" | "workspace"): Promise<T>;
+  importBundle<T = { planView: typeof planView }>(name: "plan" | "workspace" | "tree"): Promise<T>;
   showAppDialog: typeof showAppDialog;
   refreshMachineSessions(machine: string, force: boolean): Promise<unknown>;
   /** Ordinary Stop, including its confirmation. */
@@ -30,11 +30,11 @@ export interface InboxHost extends InboxClassification {
   sessionRuntimeUi: typeof sessionRuntimeUi;
   groups(): readonly InboxGroup[];
   /** The focused terminal session, or null outside the terminal view. */
-  current(): InboxTarget | null;
+  current(): (InboxTarget & { grid?: boolean }) | null;
   readonly snapshot: SnapshotReader;
   inspect(target: SessionInspectorTarget, invoker: HTMLElement): void;
   /** Ordinary terminal navigation, including its acknowledgement. */
-  open(session: string, machine: string): void;
+  open(session: string, machine: string, familyGrid?: boolean): void;
   toggleGrid(session: string, machine: string): void;
   acknowledge(sessionId: string, machine: string): void;
   refresh(): void;
@@ -171,7 +171,7 @@ export function createInbox(host: InboxHost): Inbox {
   const announce = (message: string): void => { status.textContent = message; };
   const dashboard = (): boolean => required("sessions-view").classList.contains("visible") && !list.hidden;
   const paneFits = (): boolean => innerWidth >= PANE_MIN_WIDTH && dashboard();
-  const hosted = (): boolean => !!workspace && document.documentElement.dataset.home === "projects";
+  const hosted = (): boolean => document.documentElement.dataset.home === "projects";
   const multiMachine = (): boolean => host.groups().length > 1;
 
   function pin(target: InboxTarget): Pinned | null {
@@ -443,7 +443,7 @@ export function createInbox(host: InboxHost): Inbox {
     if (decision || kind === "input") pinned.needed = true;
     // The terminal under this sheet already shows its screen, so only add what it does not.
     const underneath = view === sheet && sameTarget(anchor, pinned);
-    if (!underneath) loadPreview(view, pinned, session, host.snapshot, PREVIEW_LINES, () => render(view));
+    if (!underneath) loadPreview(view, pinned, session, host.snapshot, PREVIEW_LINES, () => render(view, !view.root.hidden));
     const ask = sessionRequest(session);
     const reviewed = sessionReviewed(session);
     const asked = decision ? Date.parse(session.continuation?.request?.openedAt ?? "") : statusTime(session);
@@ -587,7 +587,7 @@ export function createInbox(host: InboxHost): Inbox {
 
   /** On entry, show the most urgent request. Afterwards only the user moves the selection. */
   function choosePane(): void {
-    const onDashboard = dashboard();
+    const onDashboard = !hosted() && dashboard();
     if (onDashboard && !wasDashboard) choosing = true;
     wasDashboard = onDashboard;
     if (!onDashboard || !choosing || !host.groups().some(group => group.online)) return;
@@ -681,11 +681,12 @@ export function createInbox(host: InboxHost): Inbox {
   recent.hidden = false;
   update();
   host.importBundle<{ createWorkspace: typeof createWorkspace }>("workspace").then(module => {
-    workspace = module.createWorkspace(host, pane, { pin, show, update, openTerminal, openSheet });
+    workspace = module.createWorkspace(host, pane, { pin, show, update, openTerminal, openSheet, openBrief });
     update();
   }).catch(error => {
     console.error("Could not load the workspace", error);
     delete document.documentElement.dataset.home; // The session list remains complete without it.
+    update();
   });
   return { update, openTerminal };
 }

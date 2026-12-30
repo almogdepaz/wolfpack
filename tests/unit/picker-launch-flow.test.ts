@@ -79,6 +79,18 @@ test("missing effective settings and suggested name retain the shell/project fal
   expect(agents).toEqual([{ suggestedName: "example", cmds: ["shell"], defaultCmd: undefined }]);
 });
 
+test("a created terminal gets the exact session ID from the create response", async () => {
+  const { flow, requests } = fixture();
+  const opened: unknown[][] = [];
+  const creating = flow.createSession(selection, "pi", "lead", {
+    created: (...args) => { opened.push(args); },
+    failed: error => { throw error; },
+  });
+  requests[0]!.response.resolve({ session: "lead", sessionId: "id-lead" });
+  await creating;
+  expect(opened).toEqual([["lead", "id-lead"]]);
+});
+
 test("a superseded POST refreshes its captured machine without opening its terminal", async () => {
   const { flow, requests, refreshed } = fixture();
   const opened: string[] = [];

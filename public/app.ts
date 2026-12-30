@@ -623,7 +623,9 @@ async function createTerminalInstance({ fontSize, scrollback, cursorBlink = true
     lineHeight: tp.lineHeight,
     fontFamily: termFontFamily,
     ...(isolatedGhostty ? { ghostty: isolatedGhostty } : {}),
-    theme: WOLFPACK_TERMINAL_THEME,
+    theme: document.body.classList.contains("tree-active")
+      ? { ...WOLFPACK_TERMINAL_THEME, background: "#24282c", foreground: "#e9eeee", brightBlack: "#b0bbc4" }
+      : WOLFPACK_TERMINAL_THEME,
     scrollback,
   });
   __wfTraceEvent(trace, "terminal.instance.created", { isolatedGhostty: !!isolatedGhostty, prewarmed: usedPrewarmedGhostty });
@@ -1238,7 +1240,7 @@ function fillTemplate(id: string, values: Readonly<Record<string, unknown>>): st
   return document.getElementById(id)!.innerHTML.replace(/\{(\w+)\}/g, (_match, key: string) => escAttr(values[key]));
 }
 
-async function importBundle<T>(name: "plan" | "inbox" | "workspace"): Promise<T> {
+async function importBundle<T>(name: "plan" | "inbox" | "workspace" | "tree"): Promise<T> {
   const src = document.querySelector<HTMLMetaElement>(`meta[name="wolfpack-${name}-src"]`)?.content;
   if (!src || !new RegExp(`^/${name}\\.bundle\\.js\\?v=[a-f0-9]{16}$`).test(src)) throw new Error(`Missing ${name} bundle`);
   return import(src);
@@ -1256,7 +1258,7 @@ document.addEventListener("click", async event => {
   if (!invoker || planOpen) return;
   event.stopPropagation();
   planOpen = true;
-  const surface = invoker.closest("#inbox-dialog, #inbox-detail, #inbox-plan, #workspace, #session-list, #sidebar-session-list, #drawer-list");
+  const surface = invoker.closest("#inbox-dialog, #inbox-detail, #inbox-plan, #tree-progress, #workspace, #session-list, #sidebar-session-list, #drawer-list");
   const { machine, sessionId, continuationRecords } = invoker.dataset;
   // WebKit pointer clicks don't focus buttons. The terminal bar deliberately keeps terminal focus.
   const bar = surface?.id === "inbox-plan";
@@ -1323,16 +1325,16 @@ function inspectSession(session: string, sessionId: string, machine: string | un
 
 function organizationMoveOptions(sourceId: string, machine: string, invoker: HTMLElement): OrganizationEditorOptions | null {
   const findGroup = () => sessionGroup(machine);
-  const findSource = () => findGroup()?.sessions.find(candidate => sessionIdentityId(candidate) === sourceId);
+  const findSource = () => onlineSession(machine, sourceId);
   const findRoot = () => { const source = findSource(); return source ? sessionGroupRoot(findGroup()!.sessions, source) : null; };
   const source = findSource();
   const session = findRoot();
   const sessionId = session && sessionIdentityId(session);
   const origin = resolveReadyMachineOrigin(machine);
-  if (!source || !SESSION_ORGANIZATION_ID.test(sourceId) || !sessionId || !SESSION_ORGANIZATION_ID.test(sessionId) || !isSessionOrganization(session?.organization) || !findGroup()?.online) return null;
+  if (!source || !SESSION_ORGANIZATION_ID.test(sourceId) || !sessionId || !SESSION_ORGANIZATION_ID.test(sessionId) || !isSessionOrganization(session?.organization)) return null;
   const isCurrent = () => {
     const root = findRoot();
-    return Boolean(findGroup()?.online && root && sessionIdentityId(root) === sessionId && isSessionOrganization(root.organization)
+    return Boolean(root && sessionIdentityId(root) === sessionId && isSessionOrganization(root.organization)
       && (!machine || resolveReadyMachineOrigin(machine) === origin && origin !== undefined));
   };
   const request = async (opts?: RequestInit): Promise<SessionOrganization> => {
@@ -1380,8 +1382,7 @@ function organizationHtml(session: DelegationSessionLike, machine: string): stri
 }
 
 function pinnedSessionInspectionTarget(session: string, machine: string): SessionInspectorTarget | null {
-  const group = sessionGroup(machine);
-  const selected = group?.sessions.find(candidate => candidate.name === session);
+  const selected = sessionGroup(machine)?.sessions.find(candidate => candidate.name === session);
   const sessionId = selected && sessionIdentityId(selected);
   return sessionId ? { session, sessionId, machine } : null;
 }
@@ -1514,23 +1515,23 @@ function expandSessionDashboard(): void {
   setSidebarCollapsedImmediately(true);
 }
 
+function collapseSessionDashboard(): void {
+  if (!state.sessionsExpanded) return;
+  state.sessionsExpanded = false;
+  document.body.classList.remove("sessions-expanded");
+  document.getElementById("sidebar-expand-btn")?.classList.remove("active");
+  // Settle the terminal width before mounting Ghostty. Animating the pinned
+  // sidebar here makes the initial attach use an obsolete column count.
+  if (state.sidebarPinned) setSidebarCollapsedImmediately(false);
+}
+
 function applyDesktopViewNavigation(viewName: string): void {
   // With no focused workspace, Sessions is the full menu, not a sidebar beside a blank Main.
   if (viewName === "sessions" && !state.currentSession && !hasPreservedGrid()) {
     expandSessionDashboard();
   }
   // Exit expanded sessions mode when navigating away from sessions.
-  if (viewName !== "sessions" && state.sessionsExpanded) {
-    state.sessionsExpanded = false;
-    document.body.classList.remove("sessions-expanded");
-    const expandBtn = document.getElementById("sidebar-expand-btn");
-    if (expandBtn) expandBtn.classList.remove("active");
-    // Restore sidebar based on pin state.
-    if (state.sidebarPinned) {
-      const sidebar = document.getElementById("desktop-sidebar");
-      if (sidebar) { sidebar.classList.remove("collapsed"); state.sidebarCollapsed = false; }
-    }
-  }
+  if (viewName !== "sessions") collapseSessionDashboard();
   const settingsBackBtn = document.getElementById("settings-back-btn");
   if (settingsBackBtn) settingsBackBtn.style.display = viewName === "settings" ? "block" : "none";
   if (viewName === "settings") {
@@ -1598,15 +1599,18 @@ function applyMobileViewNavigation(viewName: string): void {
     renderDrawerList();
     chip.style.display = "flex";
     headerCenter.style.transform = "";
-    const machineLabel = document.getElementById("header-machine-label");
-    if (getWorkspaceMachines().length > 0) {
-      const machineName = state.currentMachine
-        ? (getWorkspaceMachines().find(machine => machine.url === state.currentMachine)?.name || "remote")
-        : (state.selfName || "local");
-      machineLabel.textContent = machineName;
-      machineLabel.style.display = "block";
-    }
+    updateHeaderMachine();
   }
+}
+
+function updateHeaderMachine(): void {
+  const label = document.getElementById("header-machine-label");
+  const machines = getWorkspaceMachines();
+  if (!machines.length) { label.style.display = "none"; return; }
+  label.textContent = state.currentMachine
+    ? (machines.find(machine => machine.url === state.currentMachine)?.name || "remote")
+    : (state.selfName || "local");
+  label.style.display = "block";
 }
 
 // One history entry per Inbox → terminal visit, not per switch. Never replay a terminal on Forward.
@@ -1668,7 +1672,7 @@ function showView(name: string, skipAnimation?: boolean, refreshSessions = true)
 
 /** Only acknowledge the observed machine, UUID and transition, never a reused display name. */
 async function acknowledgeRuntimeState(sessionId: string, machine = ""): Promise<void> {
-  const session = sessionGroup(machine)?.sessions.find(candidate => sessionIdentityId(candidate) === sessionId);
+  const session = onlineSession(machine, sessionId);
   const transitionSequence = session?.runtimeState?.transitionSequence;
   if (!session?.runtimeState?.unseen || !Number.isInteger(transitionSequence) || transitionSequence < 1) return;
   try {
@@ -1890,7 +1894,7 @@ function renderSessionListFromState(): void {
 // Use one machine scope for the Inbox families and the remaining inventory.
 function sessionChooserHtml(surface: MachineGroupSurface, groups: typeof state.lastSessionGroups): string {
   const multiMachine = groups.some(group => group.machine.url);
-  const local = state.lastSessionGroups.find(group => group.machine.url === "");
+  const local = sessionGroup();
   const shown = multiMachine ? groups : local ? [local] : [];
   const inventory = shown.map((group, index) => renderMachineGroupHtml(group, multiMachine, surface, index)).join("");
   return surface === "main" ? renderAttentionHtml(shown) + inventory : inventory;
@@ -2453,7 +2457,7 @@ function reconcileMachineSessionGroups(): void {
   state.lastSessionGroups = state.lastSessionGroups.filter(group => !group.machine.url || byIdentity.has(group.machine.url));
   for (const peer of peers) {
     if (peer.status === "ready") continue;
-    const previous = state.lastSessionGroups.find(group => group.machine.url === peer.identity);
+    const previous = sessionGroup(peer.identity);
     const group = {
       machine: { url: peer.identity, name: peer.displayName, version: peer.version || "" },
       sessions: [], online: false, pending: false,
@@ -2523,7 +2527,7 @@ function refreshMachineSessions(machineIdentity: string, force = false): Promise
       if (!meta) return;
       const group = await fetchMachine(machineIdentity, meta, current, controller.signal);
       if (current()) {
-        const previous = state.lastSessionGroups.find(candidate => candidate.machine.url === machineIdentity);
+        const previous = sessionGroup(machineIdentity);
         const updated = { ...group, lastSuccessAt: group.online ? Date.now() : previous?.lastSuccessAt,
           staleSince: group.online ? undefined : previous?.staleSince ?? Date.now() };
         state.lastSessionGroups = [...state.lastSessionGroups.filter(candidate => candidate.machine.url !== machineIdentity), updated];
@@ -2556,7 +2560,7 @@ function loadSessions(force = false): Promise<void> {
   if (document.visibilityState !== "visible") return Promise.resolve();
   state.loadSessionsEpoch++;
   const machines = ["", ...getWorkspaceMachines().map(machine => machine.url)];
-  if (!state.lastSessionGroups.some(group => !group.machine.url)) {
+  if (!sessionGroup()) {
     state.lastSessionGroups.unshift({
       machine: { url: "", name: state.selfName || "this machine", version: state.selfVersion },
       sessions: [], online: false, pending: true,
@@ -2572,7 +2576,7 @@ function loadSessions(force = false): Promise<void> {
 
 function onlineSession(machine: string, id: string) {
   const group = sessionGroup(machine);
-  return group?.online && group.sessions.find(session => sessionIdentityId(session) === id);
+  return group?.online ? group.sessions.find(session => sessionIdentityId(session) === id) : undefined;
 }
 
 async function openSessionFromNotificationRoute(expectedLoadEpoch: number): Promise<void> {
@@ -2600,13 +2604,13 @@ async function openSessionFromNotificationRoute(expectedLoadEpoch: number): Prom
 async function retryMachine(machineIdentity: string, event?: Event): Promise<void> {
   event?.stopPropagation();
   try {
-    const previous = state.lastSessionGroups.find(candidate => candidate.machine.url === machineIdentity);
+    const previous = sessionGroup(machineIdentity);
     if (previous?.failure !== "auth" || (machineIdentity && !resolveReadyMachineOrigin(machineIdentity))) {
       await tailnetDiscoveryAutoRefresh.requestRefresh();
     }
     const origin = resolveReadyMachineOrigin(machineIdentity);
     if (machineIdentity && !origin) return;
-    const group = state.lastSessionGroups.find(candidate => candidate.machine.url === machineIdentity);
+    const group = sessionGroup(machineIdentity);
     if (group?.failure === "auth") {
       interactiveMachineAuth.get(machineIdentity)?.abort();
       const owner = new AbortController();
@@ -2695,23 +2699,24 @@ function collapseAutoExpandedSidebarImmediately(): void {
   }
 }
 
-async function openSession(name, machineUrl) {
+function terminalMachineReady(machine: string): boolean {
+  if (!machine || resolveReadyMachineOrigin(machine)) return true;
+  singleTerminalPool.evictMachine(machine);
+  return false;
+}
+
+async function openSession(name, machineUrl, familyGrid = !document.documentElement.dataset.home) {
   const targetMachine = machineUrl || "";
-  if (targetMachine && !resolveReadyMachineOrigin(targetMachine)) {
-    singleTerminalPool.evictMachine(targetMachine);
-    await showMachineUnavailable();
-    return;
-  }
+  if (!terminalMachineReady(targetMachine)) return showMachineUnavailable();
   if (isDesktop()) {
     revealWorkspaceTerminals();
-    const delegation = delegationWorkspaceContext(name, targetMachine);
+    const delegation = familyGrid && delegationWorkspaceContext(name, targetMachine);
     if (delegation) {
       if (delegation.root.name === name) openDelegationGrid(name, targetMachine);
       else focusDelegationSession(name, targetMachine);
       return;
     }
   }
-  const inspectionTarget = pinnedSessionInspectionTarget(name, targetMachine);
   const trace = __wfTraceStart(name, targetMachine, { mode: "single" });
   __wfTraceEvent(trace, "openSession.start");
   if (state.activeDelegationRoot) {
@@ -2720,18 +2725,10 @@ async function openSession(name, machineUrl) {
   }
   if (state.currentView !== "terminal" && hasPreservedGrid()) clearPreservedGrid();
   // Exit expanded sessions mode when opening a session
-  if (state.sessionsExpanded) {
-    state.sessionsExpanded = false;
-    document.body.classList.remove("sessions-expanded");
-    const expandBtn = document.getElementById("sidebar-expand-btn");
-    if (expandBtn) expandBtn.classList.remove("active");
-    // Settle the terminal-width layout before mounting Ghostty. Animating the
-    // pinned sidebar here makes the initial attach use an obsolete column count.
-    if (state.sidebarPinned) setSidebarCollapsedImmediately(false);
-  }
+  collapseSessionDashboard();
   // On desktop with grid active, clicking a card focuses or exits grid
   if (isDesktop() && isGridActive()) {
-    const gridIdx = state.gridSessions.findIndex(gs => gs.session === name && (gs.machine || "") === (machineUrl || ""));
+    const gridIdx = state.gridSessions.findIndex(gs => gs.session === name && (gs.machine || "") === targetMachine);
     if (gridIdx !== -1) {
       setGridFocus(gridIdx);
       return;
@@ -2741,7 +2738,7 @@ async function openSession(name, machineUrl) {
   }
   // On desktop, if already in terminal view, do a session switch
   if (isDesktop() && state.currentView === "terminal" && state.currentSession) {
-    const switching = name !== state.currentSession || (machineUrl || "") !== state.currentMachine;
+    const switching = name !== state.currentSession || targetMachine !== state.currentMachine;
     if (switching && !singleTerminalPool.has(singleTerminalKey(name, targetMachine))) {
       hideTerminalCanvasForTeardown();
     }
@@ -2755,8 +2752,8 @@ async function openSession(name, machineUrl) {
     return;
   }
   destroyTerminal();
-  state.termTarget = inspectionTarget;
-  setState({ currentSession: name, currentMachine: machineUrl || "" });
+  state.termTarget = pinnedSessionInspectionTarget(name, targetMachine);
+  setState({ currentSession: name, currentMachine: targetMachine });
   document.dispatchEvent(new Event("wolfpack-extension-scope-change"));
   recordRecent(state.currentMachine, name);
   wpMetrics.reset();
@@ -3547,7 +3544,7 @@ async function createSessionWithAgent(cmd: string) {
   createError.textContent = "";
   createError.classList.remove("visible");
   await pickerLaunch.createSession({ ...selection, autonomous }, cmd, sessionName, {
-    created: session => {
+    created: (session, sessionId) => {
       showTerminalLoading(sessionName || project);
       setState({ currentSession: session, currentMachine: machine });
       // Refresh session list in background so it doesn't block terminal init
@@ -3557,7 +3554,7 @@ async function createSessionWithAgent(cmd: string) {
         addToGrid(session, machine);
       } else {
         destroyTerminal();
-        initTerminal();
+        void initTerminal(undefined, sessionId ? { session, machine, sessionId } : null);
       }
     },
     failed: error => {
@@ -3589,6 +3586,7 @@ type TerminalTakeControlState = { displaced: boolean; autoTakeControl: boolean }
 
 interface SingleTerminalEntry {
   readonly key: TerminalPoolKey;
+  readonly sessionId?: string;
   readonly element: HTMLElement;
   readonly slowLoad: TerminalSlowLoadIndicator;
   readonly liveGate: TerminalLiveGate;
@@ -3827,6 +3825,8 @@ function handleTerminalSubSessionOpened(parentSession: string, session: string):
   if (state.currentSession !== parentSession) return;
   if (state.gridSessions.length > 0) return;
   if (session === parentSession) return;
+  // Tree observes a new worker through the session projection, not another PTY.
+  if (document.documentElement.dataset.home) { invalidateMachineSessions(state.currentMachine); return; }
   addToGrid(session, state.currentMachine || "");
 }
 
@@ -4080,6 +4080,8 @@ async function initTerminal(
   const key = singleTerminalKey(state.currentSession, state.currentMachine);
   // Also releases a stale visible entry (grid paths clear
   // state.terminalController without the pool) before the hit lookup.
+  // A replacement may reuse the display name while the previous viewer is parked.
+  if (singleTerminalPool.get(key)?.sessionId !== state.termTarget?.sessionId) singleTerminalPool.evict(key);
   if (showPooledTerminal(key)) return;
   const isMobile = !isDesktop();
   const container = document.getElementById(SINGLE_TERMINAL_SHELL_ID);
@@ -4089,7 +4091,7 @@ async function initTerminal(
 
   const { entry } = singleTerminalPool.open(key, () => {
     const created: SingleTerminalEntry = {
-      key,
+      key, sessionId: inspectionTarget?.sessionId,
       element: container,
       slowLoad,
       liveGate: createTerminalLiveGate({
@@ -4359,13 +4361,12 @@ function sessionChooserUi(session, machine: string) {
 async function killSession(name, e, machineUrl) {
   e.stopPropagation();
   const machine = machineUrl || "";
-  const selected = state.lastSessionGroups.find(group => group.machine.url === machine)?.sessions.find(session => session.name === name);
+  const selected = sessionGroup(machine)?.sessions.find(session => session.name === name);
   const pinnedId = selected ? sessionIdentityId(selected) : null;
   const delegationReturnTarget = name === state.focusedDelegationSession && state.activeDelegationRoot
     ? { session: state.activeDelegationRoot, machine: state.delegationMachine || "" }
     : null;
-  const session = state.lastSessionGroups.find(group => (group.machine.url || "") === (machineUrl || ""))?.sessions.find(session => session.name === name);
-  const action = session && sessionTier(session) === "fail" ? "Close" : "Stop";
+  const action = selected && sessionTier(selected) === "fail" ? "Close" : "Stop";
   const confirmed = await showAppDialog({
     title: `${action} session`,
     message: `${action} session "${name}"?`,
@@ -4684,11 +4685,7 @@ async function switchSession(val) {
     machineUrl = "";
     name = val;
   }
-  if (machineUrl && !resolveReadyMachineOrigin(machineUrl)) {
-    singleTerminalPool.evictMachine(machineUrl);
-    await showMachineUnavailable();
-    return;
-  }
+  if (!terminalMachineReady(machineUrl)) return showMachineUnavailable();
   if (name === state.currentSession && machineUrl === state.currentMachine) {
     // The mounted controller owns its exact target through reconnect/conflict.
     if (state.terminalController) {
@@ -4721,15 +4718,7 @@ async function switchSession(val) {
   recordRecent(machineUrl, name);
   restoreDraft();
   renderDrawerList();
-  // Update machine label in header (showView sets it, but drawer bypasses showView)
-  const hml = document.getElementById("header-machine-label");
-  if (getWorkspaceMachines().length > 0) {
-    const mName = machineUrl
-      ? (getWorkspaceMachines().find(m => m.url === machineUrl)?.name || "remote")
-      : (state.selfName || "local");
-    hml.textContent = mName;
-    hml.style.display = "block";
-  }
+  updateHeaderMachine();
   void initTerminal(TERMINAL_PREFILL_MODE.FULL);
   renderSidebar();
 }
@@ -5243,7 +5232,7 @@ document.addEventListener("keydown", (e) => {
   // Cmd+ArrowUp / Cmd+ArrowDown — previous/next rendered session card.
   if (cardNavigationShortcut && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
     // Projects has its own selection, not the hidden dashboard order.
-    if (state.currentView === "sessions" && !document.getElementById("session-list").getClientRects().length) return;
+    if (document.body.classList.contains("tree-active") || state.currentView === "sessions" && !document.getElementById("session-list").getClientRects().length) return;
     e.preventDefault();
     e.stopPropagation();
     const renderedTargets = renderedSessionNavigationTargets();
@@ -5520,7 +5509,7 @@ function renderMachinesList(): void {
   }
   el.innerHTML = machines.map((machine) => {
     const dot = machine.ready ? "green" : "red";
-    const group = state.lastSessionGroups.find(candidate => candidate.machine.url === machine.url);
+    const group = sessionGroup(machine.url);
     const service = group?.pending ? "connecting" : group?.online ? "available" : group ? machineFailureLabel(group.failure || "unknown") : "not checked";
     const status = machine.ready ? `Handshake verified; sessions: ${service}` : machine.diagnostic || "offline";
     return fillTemplate("machine-item", { dot, status, name: machine.name, url: machine.url, health: group ? ` · ${machineHealthDetail(group)}` : "" });
@@ -5798,7 +5787,7 @@ interface SessionOrderContext {
 }
 
 function sessionOrderContext(machineUrl: string): SessionOrderContext | null {
-  const group = state.lastSessionGroups.find(candidate => (candidate.machine.url || "") === machineUrl);
+  const group = sessionGroup(machineUrl);
   if (!group) return null;
   const rows = sessionOrderRows(group.sessions, machineUrl);
   const order = rows.flatMap(row => {
@@ -5816,7 +5805,7 @@ function sessionOrderSiblingScope(
   if (!movingRow) return [];
   const priorities = sessionTriagePriorities(context.rows);
   const movingTier = sessionTier(priorities.get(movingRow)!);
-  const inventory = state.lastSessionGroups.find(group => (group.machine.url || "") === moving.machineUrl)?.sessions ?? [];
+  const inventory = sessionGroup(moving.machineUrl)?.sessions ?? [];
   const groupRows = projectSessionGroups(inventory, context.rows).find(group => group.rows.includes(movingRow))?.rows ?? [];
   return groupRows.flatMap(row => {
     const identity = sessionOrderIdentity(row.session, moving.machineUrl);
@@ -6196,7 +6185,7 @@ function bindHtmlEventListeners(): void {
       if (!options) return null;
       return target => {
         const destination = target.dataset.group || null;
-        const inventory = state.lastSessionGroups.find(group => (group.machine.url || "") === moving.machineUrl)?.sessions ?? [];
+        const inventory = sessionGroup(moving.machineUrl)?.sessions ?? [];
         if (!options.isCurrent() || !target.isConnected || target.dataset.machine !== moving.machineUrl || target.dataset.groupKind !== "group"
           || options.initial.group === destination || !projectSessionGroups(inventory, projectDelegationSessions(inventory)).some(group => group.kind === "group" && group.label === destination)) return;
         showOrganizationEditor({ ...options, destination });
@@ -6375,7 +6364,7 @@ importBundle<typeof import("./inbox")>("inbox").then(module => {
       if (state.currentView !== "terminal") return null;
       const panes = activeGridTerminalSessions();
       const target = panes ? panes[panes === state.gridSessions ? state.gridFocusIndex : state.delegationGridFocusIndex] : state.termTarget;
-      return target?.sessionId ? { machine: target.machine || "", sessionId: target.sessionId } : null;
+      return target?.sessionId ? { machine: target.machine || "", sessionId: target.sessionId, grid: !!panes } : null;
     },
     // Previews update in the background. Only explicit inspection may prompt for credentials.
     snapshot: (id, machine, signal) => requestSnapshot(id, machine, signal, false),

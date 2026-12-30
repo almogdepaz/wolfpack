@@ -1551,6 +1551,7 @@ export const controlApiSource: ControlApiSource = {
       response: object({
         ok: boolean(),
         session: ref("SessionName"),
+        sessionId: ref("SessionId"),
       }, ["ok", "session"]),
       errors: ["400 ErrorEnvelope", "404 ErrorEnvelope", "409 ErrorEnvelope", "503 ErrorEnvelope"],
     },

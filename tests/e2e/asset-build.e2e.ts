@@ -9,7 +9,7 @@ test.beforeAll(async () => { server = await startTestServer(); });
 test.afterAll(async () => { await server?.close(); });
 
 for (const mode of ["normal", "reduced-motion", "forced-colors"] as const) test(`canonical stylesheet preserves cascade, animations and accessibility (${mode})`, async ({ page, context }, testInfo) => {
-  const styles = ["styles.css", "inbox.css", "workspace.css"];
+  const styles = ["styles.css", "inbox.css", "workspace.css", "tree.css"];
   const reference = styles.map(file => readFileSync(
     file === "styles.css" && process.env.WOLFPACK_STYLES_REFERENCE || new URL(`../../src/browser/${file}`, import.meta.url), "utf8",
   )).join("\n");

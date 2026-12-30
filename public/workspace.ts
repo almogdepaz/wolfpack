@@ -12,6 +12,7 @@ import { sessionIdentityId, sessionParentReference } from "./session-reference";
 import { sessionSection } from "./session-triage";
 import { activityFeed, landingProject, planOwner, projectOf, projects, workSection } from "./workspace-model";
 import type { Project, WorkSection } from "./workspace-model";
+import type { createTree } from "./tree";
 
 /** The Inbox renders the one review surface, keeps its decisions and owns every acknowledgement. */
 export interface ReviewActions {
@@ -21,6 +22,7 @@ export interface ReviewActions {
   update(): void;
   openTerminal(target: InboxTarget): void;
   openSheet(view: View, focusAfter: string): void;
+  openBrief(target: InboxTarget, focusAfter: string): void;
 }
 
 export interface Workspace {
@@ -156,6 +158,7 @@ export function createWorkspace(host: InboxHost, surface: Surface, inbox: Review
 
   function review(target: InboxTarget): boolean {
     if (!home()) return false;
+    tree?.showOverview();
     const project = projectOf(all, target);
     if (search.value) {
       document.querySelector(".mobile-session-search")?.removeAttribute("open");
@@ -189,7 +192,7 @@ export function createWorkspace(host: InboxHost, surface: Surface, inbox: Review
     pane.select(null);
     shown = null;
     pane.update();
-    (value === "projects" ? root.querySelector<HTMLElement>("h1") : el("inbox-projects"))?.focus({ preventScroll: true });
+    (value === "projects" ? root.querySelector<HTMLElement>("#tree-start:not([hidden]) h2, h1") : el("inbox-projects"))?.focus({ preventScroll: true });
   }
 
   // ── Rendering. Only changed parts are replaced, and live text never rebuilds a row under the pointer. ──
@@ -428,12 +431,12 @@ export function createWorkspace(host: InboxHost, surface: Surface, inbox: Review
     pane.update();
   }
 
-  /** The existing grid, opened only on request. Opening a parent would first open its own family grid. */
+  /** An explicit grid starts from a single terminal, even for a parent with workers. */
   function openGrid(project: Project): void {
     const targets = watched(project, spotOf(project.key)).flatMap(target => {
-      const { session, group } = resolveTarget(host.groups(), target);
-      return session ? [{ target, name: session.name, parent: group.sessions.some(child => sessionParentReference(child)?.wolfpackSessionId === target.sessionId) }] : [];
-    }).sort((left, right) => Number(left.parent) - Number(right.parent));
+      const { session } = resolveTarget(host.groups(), target);
+      return session ? [{ target, name: session.name }] : [];
+    });
     const [first, ...others] = targets;
     if (!first) return;
     pane.open(first.target);
@@ -452,7 +455,7 @@ export function createWorkspace(host: InboxHost, surface: Surface, inbox: Review
     Object.assign(current, { stamp, at: Date.now(), busy: true });
     void host.api(`/continuations/v1/get?id=${encodeURIComponent(id)}`, undefined, machine, false).then(response => {
       const { record } = response as { record: Continuation };
-      if (record.owner.sessionId !== sessionId) throw new Error("Plan owner changed");
+      if (record.id !== id || record.owner.sessionId !== sessionId) throw new Error("Plan owner changed");
       Object.assign(current, { record, failed: false });
     }).catch(() => { current.failed = true; }).finally(() => {
       current.busy = false;
@@ -476,10 +479,10 @@ export function createWorkspace(host: InboxHost, surface: Surface, inbox: Review
     planBody.append(recordSection(record, open, [], false, `Revision ${record.revision}`));
   }
 
-  function updatePlan(project: Project, spot: Spot): void {
+  function updatePlan(project: Project, spot: Spot, panel?: HTMLElement): void {
     const sessionId = spot.tab === "overview" || spot.tab === "plan" ? spot.target?.sessionId ?? null : null;
     const owner = planOwner(project, sessionId), beside = wide.matches;
-    const slot = beside ? side : planSlot;
+    const slot = panel ?? (beside ? side : planSlot);
     if (planHead.parentElement !== slot) slot.append(planHead, planBody);
     if (!owner?.continuation) {
       plan = null;
@@ -492,7 +495,7 @@ export function createWorkspace(host: InboxHost, surface: Surface, inbox: Review
     const { continuation } = owner, count = continuation.records.length;
     paint(planHead, `<h2>${esc(continuation.headline || "Plan")}</h2><p>Plan of ${esc(owner.name)}${count > 1 ? ` · 1 of ${count}` : ""}</p>${
       host.badge(continuation, project.machine, sessionIdentityId(owner) ?? owner.name, "Full Plan")}`);
-    if (beside || spot.tab === "plan") readPlan(owner, project.machine);
+    if (panel || beside || spot.tab === "plan") readPlan(owner, project.machine);
     renderPlan();
   }
 
@@ -564,13 +567,23 @@ export function createWorkspace(host: InboxHost, surface: Surface, inbox: Review
     else root.querySelector<HTMLElement>("h1")?.focus({ preventScroll: true });
   }
 
+  let tree: ReturnType<typeof createTree> | null | undefined;
+  host.importBundle<typeof import("./tree")>("tree").then(module => {
+    tree = module.createTree(host, inbox, { updatePlan, loadPreview, formatSnapshot, readingPosition, newSessionHere });
+  }).catch(error => {
+    console.error("Could not load parent terminals", error);
+    tree = null; // Project overview remains usable.
+  }).finally(pane.update);
+
   function place(): boolean | undefined {
-    if (!home()) return undefined;
+    if (!home()) { tree?.update([], null, false); return undefined; }
     const groups: readonly InboxGroup[] = host.groups();
     all = projects(groups);
     const current = host.current(), currentProject = current && projectOf(all, current);
     crumb.hidden = !currentProject;
     if (currentProject && crumb.textContent !== currentProject.name) crumb.textContent = currentProject.name;
+    const start = !sessionsView.inert && !search.value.trim();
+    const launch = tree?.update(all, current, start);
     if (sessionsView.inert) { away = true; readScreens([]); return undefined; }
 
     // Search and an empty installation use the session list, with its own rows and first-session guide.
@@ -578,6 +591,11 @@ export function createWorkspace(host: InboxHost, surface: Surface, inbox: Review
     const view = search.value.trim() ? "list" : all.length ? "" : !local || local.pending ? "loading" : "list";
     if (view) { root.dataset.view = view; document.documentElement.dataset.page = view; readScreens([]); return false; }
 
+    if (launch || tree === undefined) {
+      root.dataset.view = document.documentElement.dataset.page = launch ? "tree" : "loading";
+      readScreens([]);
+      return false;
+    }
     if (!route && !restore(history.state?.workspace)) {
       const requests = requestsOf(everything()).flatMap(({ project, session }) => targetOf(project, session) ?? []);
       const landing = phone.matches ? undefined : landingProject(all, requests, stored(PROJECT_KEY));
@@ -670,8 +688,7 @@ export function createWorkspace(host: InboxHost, surface: Surface, inbox: Review
   }
 
   /** The ordinary picker, opened on this machine and at this exact folder. The reader still confirms it. */
-  function newSessionHere(): void {
-    const project = here();
+  function newSessionHere(project = here()): void {
     if (!project) return;
     const opener = document.createElement("button");
     Object.assign(opener.dataset, { action: "new-session", machine: project.machine });
@@ -732,7 +749,7 @@ export function createWorkspace(host: InboxHost, surface: Surface, inbox: Review
 
   document.addEventListener("keydown", event => {
     // Single letters belong to whatever is being typed in, and to every dialog and other view.
-    if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey || event.altKey || event.repeat && event.key !== "j" && event.key !== "k"
+    if (root.dataset.view === "tree" || event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey || event.altKey || event.repeat && event.key !== "j" && event.key !== "k"
       || !useKeys.checked || phone.matches || !home() || !root.dataset.view || root.dataset.view === "list" || sessionsView.inert
       || document.querySelector("dialog[open]") || event.target instanceof HTMLElement && (event.target.isContentEditable || event.target.matches("input, textarea, select"))) return;
     const run = event.key === "?" ? () => keys.showModal() : Object.hasOwn(shortcuts, event.key) ? shortcuts[event.key] : undefined;
@@ -762,7 +779,7 @@ export function createWorkspace(host: InboxHost, surface: Surface, inbox: Review
   const terminal = el("workspace-terminal-region");
   function terminalBackdrop(event: MouseEvent): HTMLElement | null {
     const overlay = event.target;
-    if (!(overlay instanceof HTMLElement) || !overlay.matches("#drawer-backdrop, #inbox-dialog, .continuation-dialog")
+    if (!(overlay instanceof HTMLElement) || !overlay.matches("#drawer-backdrop, #inbox-dialog, #tree-requests, #tree-switcher, .continuation-dialog")
       || el("terminal-view").inert) return null;
     const containsPress = (element: Element): boolean => {
       const box = element.getBoundingClientRect();
@@ -788,10 +805,15 @@ export function createWorkspace(host: InboxHost, surface: Surface, inbox: Review
   }, true);
 
   // Leaving a terminal replays the entry below it. A button that names another place must win over that entry.
+  function rememberReturn(): void {
+    if (tree && !tree.overview) history.replaceState({ ...history.state, workspace: undefined }, "");
+    else remember(false);
+  }
+
   function leaveTo(next: Route): void {
     leaving = history.state?.wolfpackTerminal === true;
     route = next;
-    if (!leaving) remember(false);
+    if (!leaving) rememberReturn();
   }
   for (const id of ["inbox-home", "mobile-sessions"]) {
     el(id).addEventListener("click", () => {
@@ -809,12 +831,13 @@ export function createWorkspace(host: InboxHost, surface: Surface, inbox: Review
     const spot = spotOf(project.key);
     spot.target = spot.terminal = current;
     // The Inbox button owns the way back from a terminal, so take the same one.
+    tree?.showOverview();
     exit = { at: "project", key: project.key };
     el("inbox-home").click();
   });
   window.addEventListener("popstate", event => {
     if (!home()) return;
-    if (leaving) { leaving = false; remember(false); return; }
+    if (leaving) { leaving = false; rememberReturn(); return; }
     if (restore(event.state?.workspace)) {
       pane.update();
       if (phone.matches && !sessionsView.inert && route?.at === "home") focusKey("ws:title");

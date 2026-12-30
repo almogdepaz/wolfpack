@@ -24,6 +24,7 @@
     "terminal-pool.ts",
     "terminal-resize-lifecycle.ts",
     "workspace.ts",
+    "tree.ts",
     "types-globals.d.ts"
   ]
 }

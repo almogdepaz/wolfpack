@@ -61,6 +61,8 @@ const SHELL_ASSETS = [
   "/inbox.bundle.js?v=__WOLFPACK_ASSET_VERSION__",
   "/workspace.css?v=__WOLFPACK_ASSET_VERSION__",
   "/workspace.bundle.js?v=__WOLFPACK_ASSET_VERSION__",
+  "/tree.css?v=__WOLFPACK_ASSET_VERSION__",
+  "/tree.bundle.js?v=__WOLFPACK_ASSET_VERSION__",
   "/sidebar-bootstrap.js?v=__WOLFPACK_ASSET_VERSION__",
   "/app.bundle.js?v=__WOLFPACK_ASSET_VERSION__",
   "/manifest.json",
