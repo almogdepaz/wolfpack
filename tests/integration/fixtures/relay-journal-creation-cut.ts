@@ -7,7 +7,10 @@ const native = { ...fs }, nativeSqlite = { ...sqlite };
 const [root, marker, cut] = process.argv.slice(2);
 const final = join(root!, "restart-safe-v1.sqlite"), staging = final + ".initializing";
 const stop = (path: string) => {
-  native.writeFileSync(marker!, JSON.stringify({ cut, path, pid: process.pid }), { mode: 0o600 });
+  // The parent reads the marker as soon as it exists. Publish only complete JSON.
+  const pending = `${marker}.tmp`;
+  native.writeFileSync(pending, JSON.stringify({ cut, path, pid: process.pid }), { mode: 0o600 });
+  native.renameSync(pending, marker!);
   process.kill(process.pid, "SIGSTOP");
 };
 // Inject at real filesystem/native boundaries only in this child process.
