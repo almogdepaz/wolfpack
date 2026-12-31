@@ -217,7 +217,7 @@ header h1 {
   touch-action: pan-y; /* let browser handle vertical scroll, we handle horizontal */
 }
 /* Focusing the sliding picker must not scroll the whole workspace sideways. */
-#view-container:has(#agent-view.visible) { overflow: clip; }
+#view-container:has(#projects-view.visible, #agent-view.visible) { overflow: clip; }
 #view-container::after {
   content: '';
   position: absolute;
@@ -960,8 +960,11 @@ body.no-animations, body.no-animations * {
 }
 .project-picker-panel[hidden],
 .project-flow-panel[hidden] { display: none; }
+.session-destination { margin-bottom: 12px; overflow-wrap: anywhere; color: var(--text-2); }
 .project-search-field {
   display: grid;
+  grid-template-columns: auto minmax(0,1fr);
+  align-items: center;
   gap: 10px;
   padding: 16px 10px;
   background: var(--bg-surface);
@@ -972,7 +975,7 @@ body.no-animations, body.no-animations * {
   letter-spacing: 0;
   text-transform: none;
 }
-.project-search-field input,
+.project-field,
 .directory-browser-path-form input,
 .create-project-form input {
   width: 100%;
@@ -990,7 +993,7 @@ body.no-animations, body.no-animations * {
   caret-color: var(--accent);
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
-.project-search-field input:focus,
+.project-field:focus,
 .directory-browser-path-form input:focus,
 .create-project-form input:focus {
   border-color: var(--accent);
@@ -2268,7 +2271,7 @@ body:not(:has(#terminal-view.visible)) #workspace-restore,#workspace-restore[hid
     font-size: 18px;
   }
   .project-search-field { gap: 6px; padding: 8px; }
-  .project-search-field input,
+  .project-field,
   .directory-browser-path-form input,
   .create-project-form input { font-size: 13px; }
   .settings-section label {
@@ -2832,7 +2835,7 @@ body:not(:has(#terminal-view.visible)) #workspace-restore,#workspace-restore[hid
   .app-dialog-field input,
   .session-name-input,
   .agent-add-input,
-  .project-search-field input,
+  .project-field,
   .directory-browser-path-form input,
   .create-project-form input { font-size: 16px; }
 }

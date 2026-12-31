@@ -11,7 +11,7 @@ import {
 } from "./app-state";
 
 import {
-  initGridDeps, acknowledgeGridSession,
+  initGridDeps, acknowledgeGridSession, activeGridTerminalSessions,
   isGridActive,
   hasPreservedGrid, clearPreservedGrid, retireGridSessionsForMachine,
   retirePreservedGridSessionsForMachine,
@@ -1074,6 +1074,7 @@ async function refreshTailnetPeers(): Promise<TailnetPeerRefreshResult> {
     if (retainedEntries) renderMachinesList();
     throw error;
   } finally {
+    if (isCurrentGeneration()) updateProjectMachineLabels();
     if (discoveryAbort === owner) discoveryAbort = null;
   }
 }
@@ -1571,10 +1572,7 @@ function applyMobileViewNavigation(viewName: string): void {
     gear.style.display = "";
     title.textContent = "Wolfpack";
   } else if (viewName === "projects") {
-    back.style.display = "block";
-    back.onclick = () => { returnFromProjectPicker(); };
     gear.style.display = "none";
-    title.textContent = "select project";
     syncProjectPickerMobileHeader();
   } else if (viewName === "agent") {
     back.style.display = "block";
@@ -2703,7 +2701,7 @@ function terminalMachineReady(machine: string): boolean {
   return false;
 }
 
-async function openSession(name, machineUrl, familyGrid = !document.documentElement.dataset.home) {
+async function openSession(name, machineUrl, familyGrid = !document.documentElement.dataset.home, single = false) {
   const targetMachine = machineUrl || "";
   if (!terminalMachineReady(targetMachine)) return showMachineUnavailable();
   if (isDesktop()) {
@@ -2727,12 +2725,12 @@ async function openSession(name, machineUrl, familyGrid = !document.documentElem
   // On desktop with grid active, clicking a card focuses or exits grid
   if (isDesktop() && isGridActive()) {
     const gridIdx = state.gridSessions.findIndex(gs => gs.session === name && (gs.machine || "") === targetMachine);
-    if (gridIdx !== -1) {
+    if (!single && gridIdx !== -1) {
       setGridFocus(gridIdx);
       return;
     }
-    // Not in grid — exit grid mode and open normally
-    exitGridMode();
+    // Explicit single selection must not also attach the first pane during teardown.
+    exitGridMode(true);
   }
   // On desktop, if already in terminal view, do a session switch
   if (isDesktop() && state.currentView === "terminal" && state.currentSession) {
@@ -2800,7 +2798,7 @@ function pickerMenuCards(view: "projects" | "agent"): HTMLElement[] {
 }
 
 function handlePickerKeyboardNavigation(event: KeyboardEvent): void {
-  if (!isDesktop() || event.altKey || event.ctrlKey || event.metaKey) return;
+  if (!isDesktop() || event.altKey || event.ctrlKey || event.metaKey || event.target === machinePicker) return;
   const view = state.currentView === "projects" || state.currentView === "agent"
     ? state.currentView
     : null;
@@ -2835,8 +2833,7 @@ function projectRecentStore(): Record<string, unknown> {
     : {};
 }
 
-function loadProjectRecents(): readonly string[] {
-  const stored = projectRecentStore();
+function loadProjectRecents(stored = projectRecentStore()): readonly string[] {
   const recents = stored[state.projectMachine || "local"];
   return Array.isArray(recents) ? recents.filter((project): project is string => typeof project === "string") : [];
 }
@@ -2844,19 +2841,18 @@ function loadProjectRecents(): readonly string[] {
 function recordProjectRecent(project: string): void {
   const stored = projectRecentStore();
   const machine = state.projectMachine || "local";
-  const current = Array.isArray(stored[machine])
-    ? (stored[machine] as unknown[]).filter((value): value is string => typeof value === "string")
-    : [];
-  stored[machine] = [project, ...current.filter((value) => value !== project)].slice(0, MAX_VISIBLE_PROJECTS);
+  stored[machine] = [project, ...loadProjectRecents(stored).filter(value => value !== project)].slice(0, MAX_VISIBLE_PROJECTS);
   try { localStorage.setItem(PROJECT_RECENTS_STORAGE_KEY, JSON.stringify(stored)); }
   catch { /* recent ranking remains optional when storage is unavailable */ }
 }
 
-function renderProjectNames(projects: readonly string[]): void {
+function renderProjectNames(): void {
+  if (!projectNames) return;
+  const projects = rankProjectNames(projectNames, newProjectNameInput.value, loadProjectRecents(), MAX_VISIBLE_PROJECTS);
   resetPickerKeyboardSelection();
   const list = document.getElementById("project-list");
   if (!projects.length) {
-    list.innerHTML = '<div class="empty">No matching projects</div>';
+    list.innerHTML = projectNames.length ? '<div class="empty">No matching projects</div>' : '<div class="empty">No projects found</div>';
     return;
   }
   list.innerHTML = projects.map(name => fillTemplate("picker-card", {
@@ -2879,8 +2875,7 @@ function returnFromProjectPicker(): void {
   showView(state.viewBeforePicker || "sessions");
 }
 
-async function showProjectPicker(machineUrl?: string): Promise<void> {
-  const machine = machineUrl || "";
+async function showProjectPicker(machine = ""): Promise<void> {
   state.projectMachine = machine;
   // A new picker replaces rather than nests the previous machine's form,
   // including when that form was suspended behind Settings.
@@ -2888,19 +2883,12 @@ async function showProjectPicker(machineUrl?: string): Promise<void> {
     setState({ viewBeforeSettings: state.viewBeforePicker });
   }
   if (!isPickerView(state.currentView)) setState({ viewBeforePicker: state.currentView });
-  showView("projects");
+  if (state.currentView !== "projects") showView("projects");
   resetPickerKeyboardSelection();
-  const projectNameInput = document.getElementById("new-project-name") as HTMLInputElement;
-  const directoryInput = document.getElementById("directory-browser-path") as HTMLInputElement;
-  const createProjectInput = document.getElementById("new-project-create-name") as HTMLInputElement;
-  state.selectedProjectDir = "";
-  state.newProjectParent = "";
-  projectNameInput.value = "";
-  directoryInput.value = "";
-  createProjectInput.value = "";
+  state.selectedProjectDir = state.newProjectParent = "";
+  newProjectNameInput.value = directoryPath.value = createProjectName.value = "";
   showProjectPickerPanel("projects");
-  updateProjectMachineLabels();
-  projectNameInput.focus({ preventScroll: true });
+  if (document.activeElement !== machinePicker) newProjectNameInput.focus({ preventScroll: true });
   const list = document.getElementById("project-list");
   projectNames = null;
   list.innerHTML = '<div class="empty">Loading...</div>';
@@ -2908,11 +2896,7 @@ async function showProjectPicker(machineUrl?: string): Promise<void> {
   await pickerLaunch.loadProjects(machine, {
     loaded: projects => {
       projectNames = projects;
-      if (!projectNames.length) {
-        list.innerHTML = '<div class="empty">No projects in ~/Dev</div>';
-        return;
-      }
-      renderProjectNames(rankProjectNames(projectNames, "", loadProjectRecents(), MAX_VISIBLE_PROJECTS));
+      renderProjectNames();
     },
     failed: () => { list.innerHTML = '<div class="empty">Failed to load projects</div>'; },
   });
@@ -2926,29 +2910,33 @@ let directoryBrowserPurpose: DirectoryBrowserPurpose = "open";
 let directoryBrowserSelection: DirectoryBrowseResponse | null = null;
 let directoryBrowserFocusReturn: HTMLElement | null = null;
 
-function projectMachineName(): string {
-  if (!state.projectMachine) return state.selfName || "this machine";
-  return getWorkspaceMachines().find(machine => machine.url === state.projectMachine)?.name || "remote machine";
-}
+const machinePicker = document.getElementById("project-machine") as HTMLSelectElement;
+const directoryPath = document.getElementById("directory-browser-path") as HTMLInputElement;
+const directoryList = document.getElementById("directory-browser-list");
+const directoryCurrent = document.getElementById("directory-browser-current");
+const directorySelect = document.getElementById("directory-browser-select") as HTMLButtonElement;
+const directoryError = document.getElementById("directory-browser-error");
+const createProjectName = document.getElementById("new-project-create-name") as HTMLInputElement;
 
 function updateProjectMachineLabels(): void {
-  const machineName = projectMachineName();
-  document.querySelectorAll<HTMLElement>(".project-machine-name")
-    .forEach(element => { element.textContent = machineName; });
-  document.getElementById("open-folder-action")
-    ?.setAttribute("aria-label", `Open folder on ${machineName}`);
-  document.getElementById("create-project-action")
-    ?.setAttribute("aria-label", `Create project on ${machineName}`);
-  const pathMachine = document.getElementById("directory-browser-path-machine");
-  if (pathMachine) pathMachine.textContent = machineName;
-  const directoryTitle = document.getElementById("directory-browser-title");
-  if (directoryTitle) {
-    directoryTitle.textContent = directoryBrowserPurpose === "open"
-      ? `Choose folder on ${machineName}`
-      : `Choose a parent folder on ${machineName}`;
+  const machine = state.projectMachine;
+  const choices = [{ url: "", name: state.selfName || "this machine" }, ...getWorkspaceMachines()];
+  const options = choices.map(({ url, name }) => {
+    const origin = url && choices.some(other => other.url !== url && other.name === name) && resolveReadyMachineOrigin(url);
+    return new Option(origin ? name + " · " + new URL(origin).hostname : name, url);
+  });
+  // A lost selection must never silently become local.
+  if (machine && !resolveReadyMachineOrigin(machine)) options.push(new Option("Machine unavailable", machine));
+  if (machinePicker.length !== options.length || options.some((option, i) => !option.isEqualNode(machinePicker.options[i]))) {
+    machinePicker.replaceChildren(...options);
   }
-  const createTitle = document.getElementById("create-project-title");
-  if (createTitle) createTitle.textContent = `Create project on ${machineName}`;
+  machinePicker.value = machine;
+  const machineName = machinePicker.selectedOptions[0].textContent;
+  document.querySelectorAll(".project-machine-name").forEach(element => { element.textContent = machineName; });
+  document.getElementById("open-folder-action").setAttribute("aria-label", `Open folder on ${machineName}`);
+  document.getElementById("create-project-action").setAttribute("aria-label", `Create project on ${machineName}`);
+  document.getElementById("directory-browser-title").textContent =
+    `Choose ${directoryBrowserPurpose === "open" ? "" : "a parent "}folder on ${machineName}`;
 }
 
 function showProjectPickerPanel(panel: ProjectPickerPanel, focusTarget?: HTMLElement | null): void {
@@ -2975,16 +2963,18 @@ function syncProjectPickerMobileHeader(): void {
   back.style.display = "block";
   if (projectPickerPanel === "projects") {
     back.textContent = "← Back";
-    back.onclick = () => { returnFromProjectPicker(); };
+    back.onclick = returnFromProjectPicker;
     title.style.display = "";
-    title.textContent = "select project";
+    title.textContent = "New session";
     return;
   }
   back.textContent = "← Projects";
   title.style.display = "none";
-  back.onclick = projectPickerPanel === "directory"
-    ? () => { returnFromDirectoryBrowser(); }
-    : () => { showProjectPickerPanel("projects", document.getElementById("create-project-action")); };
+  back.onclick = projectPickerPanel === "directory" ? returnFromDirectoryBrowser : returnFromCreateProject;
+}
+
+function returnFromCreateProject(): void {
+  showProjectPickerPanel("projects", document.getElementById("create-project-action"));
 }
 
 function showCreateProjectPanel(focusTarget?: HTMLElement | null): void {
@@ -2995,7 +2985,7 @@ function showCreateProjectPanel(focusTarget?: HTMLElement | null): void {
 }
 
 function updateCreateProjectPreview(): void {
-  const name = (document.getElementById("new-project-create-name") as HTMLInputElement).value.trim();
+  const name = createProjectName.value.trim();
   const preview = document.getElementById("directory-create-preview");
   if (!preview) return;
   preview.textContent = name
@@ -3030,51 +3020,44 @@ function currentDirectoryName(selection: DirectoryBrowseResponse): string {
 
 function setDirectoryBrowserSelection(selection: DirectoryBrowseResponse | null): void {
   directoryBrowserSelection = selection;
-  const current = document.getElementById("directory-browser-current");
   const breadcrumbs = document.getElementById("directory-browser-breadcrumbs");
-  const list = document.getElementById("directory-browser-list");
-  const select = document.getElementById("directory-browser-select") as HTMLButtonElement;
   const selectionLabel = document.getElementById("directory-browser-selection-label");
-  const pathInput = document.getElementById("directory-browser-path") as HTMLInputElement;
-  current.textContent = selection?.current ?? "";
+  directoryCurrent.textContent = selectionLabel.textContent = selection?.current ?? "";
   breadcrumbs.replaceChildren();
-  list.replaceChildren();
-  select.disabled = !selection;
-  selectionLabel.textContent = selection?.current ?? "";
+  directoryList.replaceChildren();
+  directorySelect.disabled = !selection;
   if (!selection) return;
 
-  pathInput.value = selection.current;
   const directoryName = currentDirectoryName(selection);
-  select.textContent = directoryBrowserPurpose === "open" ? `Open “${directoryName}”` : "Use this folder";
-  select.setAttribute(
+  directorySelect.textContent = directoryBrowserPurpose === "open" ? `Open “${directoryName}”` : "Use this folder";
+  directorySelect.setAttribute(
     "aria-label",
     directoryBrowserPurpose === "open"
       ? `Open ${directoryName} folder`
       : `Use ${directoryName} as parent`,
   );
 
-  for (const breadcrumb of directoryBrowseBreadcrumbs(selection)) {
+  function folderButton(entry: DirectoryBrowseEntry): HTMLButtonElement {
     const button = document.createElement("button");
     button.type = "button";
+    button.onclick = event => { void loadDirectoryBrowser(entry.path, event.detail === 0); };
+    return button;
+  }
+
+  for (const breadcrumb of directoryBrowseBreadcrumbs(selection)) {
+    const button = folderButton(breadcrumb);
     button.textContent = breadcrumb.name;
     button.disabled = breadcrumb.path === selection.current;
     if (button.disabled) button.setAttribute("aria-current", "location");
-    button.addEventListener("click", (event) => {
-      void loadDirectoryBrowser(breadcrumb.path, event.detail === 0);
-    });
     breadcrumbs.append(button);
   }
 
   if (!selection.directories.length) {
-    const empty = document.createElement("div");
-    empty.className = "empty";
-    empty.textContent = "No child folders";
-    list.append(empty);
+    directoryList.innerHTML = '<div class="empty">No child folders</div>';
     return;
   }
   for (const directory of selection.directories) {
-    const button = document.createElement("button");
-    button.type = "button";
+    const button = folderButton(directory);
     button.className = "directory-browser-entry";
     button.setAttribute("aria-label", `Open ${directory.name}`);
     const icon = document.createElement("span");
@@ -3084,10 +3067,7 @@ function setDirectoryBrowserSelection(selection: DirectoryBrowseResponse | null)
     const name = document.createElement("span");
     name.textContent = directory.name;
     button.append(icon, name);
-    button.addEventListener("click", (event) => {
-      void loadDirectoryBrowser(directory.path, event.detail === 0);
-    });
-    list.append(button);
+    directoryList.append(button);
   }
 }
 
@@ -3099,7 +3079,7 @@ function directoryBrowseErrorCode(error: unknown): string | undefined {
 }
 
 function directoryBrowseErrorMessage(error: unknown): string {
-  const machineName = projectMachineName();
+  const machineName = machinePicker.selectedOptions[0].textContent;
   if (isRequestTimeout(error)) {
     return `The folder request timed out on ${machineName}. Wolfpack may be waiting for macOS folder authorization on that machine. Approve or deny the host prompt, or choose another folder.`;
   }
@@ -3109,26 +3089,25 @@ function directoryBrowseErrorMessage(error: unknown): string {
 
 async function loadDirectoryBrowser(path?: string, preserveKeyboardFocus = false): Promise<void> {
   const previousSelection = directoryBrowserSelection;
-  const list = document.getElementById("directory-browser-list");
-  const error = document.getElementById("directory-browser-error");
-  const select = document.getElementById("directory-browser-select") as HTMLButtonElement;
-  error.textContent = "";
-  select.disabled = true;
+  const originalPath = directoryPath.value;
+  const list = directoryList;
+  directoryError.textContent = "";
+  directorySelect.disabled = true;
   list.textContent = "Loading folders…";
   list.setAttribute("aria-busy", "true");
   if (preserveKeyboardFocus) list.focus({ preventScroll: true });
   await pickerLaunch.loadDirectory(state.projectMachine, path, {
     loaded: response => {
       if (!isDirectoryBrowseResponse(response)) throw new Error("invalid directory response");
+      // The user can type a different path while the first folder is still loading.
+      if (directoryPath.value === originalPath) directoryPath.value = response.current;
       setDirectoryBrowserSelection(response);
-      if (preserveKeyboardFocus) {
-        document.getElementById("directory-browser-current")?.focus({ preventScroll: true });
-      }
+      if (preserveKeyboardFocus) directoryCurrent.focus({ preventScroll: true });
     },
     failed: loadError => {
       setDirectoryBrowserSelection(previousSelection);
-      error.textContent = directoryBrowseErrorMessage(loadError);
-      if (preserveKeyboardFocus) error.focus({ preventScroll: true });
+      directoryError.textContent = directoryBrowseErrorMessage(loadError);
+      if (preserveKeyboardFocus) directoryError.focus({ preventScroll: true });
     },
     settled: () => { list.removeAttribute("aria-busy"); },
   });
@@ -3138,7 +3117,7 @@ function openDirectoryBrowser(trigger: HTMLElement, purpose: DirectoryBrowserPur
   directoryBrowserPurpose = purpose;
   directoryBrowserFocusReturn = trigger;
   setDirectoryBrowserSelection(null);
-  document.getElementById("directory-browser-error").textContent = "";
+  directoryError.textContent = "";
   showProjectPickerPanel("directory");
   const startPath = purpose === "create-parent" && state.newProjectParent
     ? state.newProjectParent
@@ -3164,7 +3143,7 @@ function selectBrowsedDirectory(): void {
     state.newProjectParent = directoryBrowserSelection.current;
     state.isNewProject = false;
     directoryBrowserFocusReturn = null;
-    showCreateProjectPanel(document.getElementById("new-project-create-name"));
+    showCreateProjectPanel(createProjectName);
     return;
   }
   state.selectedProject = directoryBrowserSelection.current;
@@ -3194,8 +3173,7 @@ function selectProject(project: string): void {
 }
 
 function selectNewProject(): void {
-  const input = document.getElementById("new-project-create-name") as HTMLInputElement;
-  const name = input.value.trim();
+  const name = createProjectName.value.trim();
   if (!name) return;
   recordProjectRecent(name);
   state.selectedProject = name;
@@ -3204,6 +3182,9 @@ function selectNewProject(): void {
   showAgentPicker();
 }
 
+const nameInput = document.getElementById("session-name-input") as HTMLInputElement;
+const nameError = document.getElementById("session-name-error");
+const createError = document.getElementById("agent-create-error");
 const autonomousInput = document.getElementById("session-autonomous") as HTMLInputElement;
 let pickerHasAutonomyDefault = false;
 function updateAutonomousCommands() {
@@ -3215,6 +3196,7 @@ function updateAutonomousCommands() {
 autonomousInput.addEventListener("change", updateAutonomousCommands);
 
 async function showAgentPicker(): Promise<void> {
+  document.getElementById("session-project").textContent = state.selectedProject;
   showView("agent");
   resetPickerKeyboardSelection();
   const autonomousOption = document.getElementById("autonomous-option");
@@ -3222,10 +3204,7 @@ async function showAgentPicker(): Promise<void> {
   autonomousOption.hidden = true;
   const el = document.getElementById("agent-list");
   el.innerHTML = '<div class="empty">Loading...</div>';
-  const nameInput = document.getElementById("session-name-input") as HTMLInputElement;
-  const nameError = document.getElementById("session-name-error");
-  const createError = document.getElementById("agent-create-error");
-  nameInput.value = "";
+  nameInput.value = nameError.textContent = "";
   createError.textContent = "";
   createError.classList.remove("visible");
   nameInput.classList.remove("invalid");
@@ -3245,21 +3224,16 @@ async function showAgentPicker(): Promise<void> {
 }
 
 // Session name input validation
-(function() {
-  const input = document.getElementById("session-name-input") as HTMLInputElement;
-  const error = document.getElementById("session-name-error");
-  input.addEventListener("input", () => {
-    const val = input.value.trim();
-    if (val && !/^[a-zA-Z0-9_-]+$/.test(val)) {
-      input.classList.add("invalid");
-      error.textContent = "letters, numbers, hyphens, underscores only";
-      error.classList.add("visible");
-    } else {
-      input.classList.remove("invalid");
-      error.classList.remove("visible");
-    }
-  });
-})();
+function invalidSessionName(name: string): boolean {
+  return !!name && !/^[a-zA-Z0-9_-]+$/.test(name);
+}
+
+nameInput.addEventListener("input", () => {
+  const invalid = invalidSessionName(nameInput.value.trim());
+  nameError.textContent = invalid ? "letters, numbers, hyphens, underscores only" : "";
+  nameInput.classList.toggle("invalid", invalid);
+  nameError.classList.toggle("visible", invalid);
+});
 
 // ── Agents settings panel ──
 //
@@ -3533,12 +3507,10 @@ async function createSessionWithAgent(cmd: string) {
   if (autonomousInput.checked && !supportsAutonomy(cmd)) return;
   // Pin an explicit off even if the host default changes before Start. Older hosts only accept opt-in.
   const autonomous = autonomousInput.checked || (pickerHasAutonomyDefault && supportsAutonomy(cmd) ? false : undefined);
-  const nameInput = document.getElementById("session-name-input") as HTMLInputElement;
-  const sessionName = (nameInput.value || "").trim();
-  if (sessionName && !/^[a-zA-Z0-9_-]+$/.test(sessionName)) return;
+  const sessionName = nameInput.value.trim();
+  if (invalidSessionName(sessionName)) return;
   const selection = selectedPickerProject();
   const { machine, project } = selection;
-  const createError = document.getElementById("agent-create-error");
   createError.textContent = "";
   createError.classList.remove("visible");
   await pickerLaunch.createSession({ ...selection, autonomous }, cmd, sessionName, {
@@ -4356,7 +4328,7 @@ function sessionChooserUi(session, machine: string) {
     : ui;
 }
 
-async function killSession(name, e, machineUrl) {
+async function killSession(name, e, machineUrl, context = "") {
   e.stopPropagation();
   const machine = machineUrl || "";
   const selected = sessionGroup(machine)?.sessions.find(session => session.name === name);
@@ -4367,7 +4339,8 @@ async function killSession(name, e, machineUrl) {
   const action = selected && sessionTier(selected) === "fail" ? "Close" : "Stop";
   const confirmed = await showAppDialog({
     title: `${action} session`,
-    message: `${action} session "${name}"?`,
+    message: `${action} session "${name}"?${context}`,
+    focusCancel: !!context,
     confirmLabel: `${action} session`,
     destructive: true,
   });
@@ -4780,11 +4753,6 @@ function checkStateTransitions(groups) {
 var _hiddenAt = 0;
 const DESKTOP_STALE_THRESHOLD_MS = 60_000;
 
-function activeGridTerminalSessions(): typeof state.gridSessions | null {
-  if (state.activeDelegationRoot && !state.focusedDelegationSession) return state.delegationGridSessions;
-  return isGridActive() ? state.gridSessions : null;
-}
-
 let terminalVisibilityEpoch = 0;
 const mobileForegroundEnvironment = {
   isVisible: () => document.visibilityState === "visible",
@@ -5157,7 +5125,7 @@ document.addEventListener("keydown", (e) => {
   }
   if (state.currentView === "projects" && projectPickerPanel === "create") {
     e.preventDefault();
-    showProjectPickerPanel("projects", document.getElementById("create-project-action"));
+    returnFromCreateProject();
     return;
   }
   if (state.currentView === "terminal" && state.focusedDelegationSession) {
@@ -5275,30 +5243,19 @@ document.addEventListener("keydown", (e) => {
 }, true);
 
 const newProjectNameInput = document.getElementById("new-project-name") as HTMLInputElement;
-newProjectNameInput.addEventListener("input", () => {
-  if (projectNames === null) return;
-  renderProjectNames(rankProjectNames(
-    projectNames,
-    newProjectNameInput.value,
-    loadProjectRecents(),
-    MAX_VISIBLE_PROJECTS,
-  ));
-});
+machinePicker.onchange = () => { void showProjectPicker(machinePicker.value); };
+newProjectNameInput.addEventListener("input", renderProjectNames);
 newProjectNameInput.addEventListener("keydown", (event) => {
   if (event.key !== "Enter") return;
   if (state.currentView !== "projects") return;
   if (keyboardMenuSelection?.view === "projects") return;
   event.preventDefault();
-  if (projectNames === null) return;
-  const match = rankProjectNames(projectNames, newProjectNameInput.value, loadProjectRecents(), MAX_VISIBLE_PROJECTS)[0];
-  if (match) selectProject(match);
+  pickerMenuCards("projects")[0]?.click();
 });
 
-document.getElementById("new-project-create-name")?.addEventListener("input", () => {
-  updateCreateProjectPreview();
-});
+createProjectName.addEventListener("input", updateCreateProjectPreview);
 
-document.getElementById("new-project-create-name")?.addEventListener("keydown", (event) => {
+createProjectName.addEventListener("keydown", (event) => {
   if (event.key !== "Enter" || state.currentView !== "projects") return;
   event.preventDefault();
   selectNewProject();
@@ -6214,31 +6171,24 @@ function bindHtmlEventListeners(): void {
 
   // Project picker
   document.addEventListener("keydown", handlePickerKeyboardNavigation);
-  const pickerCancel = document.querySelector("#projects-view .picker-cancel-btn");
-  if (pickerCancel) pickerCancel.addEventListener("click", () => { returnFromProjectPicker(); });
-  on("new-project-create", "click", () => selectNewProject());
+  document.querySelector("#projects-view .picker-cancel-btn")?.addEventListener("click", returnFromProjectPicker);
+  on("new-project-create", "click", selectNewProject);
   const openFolderAction = document.getElementById("open-folder-action");
   openFolderAction?.addEventListener("click", () => openDirectoryBrowser(openFolderAction, "open"));
-  const createProjectAction = document.getElementById("create-project-action");
-  createProjectAction?.addEventListener("click", () => {
-    showCreateProjectPanel(document.getElementById("new-project-create-name"));
-  });
-  on("directory-browser-back", "click", () => returnFromDirectoryBrowser());
-  on("create-project-back", "click", () => {
-    showProjectPickerPanel("projects", createProjectAction);
-  });
+  on("create-project-action", "click", () => showCreateProjectPanel(createProjectName));
+  on("directory-browser-back", "click", returnFromDirectoryBrowser);
+  on("create-project-back", "click", returnFromCreateProject);
   const changeParent = document.getElementById("directory-create-change-parent");
   changeParent?.addEventListener("click", () => openDirectoryBrowser(changeParent, "create-parent"));
-  on("directory-browser-select", "click", () => selectBrowsedDirectory());
+  on("directory-browser-select", "click", selectBrowsedDirectory);
   document.getElementById("directory-browser-path-form")?.addEventListener("submit", (event) => {
     event.preventDefault();
-    const input = document.getElementById("directory-browser-path") as HTMLInputElement;
-    const path = input.value;
+    const path = directoryPath.value;
     if (!path.trim()) {
-      input.focus({ preventScroll: true });
+      directoryPath.focus({ preventScroll: true });
       return;
     }
-    void loadDirectoryBrowser(path, document.activeElement === input);
+    void loadDirectoryBrowser(path, document.activeElement === directoryPath);
   });
 
   // Agent picker (read-only — add/remove/toggle moved to Settings)
@@ -6356,13 +6306,14 @@ importBundle<typeof import("./inbox")>("inbox").then(module => {
   inbox = module.createInbox({
     badge: continuationBadgeHtml,
     api, compareSessionAttention, fetchApi, importBundle, killSession, refreshMachineSessions,
-    sessionAttention, sessionRequest, sessionRuntimeState, sessionRuntimeUi, showAppDialog,
+    harnessIconHtml, sessionAttention, sessionRequest, sessionRuntimeState, sessionRuntimeUi, showAppDialog,
     groups: () => state.lastSessionGroups,
+    grid: activeGridTerminalSessions,
     current: () => {
       if (state.currentView !== "terminal") return null;
       const panes = activeGridTerminalSessions();
-      const target = panes ? panes[panes === state.gridSessions ? state.gridFocusIndex : state.delegationGridFocusIndex] : state.termTarget;
-      return target?.sessionId ? { machine: target.machine || "", sessionId: target.sessionId, grid: !!panes } : null;
+      const target = panes ? focusedPane(panes) : state.termTarget;
+      return target?.sessionId ? { machine: target.machine || "", sessionId: target.sessionId } : null;
     },
     // Previews update in the background. Only explicit inspection may prompt for credentials.
     snapshot: (id, machine, signal) => requestSnapshot(id, machine, signal, false),
@@ -6387,15 +6338,16 @@ function revealWorkspaceTerminals(): void {
   if (document.getElementById("workspace-terminal-region")?.hidden || (saved && saved !== TERMINALS_PANEL)) extensionHost?.select(TERMINALS_PANEL);
 }
 
+function focusedPane(panes: typeof state.gridSessions) {
+  return panes[panes === state.gridSessions ? state.gridFocusIndex : state.delegationGridFocusIndex];
+}
+
 function selectedExtensionScope(): { readonly sessionId: string | null; readonly unavailable?: string } | null {
-  const delegationGrid = state.activeDelegationRoot && !state.focusedDelegationSession;
-  const manualGrid = !delegationGrid && isGridActive();
-  const grid = delegationGrid
-    ? state.delegationGridSessions[state.delegationGridFocusIndex]
-    : manualGrid ? state.gridSessions[state.gridFocusIndex] : undefined;
+  const panes = activeGridTerminalSessions();
+  const grid = panes && focusedPane(panes);
   return resolveWorkspaceExtensionScope({
     workspaceActive: state.currentView === "terminal",
-    activeSurface: delegationGrid ? "delegation-grid" : manualGrid ? "manual-grid" : "single",
+    activeSurface: !panes ? "single" : panes === state.gridSessions ? "manual-grid" : "delegation-grid",
     selectedGridPane: grid ? { sessionId: grid.sessionId, machine: grid.machine || "" } : undefined,
     singleTerminal: state.termTarget,
   }, LOCAL_MACHINE_IDENTITY);

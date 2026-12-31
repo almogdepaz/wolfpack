@@ -24,17 +24,20 @@ export interface InboxHost extends InboxClassification {
   showAppDialog: typeof showAppDialog;
   refreshMachineSessions(machine: string, force: boolean): Promise<unknown>;
   /** Ordinary Stop, including its confirmation. */
-  killSession(session: string, event: Event, machine: string): void;
+  killSession(session: string, event: Event, machine: string, context?: string): void;
   badge: typeof continuationBadgeHtml;
   sessionRequest: typeof sessionRequest;
   sessionRuntimeUi: typeof sessionRuntimeUi;
+  harnessIconHtml(agentKind: unknown): string;
   groups(): readonly InboxGroup[];
   /** The focused terminal session, or null outside the terminal view. */
-  current(): (InboxTarget & { grid?: boolean }) | null;
+  current(): InboxTarget | null;
+  /** Keep live panes separate from serializable session targets in Workspace history. */
+  grid(): readonly { machine: string; session: string; sessionId?: string; _collapsed?: boolean }[] | null;
   readonly snapshot: SnapshotReader;
   inspect(target: SessionInspectorTarget, invoker: HTMLElement): void;
   /** Ordinary terminal navigation, including its acknowledgement. */
-  open(session: string, machine: string, familyGrid?: boolean): void;
+  open(session: string, machine: string, familyGrid?: boolean, single?: boolean): void;
   toggleGrid(session: string, machine: string): void;
   acknowledge(sessionId: string, machine: string): void;
   refresh(): void;

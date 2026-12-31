@@ -82,6 +82,15 @@
 #ws-scroll { grid-area: scroll; overflow: auto; padding: 18px var(--pad) 44px; background: var(--bg-base); border-top: var(--line); }
 #ws-scroll > * { max-width: 780px; margin-inline: auto; }
 .ws-title { margin-bottom: 14px; }
+#tree-start :is(.ws-title,nav) { display: flex; align-items: center; }
+#tree-start .ws-title button { background: var(--accent); color: var(--accent-on); font-weight: 600; gap: 5px; padding: 0 12px; }
+#tree-start nav { color: var(--text-2); justify-content: space-between; border-bottom: var(--line); padding-bottom: 8px; }
+#tree-start nav button:first-child { color: var(--text-1); }
+#tree-start nav button { gap: 7px; }
+#tree-start :is(.ws-title button,#tree-resume):hover { filter: brightness(1.15); }
+@media (min-width: 769px) {
+  #tree-start nav button:first-child { margin-right: auto; }
+}
 #workspace .ws-title h1 { font-size: 24px; letter-spacing: -.017em; }
 #ws-scroll :is(#ws-before, #ws-after) > h2 { margin: 26px 0 4px; }
 #ws-scroll #ws-before > :first-child { margin-top: 0; }

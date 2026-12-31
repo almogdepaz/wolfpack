@@ -1,3 +1,4 @@
+import { sessionTier } from "../src/agent-runtime-ui";
 import type { Continuation } from "../src/continuation/domain";
 import { reminderKind } from "../src/continuation-actions";
 import { esc, escAttr } from "../src/html-escape";
@@ -569,7 +570,7 @@ export function createWorkspace(host: InboxHost, surface: Surface, inbox: Review
 
   let tree: ReturnType<typeof createTree> | null | undefined;
   host.importBundle<typeof import("./tree")>("tree").then(module => {
-    tree = module.createTree(host, inbox, { updatePlan, loadPreview, formatSnapshot, readingPosition, newSessionHere });
+    tree = module.createTree(host, inbox, { esc, escAttr, sessionTier, sessionParentReference, sessionIdentityId, sameTarget, updatePlan, newSessionHere });
   }).catch(error => {
     console.error("Could not load workspaces", error);
     tree = null; // Project overview remains usable.

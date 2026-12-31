@@ -20,6 +20,7 @@ import { createReconnectStatusTicker, type ReconnectStatus } from "../src/connec
 import type { TerminalPrefillMode } from "../src/terminal-prefill";
 import {
   addToGridState,
+  MAX_GRID_CELLS,
   gridArrowNav,
   removeFromGridState,
   resumeGridState,
@@ -180,7 +181,6 @@ let _gridRelayoutRevealRaf: number | null = null;
 const _gridRelayoutHiddenSessions = new Set<GridSession>();
 // Replacement fits inherit waiting callers, not the superseded transition closure.
 const _gridRelayoutSettlementCallbacks = new Set<(acknowledged: boolean) => void>();
-const MAX_GRID_CELLS = 6;
 
 export function isGridActive() {
   return !state.activeDelegationRoot && (
@@ -367,9 +367,7 @@ function createGridCell(gs: GridSession, idx: number): HTMLElement {
     cell.innerHTML = `<div class="grid-cell-header"><div class="grid-cell-label">${esc(gs.session)}</div><div class="delegation-cell-actions"><span class="triage-badge ${esc(gs._statusClass || "idle")}">${esc(gs._statusLabel || "idle")}</span>${collapseButton}<button type="button" class="delegation-cell-focus" aria-label="Focus ${esc(gs.session)}">focus</button></div></div><div class="grid-cell-loading">Loading terminal</div>`;
     cell.querySelector(".delegation-cell-collapse")?.addEventListener("click", (event) => {
       event.stopPropagation();
-      gs._collapsed = !gs._collapsed;
-      renderDelegationGridCells();
-      deps.renderSidebar();
+      toggleGrid(gs.session, gs.machine);
     });
     cell.querySelector(".delegation-cell-focus")?.addEventListener("click", (event) => {
       event.stopPropagation();
@@ -713,9 +711,7 @@ function renderDelegationCollapsedStrip(): void {
       const name = button.dataset.session || "";
       const session = state.delegationGridSessions.find(entry => entry.session === name);
       if (!session) return;
-      session._collapsed = false;
-      renderDelegationGridCells();
-      deps.renderSidebar();
+      toggleGrid(session.session, session.machine);
     });
   });
 }
@@ -1006,11 +1002,11 @@ export function setGridFocus(idx: number): void {
   acknowledgeGridSession(state.gridSessions[idx]);
 }
 
-export function setDelegationGridFocus(idx: number): void {
+export function setDelegationGridFocus(idx: number, acknowledge = true): void {
   applyGridFocus(state.delegationGridSessions, idx, "#delegation-grid-container", index => {
     state.delegationGridFocusIndex = index;
   });
-  acknowledgeGridSession(state.delegationGridSessions[idx]);
+  if (acknowledge) acknowledgeGridSession(state.delegationGridSessions[idx]);
 }
 
 function geometryFocusIndex(
@@ -1089,12 +1085,7 @@ export function restorePreservedGrid() {
   // CLOSE_CODE_SESSION_UNAVAILABLE (4001) and transition to "session-ended"
   // state without crashing the grid.
   const restored = resumeGridState(state.preservedGridSessions, state.preservedGridFocusIndex);
-  state.gridSessions = restored.sessions.map(gs => ({
-    session: gs.session,
-    sessionId: gs.sessionId,
-    machine: gs.machine || "",
-    controller: null,
-  }));
+  state.gridSessions = restored.sessions;
   state.gridFocusIndex = restored.focusIndex;
   clearPreservedGrid();
   setCurrentSessionFromGridFocus(state.gridSessions, state.gridFocusIndex);
@@ -1118,10 +1109,16 @@ export function backFromSettings() {
 }
 
 export function addToGrid(session: string, machine?: string): void {
-  if (state.activeDelegationRoot) deps.leaveDelegationWorkspace?.();
   const trace = __wfTraceStart(session, machine || "", { mode: "grid" });
   __wfTraceEvent(trace, "addToGrid.start");
   if (!canOpenMultiTerminalGrid()) return;
+  if (state.activeDelegationRoot) {
+    // An explicit addition outside the family turns its visible panes into a manual grid.
+    const panes = document.documentElement.dataset.home && !state.focusedDelegationSession ? visibleGridSessions(state.delegationGridSessions) : [];
+    if (panes.length >= MAX_GRID_CELLS) return;
+    deps.leaveDelegationWorkspace?.();
+    state.gridSessions = resumeGridState(panes, 0).sessions;
+  }
   const targetMachine = machine || "";
   if (state.currentView !== "terminal" && hasPreservedGrid()) {
     const result = addToGridState(
@@ -1370,82 +1367,61 @@ function scheduleGridRelayoutFit(
   });
 }
 
-/** Hide terminal canvases + show loading overlay (before sidebar CSS transition). */
-export function hideGridCellsForTransition() {
-  const activeSessions = state.activeDelegationRoot && !state.focusedDelegationSession
-    ? state.delegationGridSessions
-    : (isGridActive() ? state.gridSessions : null);
-  if (activeSessions) {
-    for (const gs of activeSessions) gs._cellElement?.classList.add("transitioning");
+export function activeGridTerminalSessions(): typeof state.gridSessions | null {
+  if (state.activeDelegationRoot && !state.focusedDelegationSession) return state.delegationGridSessions;
+  return isGridActive() ? state.gridSessions : null;
+}
+
+/** Hide or reveal the terminal canvases around a sidebar transition without resizing the PTY. */
+function gridTransition(hidden: boolean): void {
+  const sessions = activeGridTerminalSessions();
+  if (sessions) {
+    for (const gs of sessions) gs._cellElement?.classList.toggle("transitioning", hidden);
   } else {
-    document.getElementById("desktop-terminal-container")?.classList.add("transitioning");
+    document.getElementById("desktop-terminal-container")?.classList.toggle("transitioning", hidden);
   }
 }
 
-/** Remove loading overlay + reveal canvases (no PTY resize). */
-export function revealGridCellsWithoutResize() {
-  const activeSessions = state.activeDelegationRoot && !state.focusedDelegationSession
-    ? state.delegationGridSessions
-    : (isGridActive() ? state.gridSessions : null);
-  if (activeSessions) {
-    for (const gs of activeSessions) gs._cellElement?.classList.remove("transitioning");
-  } else {
-    document.getElementById("desktop-terminal-container")?.classList.remove("transitioning");
-  }
-}
+export function hideGridCellsForTransition() { gridTransition(true); }
+export function revealGridCellsWithoutResize() { gridTransition(false); }
 
 export function scheduleGridStabilizedFit(onSettled?: (acknowledged: boolean) => void) {
-  if (state.activeDelegationRoot && !state.focusedDelegationSession) {
-    applyWorkspaceTerminalGeometry();
-    scheduleGridRelayoutFit(
-      state.delegationGridSessions,
-      true,
-      "delegation-grid-container",
-      state.delegationGridSessions,
-      onSettled,
-    );
-    return;
-  }
-  if (isGridActive()) {
-    applyWorkspaceTerminalGeometry();
-    scheduleGridRelayoutFit(state.gridSessions, true, "desktop-grid-container", state.gridSessions, onSettled);
-  }
-  else onSettled?.(true);
-}
-
-function isSessionVisibleInDelegationGrid(session, machine): boolean {
-  if (!state.activeDelegationRoot || state.focusedDelegationSession) return false;
-  return state.delegationGridSessions.some(gs =>
-    !gs._collapsed && gs.session === session && (gs.machine || "") === (machine || ""),
-  );
+  const sessions = activeGridTerminalSessions();
+  if (!sessions) return onSettled?.(true);
+  applyWorkspaceTerminalGeometry();
+  const container = sessions === state.gridSessions ? "desktop-grid-container" : "delegation-grid-container";
+  scheduleGridRelayoutFit(sessions, true, container, sessions, onSettled);
 }
 
 export function isSessionInGrid(session, machine) {
-  if (state.activeDelegationRoot) {
-    return isSessionVisibleInDelegationGrid(session, machine);
-  }
-  const sessions = isGridActive() ? state.gridSessions : state.preservedGridSessions;
-  return sessions.some(gs => gs.session === session && (gs.machine || "") === (machine || ""));
+  if (state.focusedDelegationSession) return false;
+  const sessions = activeGridTerminalSessions() ?? state.preservedGridSessions;
+  return sessions.some(gs => !gs._collapsed && gs.session === session && (gs.machine || "") === (machine || ""));
 }
 
 export function toggleGrid(session, machine, event?) {
   if (event) { event.stopPropagation(); event.preventDefault(); }
+  const matches = (gs: GridSession) => gs.session === session && (gs.machine || "") === (machine || "");
   if (state.activeDelegationRoot && !state.focusedDelegationSession) {
-    const match = state.delegationGridSessions.find(gs => gs.session === session && (gs.machine || "") === (machine || ""));
+    const panes = state.delegationGridSessions;
+    const match = panes.find(matches);
     if (match) {
+      const next = panes.findIndex(p => p !== match && !p._collapsed);
+      if (!match._collapsed && next < 0) return;
       match._collapsed = !match._collapsed;
       renderDelegationGridCells();
+      if (match._collapsed && match === panes[state.delegationGridFocusIndex]) return setDelegationGridFocus(next, false);
+      document.dispatchEvent(new Event("wolfpack-extension-scope-change"));
       deps.renderSidebar();
       return;
     }
   }
   if (!isGridActive() && hasPreservedGrid() && state.currentView !== "terminal") {
-    const idx = state.preservedGridSessions.findIndex(gs => gs.session === session && (gs.machine || "") === (machine || ""));
+    const idx = state.preservedGridSessions.findIndex(matches);
     if (idx !== -1) {
       const result = removeFromGridState(state.preservedGridSessions, idx, state.preservedGridFocusIndex);
       if (result.exitGrid) {
-        state.preservedGridSessions = [];
-        state.preservedGridFocusIndex = 0;
+        clearPreservedGrid();
         if (result.restoreSession) {
           setState({
             currentSession: result.restoreSession.session,
@@ -1461,10 +1437,7 @@ export function toggleGrid(session, machine, event?) {
       return;
     }
   }
-  if (isSessionInGrid(session, machine)) {
-    const idx = state.gridSessions.findIndex(gs => gs.session === session && (gs.machine || "") === (machine || ""));
-    if (idx !== -1) removeFromGrid(idx);
-  } else {
-    addToGrid(session, machine);
-  }
+  const idx = state.gridSessions.findIndex(matches);
+  if (idx !== -1) removeFromGrid(idx);
+  else addToGrid(session, machine);
 }

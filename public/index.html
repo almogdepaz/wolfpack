@@ -178,15 +178,20 @@
       <div id="workspace" data-view="loading">
         <section id="tree-start" class="tree-ui" aria-labelledby="tree-heading" hidden>
           <div>
-            <h2 id="tree-heading" tabindex="-1">Workspaces</h2>
-            <button id="tree-resume" type="button" hidden></button>
-            <div id="tree-parents" class="tree-list"></div>
-            <div class="tree-actions">
-              <button type="button" data-action="new-session">New session…</button>
-              <button type="button" id="tree-overview">Project overview</button>
-              <button type="button" data-act="sessions">All sessions</button>
-              <button type="button" data-tree="inbox">Inbox</button>
+            <div class="ws-title">
+              <h2 id="tree-heading" tabindex="-1">Workspaces</h2>
+              <button type="button" data-action="new-session"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg>New session</button>
             </div>
+            <nav aria-label="Workspace actions">
+              <button type="button" data-tree="inbox"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 13l4-8h10l4 8v6H3zM3 13h5l2 3h4l2-3h5"/></svg><span>Inbox</span></button>
+              <button type="button" data-act="sessions"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="m6 9 3 3-3 3m6 0h5"/></svg>All sessions</button>
+            </nav>
+            <button id="tree-resume" type="button" hidden>
+              <span id="tree-resume-icon"></span>
+              <span>Resume <span id="tree-resume-name"></span><br><small></small></span>
+              <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-6-6 6 6-6 6"/></svg>
+            </button>
+            <div id="tree-parents" class="tree-list"></div>
           </div>
         </section>
         <nav id="ws-rail" aria-label="Projects">
@@ -241,17 +246,19 @@
     <div id="projects-view" class="view" role="region" aria-label="Projects" aria-hidden="true" inert>
       <div id="project-picker-main" class="project-picker-panel">
         <button class="picker-cancel-btn">← Cancel</button>
-        <label class="project-search-field" for="new-project-name">
-          <span>Projects</span>
+        <div class="project-search-field">
+          <label for="project-machine">Machine</label>
+          <select id="project-machine" class="project-field"></select>
+          <label for="new-project-name">Projects</label>
           <input
-            id="new-project-name"
+            id="new-project-name" class="project-field"
             type="search"
             placeholder="Filter existing projects"
             autocomplete="off"
             autocorrect="off"
             autocapitalize="off"
           />
-        </label>
+        </div>
         <div id="project-list" class="list"></div>
         <div class="project-picker-actions" aria-label="Other project locations">
           <button id="open-folder-action" class="project-picker-action" type="button">
@@ -282,7 +289,7 @@
         <nav id="directory-browser-breadcrumbs" class="directory-browser-breadcrumbs" aria-label="Folder path"></nav>
         <div id="directory-browser-current" class="directory-browser-current" tabindex="-1"></div>
         <form id="directory-browser-path-form" class="directory-browser-path-form">
-          <label for="directory-browser-path">Path on <span id="directory-browser-path-machine">this machine</span></label>
+          <label for="directory-browser-path">Path on <span id="directory-browser-path-machine" class="project-machine-name">this machine</span></label>
           <div>
             <input
               id="directory-browser-path"
@@ -308,7 +315,7 @@
         <div class="project-flow-header">
           <button id="create-project-back" class="project-flow-back" type="button">← Projects</button>
           <div>
-            <h2 id="create-project-title">Create project on this machine</h2>
+            <h2 id="create-project-title">Create project on <span class="project-machine-name">this machine</span></h2>
             <p>Name the project and choose where Wolfpack should create it.</p>
           </div>
         </div>
@@ -339,6 +346,7 @@
     <div id="agent-view" class="view" role="region" aria-label="Create session" aria-hidden="true" inert>
       <button class="picker-cancel-btn">← Back</button>
       <div class="session-name-block">
+        <div class="session-destination"><span class="project-machine-name"></span> → <strong id="session-project"></strong></div>
         <label class="session-name-label" for="session-name-input">session name</label>
         <input type="text" class="session-name-input" id="session-name-input"
           spellcheck="false" autocomplete="off" autocapitalize="off"
@@ -533,13 +541,13 @@
 
     <!-- Terminal view -->
     <div id="terminal-view" class="view" role="region" aria-label="Terminal" aria-hidden="true" inert>
-      <div id="tree-bar" class="tree-ui" role="group" aria-label="Parent workspace" hidden>
-        <button type="button" id="tree-nav" data-tree="projects" aria-controls="tree-projects">Projects</button>
+      <div id="tree-bar" class="tree-ui" role="group" aria-label="Session workspace" hidden>
+        <button type="button" id="tree-nav" data-tree="projects" aria-controls="tree-working tree-projects">Projects</button>
         <strong id="tree-title"></strong>
-        <button type="button" data-tree="brief" id="tree-brief">Review</button>
         <button type="button" id="tree-agents" data-tree="agents" aria-controls="tree-panel">Agents</button>
         <button type="button" id="tree-plan" data-tree="plan" aria-controls="tree-panel">Plan</button>
         <button type="button" id="tree-inbox" data-tree="inbox">Inbox</button>
+        <button type="button" id="tree-stop" data-tree="stop" hidden>Stop</button>
       </div>
       <div id="inbox-bar" role="group" aria-label="Attention">
         <button id="inbox-home" type="button">Inbox <b></b></button>
@@ -609,7 +617,7 @@
         <button id="send-btn" type="button" aria-label="Send message">&#9889;<span class="hold-ring" aria-hidden="true"></span></button>
       </div>
       <div id="msg-preview"></div>
-      <aside id="tree-panel" class="tree-ui" aria-label="Parent context" hidden>
+      <aside id="tree-panel" class="tree-ui" aria-label="Session context" hidden>
         <div class="tree-panel-head">
           <strong></strong>
           <button type="button" data-tree="close" aria-label="Close panel">×</button>
@@ -617,14 +625,16 @@
         <div id="tree-scroll">
           <div id="tree-progress"></div>
           <div id="tree-workers" class="tree-list"></div>
-          <section id="tree-preview" hidden>
-            <p class="ws-note"></p>
-            <pre data-k="tree:worker" tabindex="0" aria-label="Read-only worker output"></pre>
-          </section>
         </div>
       </aside>
-      <dialog id="tree-switcher" class="tree-ui" aria-label="Switch parent">
+      <dialog id="tree-switcher" class="tree-ui" aria-label="Switch session">
         <form method="dialog"><button type="submit" aria-label="Close projects">×</button></form>
+        <section id="tree-working" class="tree-ui tree-list" aria-labelledby="tree-working-title">
+          <details open>
+            <summary><h2 id="tree-working-title">Working now <span></span></h2></summary>
+            <div></div>
+          </details>
+        </section>
         <nav id="tree-projects" class="tree-ui tree-list" aria-label="Projects and workspaces"></nav>
       </dialog>
     </div>
