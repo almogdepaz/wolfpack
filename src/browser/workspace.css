@@ -51,7 +51,7 @@
 .ws-machines small { display: block; color: var(--text-3); }
 
 /* ── Projects ── */
-#ws-rail { display: flex; flex-direction: column; border-right: var(--line); background: var(--bg-base); }
+#ws-rail { display: flex; flex-direction: column; border-right: var(--line); background: var(--bg-inset); }
 #ws-nav { flex: 1; overflow: auto; padding: 14px 12px; }
 #ws-nav > h2 { padding: 16px 10px 4px; }
 .ws-inbox, .ws-project { display: block; width: 100%; padding: 9px 10px; }
