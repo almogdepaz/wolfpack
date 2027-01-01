@@ -845,6 +845,104 @@ test("Tree keeps a newly delegated worker passive, including its human request",
   expect(f.attaches).toEqual(["lead"]);
 });
 
+test("Inbox separates requests, problems and completed work without opening any sessions", async ({ page }) => {
+  const blocked = session("release", "done", { plan: "active" });
+  Object.assign(blocked.continuation!, { state: "blocked", activity: { kind: "blocked", at: ago(4), text: "Ship mobile" } });
+  const finished = session("digest", "idle");
+  const completedAt = ago(1);
+  Object.assign(finished, { continuation: { state: "none", records: [], openDecisions: 0,
+    activity: { kind: "complete", text: "Verify <notes>", at: completedAt } } });
+  const stale = session("expired", "done");
+  stale.runtimeState.stale = true;
+  const fault = session("build", "failed");
+  Object.assign(fault.runtimeState, { message: "Tests failed" });
+  const f = await openTree(page, [...standard(), blocked, finished, stale, fault], elsewhere());
+  const trigger = page.locator("#tree-home-inbox");
+  await expect(trigger).toHaveText("Inbox (3)");
+  await trigger.click();
+  const dialog = page.locator("#tree-requests");
+  await expect(dialog.locator("h3")).toHaveText(["Needs you", "Problems", "Completed"]);
+  await expect(dialog.locator("#tree-questions button")).toHaveCount(3);
+  await expect(dialog.locator("#tree-questions button").first()).toContainText("Publish");
+  const problems = dialog.locator("#tree-problems button");
+  await expect(problems).toHaveCount(2);
+  await expect(problems.first()).toContainText("Plan blocked");
+  await expect(problems.last()).toContainText("Tests failed");
+  const results = dialog.locator("#tree-completed button");
+  await expect(results).toHaveCount(3);
+  await expect(results.first()).toContainText("Verify <notes>");
+  await expect(results.first().locator("time")).toHaveAttribute("datetime", completedAt);
+  await expect(results.last()).toContainText("Studio");
+  await expect(results.last()).toContainText("zoo");
+  await expect(dialog).not.toContainText("expired");
+  await expect(dialog.locator("notes")).toHaveCount(0);
+  await refresh(page);
+  await expect(results).toHaveCount(3);
+  expect(f.attaches).toEqual([]);
+  expect(f.writes).toEqual([]);
+  expect(f.snapshots).toEqual([]);
+  expect(f.planReads).toBe(0);
+  expect(f.input).toBe(0);
+  await results.last().click();
+  await expect(dialog).toBeHidden();
+  await expect.poll(() => f.attachedHosts).toEqual(["studio.example.ts.net"]);
+  expect(f.attaches).toEqual(["digest"]);
+});
+
+test("Inbox labels the existing screen preview without inferring requests or replacing the result button", async ({ page }) => {
+  const f = await openTree(page, [session("builder", "done", { line: "Should I merge?" })], []);
+  const trigger = page.locator("#tree-home-inbox");
+  await expect(trigger).toHaveText("Inbox");
+  await trigger.click();
+  const result = page.locator("#tree-completed button");
+  await expect(result).toContainText("Screen: Should I merge?");
+  const button = await result.elementHandle();
+  f.local[0]!.lastLine = "<b>Latest output</b>";
+  await refresh(page);
+  await expect(result).toContainText("Screen: <b>Latest output</b>");
+  expect(await button!.evaluate(node => node.isConnected)).toBe(true);
+  await expect(result.locator("b")).toHaveCount(0);
+  await expect(page.locator("#tree-questions button")).toHaveCount(0);
+  expect(f.writes).toEqual([]);
+  expect(f.attaches).toEqual([]);
+  expect(f.snapshots).toEqual([]);
+});
+
+test("Inbox opens a problem for review without treating it as an approval or retry", async ({ page }, info) => {
+  const lead = session("lead", "idle", { plan: "active" });
+  Object.assign(lead.continuation!, { state: "stalled", activity: { kind: "stalled", text: "Ship mobile", at: ago(6) } });
+  const f = await openTree(page, [lead], []);
+  await startParent(page, "lead").click();
+  await expect(page.locator("#desktop-terminal-container.hydrated canvas")).toBeVisible();
+  await showNavigation(page, info);
+  await expect(page.locator("#tree-inbox")).toHaveText("Inbox");
+  await page.locator("#tree-inbox").click();
+  await page.locator("#tree-problems").getByRole("button", { name: /Plan stalled/ }).click();
+  const review = page.locator("#inbox-dialog");
+  await expect(review).toContainText("Ship mobile");
+  await expect(review.getByRole("button", { name: /Full Plan/ })).toBeVisible();
+  await expect(review.getByRole("button", { name: /Approve|Retry/ })).toHaveCount(0);
+  expect(f.writes).toEqual([]);
+  expect(f.attaches).toEqual(["lead"]);
+  expect(f.input).toBe(0);
+});
+
+test("Inbox shows a finished Plan even with no requests and drops a replaced owner", async ({ page }) => {
+  const lead = session("lead", "idle");
+  Object.assign(lead, { continuation: { state: "none", records: [], openDecisions: 0,
+    activity: { kind: "complete", text: "Verify launch", at: ago(2) } } });
+  const f = await openTree(page, [lead], []);
+  await expect(page.locator("#tree-home-inbox")).toHaveText("Inbox");
+  await page.locator("#tree-home-inbox").click();
+  await expect(page.locator("#tree-completed")).toContainText("Verify launch");
+  f.local = [session("lead", "idle", { id: "replacement", line: "Should I continue?" })];
+  await refresh(page);
+  await expect(page.locator("#tree-requests")).toContainText("No recent results");
+  await expect(page.locator("#tree-requests")).not.toContainText("Verify launch");
+  expect(f.writes).toEqual([]);
+  expect(f.attaches).toEqual([]);
+});
+
 test("Tree keeps same-named worktrees and peer parents separate, including Inbox navigation", async ({ page }, info) => {
   const f = await openTree(page, [...standard(), session("other", "working", { path: "/else/app" })]);
   await expect(page.locator("#tree-parents")).toContainText("Studio");

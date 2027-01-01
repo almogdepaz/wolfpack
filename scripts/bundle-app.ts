@@ -46,16 +46,18 @@ async function buildLazyModule(entry: string): Promise<string> {
   return result.outputs[0].text();
 }
 
-/** The Plan is an ES module, not the app IIFE. Preserve its named exports and public properties. */
-export async function buildPlanBundle(): Promise<string> {
-  const source = await buildLazyModule("continuation-decisions.ts");
+/** ES modules keep their named exports and public properties. */
+async function minifyLazyModule(entry: string): Promise<string> {
+  const source = await buildLazyModule(entry);
   const { code } = await minify(source, {
     module: true, ecma: 2020, mangle: { properties: false },
     compress: { passes: 2, pure_getters: false, unsafe: false, keep_fargs: true, drop_debugger: false },
   });
-  if (!code) throw new Error("Plan minifier emitted no code");
+  if (!code) throw new Error(`${entry} minifier emitted no code`);
   return code;
 }
+
+export const buildPlanBundle = () => minifyLazyModule("continuation-decisions.ts");
 
 if (import.meta.main) {
   if (!existsSync(ENTRY)) {
@@ -63,7 +65,8 @@ if (import.meta.main) {
     process.exit(0);
   }
   writeFileSync(join(ROOT, "public", "plan.bundle.js"), await buildPlanBundle());
-  for (const name of ["inbox", "workspace", "tree"]) writeFileSync(join(ROOT, "public", `${name}.bundle.js`), await buildLazyModule(`${name}.ts`));
+  writeFileSync(join(ROOT, "public", "inbox.bundle.js"), await buildLazyModule("inbox.ts"));
+  for (const name of ["workspace", "tree"]) writeFileSync(join(ROOT, "public", `${name}.bundle.js`), await minifyLazyModule(`${name}.ts`));
   const bundle = await buildAppBundle();
   writeFileSync(OUT_PATH, bundle);
   const sizeKB = (Buffer.byteLength(bundle) / 1024).toFixed(1);

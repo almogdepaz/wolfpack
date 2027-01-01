@@ -11,7 +11,7 @@ import type { PreviewSlot } from "./screen-preview";
 import { atPrompt, formatSnapshot } from "./snapshot-view";
 import { sessionIdentityId, sessionParentReference } from "./session-reference";
 import { sessionSection } from "./session-triage";
-import { activityFeed, landingProject, planOwner, projectOf, projects, workSection } from "./workspace-model";
+import { activityFeed, inboxFeed, landingProject, planOwner, projectOf, projects, workSection } from "./workspace-model";
 import type { Project, WorkSection } from "./workspace-model";
 import type { createTree } from "./tree";
 
@@ -206,6 +206,11 @@ export function createWorkspace(host: InboxHost, surface: Surface, inbox: Review
   }
 
   const write = (node: Element, text: string): void => { if (node.textContent !== text) node.textContent = text; };
+  function inboxTime(at: number | null): string {
+    if (at === null) return "";
+    const date = new Date(at);
+    return ` · <time datetime="${date.toISOString()}">${esc(date.toLocaleString())}</time>`;
+  }
   const time = (at: number | null): string => at === null ? "" : `<time data-at="${at}" datetime="${new Date(at).toISOString()}"></time>`;
   const attributes = (target: InboxTarget): string => `data-session-id="${escAttr(target.sessionId)}" data-machine="${escAttr(target.machine)}"`;
   const button = (act: string, content: string, attrs = "", key = act): string =>
@@ -575,7 +580,7 @@ export function createWorkspace(host: InboxHost, surface: Surface, inbox: Review
 
   let tree: ReturnType<typeof createTree> | null | undefined;
   host.importBundle<typeof import("./tree")>("tree").then(module => {
-    tree = module.createTree(host, inbox, { esc, escAttr, sessionTier, sessionParentReference, sessionIdentityId, sameTarget, updatePlan, newSessionHere, machinesHtml, legacySession, paint });
+    tree = module.createTree(host, inbox, { inboxFeed, inboxTime, write, esc, escAttr, sessionTier, sessionParentReference, sessionIdentityId, sameTarget, updatePlan, newSessionHere, machinesHtml, legacySession, paint });
   }).catch(error => {
     console.error("Could not load workspaces", error);
     tree = null; // Project overview remains usable.

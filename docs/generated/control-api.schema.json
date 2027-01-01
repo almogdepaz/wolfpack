@@ -6327,6 +6327,37 @@
             "unavailable"
           ]
         },
+        "activity": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "enum": [
+                "complete",
+                "exhausted",
+                "assignment",
+                "result",
+                "failed",
+                "blocked",
+                "stalled"
+              ]
+            },
+            "text": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 403
+            },
+            "at": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          "required": [
+            "kind",
+            "text",
+            "at"
+          ],
+          "additionalProperties": false
+        },
         "headline": {
           "type": "string",
           "minLength": 1,

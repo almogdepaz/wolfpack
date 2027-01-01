@@ -6,6 +6,9 @@ import type { Project } from "./workspace-model";
 
 type Panel = "plan" | "agents" | null;
 interface SharedViews {
+  inboxFeed: typeof import("./workspace-model").inboxFeed;
+  inboxTime(at: number | null): string;
+  write(node: Element, text: string): void;
   esc: typeof import("../src/html-escape").esc;
   escAttr: typeof import("../src/html-escape").escAttr;
   sessionTier: typeof import("../src/agent-runtime-ui").sessionTier;
@@ -200,21 +203,23 @@ export function createTree(host: InboxHost, inbox: ReviewActions, shared: Shared
   }
 
   function renderRequests(): void {
-    const open = projects.flatMap(project => project.rows.flatMap(({ session }) => {
-      const id = sessionIdentityId(session);
-      return id && host.sessionAttention(session, true) ? [{ project, session, id }] : [];
-    })).sort((a, b) => host.compareSessionAttention(a.session, b.session));
-    const label = open.length ? `Inbox (${open.length})` : "Inbox";
+    const { questions, problems, completed } = shared.inboxFeed(projects);
+    const label = questions.length ? `Inbox (${questions.length})` : "Inbox";
     shared.paint(el("tree-inbox"), label);
     shared.paint(el("tree-home-count"), label);
     if (!requests.open) return;
-    paint(el("tree-questions"), open.map(({ project, session, id }) => {
-      const request = host.sessionRequest(session);
-      const seen = host.sessionAttention(session) ? "" : "Seen, still waiting · ";
-      return button("review", "Review",
-        `<strong>${esc(session.name)}</strong><small>${esc(project.name)} · ${esc(project.machineName)}</small><span>${seen}${esc(request?.text || request?.label || "Needs you")}</span>`,
-        targetAttrs(project.machine, id));
-    }).join("") || "<p>Nothing needs you.</p>");
+    function render(section: string, entries: typeof questions, empty: string, open = false) {
+      const list = el("tree-" + section);
+      paint(list, entries.map(({ project, session, id, at }) =>
+        button(open ? "open" : "review", "",
+          `<strong>${esc(session.name)} <small>${open ? "Open terminal" : "Review"} ›</small></strong><span></span><small>${esc(project.label)} · ${esc(project.machineName)}${shared.inboxTime(at)}</small>`,
+          targetAttrs(project.machine, id))).join("") || `<p>${empty}</p>`);
+      // Live screen text must not replace a focused or pressed button.
+      list.querySelectorAll("span").forEach((node, i) => shared.write(node, entries[i]!.text));
+    }
+    render("questions", questions, "Nothing needs you.");
+    render("problems", problems, "No problems reported.");
+    render("completed", completed, "No recent results.", true);
   }
 
   function renderPanel(): void {
@@ -326,10 +331,12 @@ export function createTree(host: InboxHost, inbox: ReviewActions, shared: Shared
       inbox.openTerminal(target);
       return;
     }
-    if (tree === "review" && machine !== undefined && id) {
+    if ((tree === "review" || tree === "open") && machine !== undefined && id) {
       requests.close();
       host.closeDrawer();
-      inbox.openBrief({ machine, sessionId: id }, home.hidden ? "#tree-inbox" : "#tree-home-inbox");
+      const target = { machine, sessionId: id };
+      if (tree === "open") inbox.openTerminal(target);
+      else inbox.openBrief(target, home.hidden ? "#tree-inbox" : "#tree-home-inbox");
       return;
     }
     if ((tree === "stop" || tree === "add" || tree === "remove" || tree === "pair") && machine !== undefined && id) {

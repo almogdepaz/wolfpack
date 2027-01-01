@@ -31,6 +31,42 @@ test("stalls and failed work do not count as decisions; real approval takes prec
   expect(project()).toMatchObject({ state: "needs_decision", openDecisions: 1 });
 });
 
+test("the latest finished Plan survives a quiet session without becoming a live Plan or request", () => {
+  const earlier = record(), latest = record(), foreign = record(), abandoned = record();
+  const at = "2026-01-01T00:02:00.000Z";
+  for (const r of [earlier, latest, foreign, abandoned]) {
+    r.state = "complete";
+    r.terminalAt = r === earlier ? now : at;
+    r.steps[0]!.status = "succeeded";
+  }
+  foreign.owner.sessionId = Bun.randomUUIDv7();
+  abandoned.state = "abandoned";
+  latest.goal = "Ship\nmobile";
+  const result = projectContinuationOwner([foreign, abandoned, latest, earlier], owner, false);
+  expect(result).toMatchObject({ state: "none", records: [], openDecisions: 0,
+    activity: { kind: "complete", text: "Ship mobile", at } });
+  expect(continuationBadgeHtml(result)).toBe("");
+  expect(projectContinuationOwner([abandoned, foreign], owner, false).activity).toBeUndefined();
+});
+
+test("pending results and failed work stay with the owner and never expose report paths", () => {
+  const r = record();
+  r.items.push({ id: "review", taskId: null, gen: 1, consumed: null,
+    outcome: { by: "child", status: "completed", at: now, resultRef: "/private/log" } });
+  const read = () => projectContinuationOwner([r], owner, false).activity;
+  expect(read()).toEqual({ kind: "result", text: "review · approved work", at: now });
+  r.items[0]!.consumed = { at: now, opId: Bun.randomUUIDv7(), status: "completed" };
+  expect(read()).toEqual({ kind: "assignment", text: "review · approved work", at: now });
+  r.steps[0]!.status = "failed";
+  r.steps[0]!.outcome = { status: "failed", by: "owner", at: now };
+  expect(read()).toEqual({ kind: "failed", text: "check · approved work", at: now });
+  const later = "2026-01-01T00:10:00.000Z";
+  openDecision(r, "no_progress_after_wake", { kind: "step", id: "check" }, later, Bun.randomUUIDv7());
+  expect(read()).toEqual({ kind: "blocked", text: "approved work", at: later });
+  r.steps[0]!.status = "succeeded";
+  expect(read()?.kind).toBe("stalled");
+});
+
 test("owner projection counts only its nonterminal records and open decisions", () => {
   const active = record(), paused = record(), terminal = record(), other = record();
   paused.state = "paused"; terminal.state = "abandoned"; other.owner.sessionId = Bun.randomUUIDv7();

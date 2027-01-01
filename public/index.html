@@ -647,7 +647,14 @@
         <div class="tree-panel-head"><h2 id="tree-label">Inbox</h2>
           <form method="dialog"><button aria-label="Close Inbox">×</button></form>
         </div>
-        <div id="tree-questions" class="tree-list"></div>
+        <section class="tree-list">
+          <h3><i class="tree-dot yellow" aria-hidden="true"></i> Needs you</h3>
+          <div id="tree-questions"></div>
+          <h3><i class="tree-dot red" aria-hidden="true"></i> Problems</h3>
+          <div id="tree-problems"></div>
+          <h3><i class="tree-dot green" aria-hidden="true"></i> Completed</h3>
+          <div id="tree-completed"></div>
+        </section>
       </dialog>
     <div id="mobile-discover-status" class="discover-status" role="status" aria-live="polite" hidden></div>
     <nav id="mobile-tab-bar" aria-label="Main navigation">

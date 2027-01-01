@@ -1,3 +1,4 @@
+import { PLAN_ACTIVITY_KINDS } from "../continuation-projection.js";
 import { MAX_REPORT_BYTES } from "./digest.js";
 import { CONTINUATION_MUTATION_FIELDS } from "./gateway.js";
 import { MANDATE_BYTES, MAX_GATES, NOTE_BYTES } from "./autonomy.js";
@@ -62,6 +63,7 @@ const viewProperties = { record: ref("ContinuationRecord"), summary: { enum: ["n
     reason: { enum: ["outcome_ready", "open_attempt", "child_ended", "item_overdue", "approved_step", "dead_end"] } }, ["recordId", "revision", "key", "nodeId", "reason"]) }, result: { type: "object" } };
 export const continuationDefinitions: Record<string, Schema> = {
   ContinuationOwnerSummary: object({ state: { enum: ["none", "active", "paused", "blocked", "stalled", "needs_decision", "unavailable"] },
+    activity: object({ kind: { enum: PLAN_ACTIVITY_KINDS }, text: string(403), at }, ["kind", "text", "at"]),
     headline: { ...string(200), description: "Goal of the first continuation needing a decision, then an unseen reminder, otherwise the first active or paused goal." },
     request: object({ decisionId: nodeId, reason: string(64), text: string(MAX_ESCALATION_QUESTION), openedAt: at }, ["decisionId", "reason", "text", "openedAt"]),
     records: { type: "array", maxItems: 8, items: object({ id: uuid, summary: viewProperties.summary, openDecisions: integer }, ["id", "summary", "openDecisions"]) },

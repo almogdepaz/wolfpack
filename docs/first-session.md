@@ -58,7 +58,17 @@ Select a parent to open its live terminal. **Resume** offers the last parent you
 
 ## catch up in the Inbox
 
-**Needs you** and **Next** show only open Plan decisions and fresh requests for your input. A session appears once even when it needs both. A completed task, unread result, failure or reminder alone does not ask for your attention. Find those in the session list or **Recent changes**. Each row leads with the request itself: the Plan question, or the prompt that the program reported. If a program reports no prompt, the row says so and shows its last screen line. That line is a snapshot, not a verified question.
+Open **Inbox** in Workspaces, the desktop terminal toolbar or the phone drawer. It shows one update per live session across connected machines, in this order:
+
+- **Needs you** shows open Plan decisions and fresh input requests. **Review** opens the question. Only these sessions count toward the Inbox badge. **Seen, still waiting** means you viewed a prompt but the program still needs input.
+- **Problems** shows failed work, blocked or stalled Plans, and Plans that ended without reaching their goal. Choose **Review** for context. Looking does not retry work.
+- **Completed** shows recorded Plan completions, assignment results and sessions reporting done. **Open terminal** takes you to that session. A session reporting done does not prove an assignment succeeded. **Screen** labels the last visible line, not a verified result or a question.
+
+The Inbox shows the latest relevant update, not a permanent history. A finished Plan can remain visible while its session is idle. Older hosts may omit recorded results or timestamps. Opening the list does not mark anything seen.
+
+### review in All sessions
+
+**Next** follows requests, not ordinary activity. Wolfpack uses the Plan question or the prompt that the program reported. If a program reports no prompt, the review can show its last screen line. That line is a snapshot, not a verified question.
 
 Subsessions follow the same rule. A family row counts its members by state, for example `1 needs you · 2 working`. Select that text to expand or collapse the family. If even one child is visible, the first click hides all children without marking them read. Click again to expand. Their requests still count and remain available through **Next**. The machine groups below still give you access to the rest of your sessions.
 

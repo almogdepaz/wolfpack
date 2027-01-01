@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { InboxGroup, InboxSession } from "../../public/inbox-model.ts";
-import { activityFeed, landingProject, planOwner, projectOf, projects, workSection } from "../../public/workspace-model.ts";
+import { activityFeed, inboxFeed, landingProject, planOwner, projectOf, projects, workSection } from "../../public/workspace-model.ts";
 
 const at = (minutes: number) => new Date(Date.UTC(2026, 0, 2, 12) - minutes * 60_000).toISOString();
 interface Options { path?: string | null; parent?: string; runtime?: object; more?: object; createdAt?: string }
@@ -12,6 +12,37 @@ function session(id: string, state: string, { path = "/home/me/app", parent, run
 const group = (url: string, sessions: InboxSession[], online = true): InboxGroup => ({ machine: { url, name: url || "This Mac" }, sessions, online });
 const plan = (openDecisions: number, state = "active", more: object = {}) =>
   ({ continuation: { state, openDecisions, active: 1, paused: 0, unavailable: false, records: [{ id: `plan-${state}`, summary: state, openDecisions }], ...more } });
+
+test("Inbox ranks human decisions first and keeps reviewed requests separate from results", () => {
+  const all = projects([group("", [
+    session("error", "failed", { more: plan(1, "needs_decision", { headline: "Deploy?" }) }),
+    session("input", "needs-input", { runtime: { transitionSequence: 2, acknowledgedSequence: 2 } }),
+    session("idle", "idle", { more: { lastLine: "Approve?" } }),
+    session("stale", "failed", { runtime: { stale: true } }),
+    session("ended", "stopped"), session("unknown", "done", { runtime: { authority: "fallback" } }),
+    session("", "failed"),
+  ]), group("offline", [session("peer", "done")], false)]);
+  const feed = inboxFeed(all);
+  expect(feed.questions.map(q => q.id)).toEqual(["error", "input"]);
+  expect(feed.questions[1]!.text).toContain("Seen, still waiting");
+  expect(feed.questions[0]!.at).toBeNull();
+  expect(feed.completed).toEqual([]);
+  expect(feed.problems).toEqual([]);
+});
+
+test("Inbox keeps Plan reminders distinct from runtime status times and sorts results across machines", () => {
+  const more = plan(0, "none", { activity: { kind: "complete", text: "Ship", at: at(10) } });
+  const all = projects([group("", [
+    session("legacy", "done", { runtime: { changedAt: at(2) }, more: plan(0, "stalled", { headline: "Tests" }) }),
+    session("same", "done", { runtime: { changedAt: at(1), message: "Checked" }, more }),
+    session("failure", "failed", { more }),
+    session("ended", "idle", { more: plan(0, "none", { activity: { kind: "exhausted", text: "Build", at: at(4) } }) }),
+  ]), group("peer", [session("same", "working", { more })])]);
+  const feed = inboxFeed(all);
+  expect(feed.problems.map(p => p.text)).toEqual(["Plan exhausted: Build", "Plan stalled: Tests", "Session failed"]);
+  expect(feed.problems.find(p => p.id === "legacy")!.at).toBeNull();
+  expect(feed.completed.map(r => [r.project.machine, r.text])).toEqual([["", "Session done: Checked"], ["peer", "Plan completed: Ship"]]);
+});
 
 describe("projects", () => {
   test("one project is one exact folder on one machine, never a shared name", () => {

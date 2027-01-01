@@ -1,9 +1,9 @@
-import { sessionRuntimeUi, sessionTier } from "../src/agent-runtime-ui";
+import { sessionRuntimeState, sessionRuntimeUi, sessionTier } from "../src/agent-runtime-ui";
 import { delegationRootSession, projectDelegationSessions, sessionAttention, sessionIdentityId, sessionParentReference, summarizeDelegationChildren } from "./delegation-sessions";
 import type { DelegationSessionRow } from "./delegation-sessions";
 import { hasFreshStatus, statusTime } from "./inbox-model";
 import type { InboxGroup, InboxSession, InboxTarget } from "./inbox-model";
-import { sessionRequest, sessionSection } from "./session-triage";
+import { compareSessionAttention, sessionRequest, sessionSection } from "./session-triage";
 
 /** One exact folder on one machine. Wolfpack records no repository identity, so equal names are not joined. */
 export interface Project {
@@ -101,6 +101,62 @@ export function planOwner(project: Project, sessionId: string | null): InboxSess
     id = sessionParentReference(session)?.wolfpackSessionId;
   }
   return undefined;
+}
+
+type InboxSection = "questions" | "problems" | "completed";
+interface InboxEntry {
+  project: Project;
+  session: InboxSession;
+  id: string;
+  text: string;
+  at: number | null;
+}
+
+const activityLabels = {
+  complete: "Plan completed", exhausted: "Plan exhausted", result: "Result ready", assignment: "Assignment completed",
+  failed: "Failed", blocked: "Plan blocked", stalled: "Plan stalled",
+};
+
+/** One current item per live session. A question wins over any result or problem. */
+export function inboxFeed(all: readonly Project[]): Record<InboxSection, InboxEntry[]> {
+  const sections: Record<InboxSection, InboxEntry[]> = { questions: [], problems: [], completed: [] };
+  for (const project of all) for (const { session } of project.rows) {
+    const id = sessionIdentityId(session);
+    if (!id) continue;
+    const plan = session.continuation;
+    const request = sessionRequest(session);
+    const at = statusTime(session);
+    const add = (section: InboxSection, text: string, time: number | null) =>
+      sections[section].push({ project, session, id, text, at: time });
+    if (request) {
+      const seen = sessionAttention(session) ? "" : "Seen, still waiting · ";
+      add("questions", seen + request.label + (request.text && ": " + request.text),
+        plan?.openDecisions ? Date.parse(plan.request?.openedAt ?? "") || null : at);
+      continue;
+    }
+    const state = sessionRuntimeState(session);
+    const activity = plan?.activity;
+    const kind = plan?.state === "blocked" || plan?.state === "stalled" ? plan.state : activity?.kind;
+    const recorded = Date.parse(activity?.at ?? "") || null;
+    const result = kind === "complete" || kind === "result" || kind === "assignment";
+    // Problems outrank results. Prefer the newer of two completions.
+    const newerDone = state === "done" && (at ?? 0) > (recorded ?? 0);
+    if (kind && (!result || (state !== "failed" && !newerDone))) {
+      const text = activity?.text || plan?.headline;
+      add(result ? "completed" : "problems", activityLabels[kind] + (text ? ": " + text : ""), recorded);
+    } else if (state === "failed" || state === "done") {
+      const message = session.runtimeState?.message;
+      // Screen output can illustrate a reported state, never establish one.
+      const detail = typeof message === "string" && message ? ": " + message.slice(0, 200)
+        : typeof session.lastLine === "string" && session.lastLine ? " · Screen: " + session.lastLine.slice(0, 160) : "";
+      add(state === "done" ? "completed" : "problems", (state === "done" ? "Session done" : "Session failed") + detail, at);
+    }
+  }
+  const newest = (a: InboxEntry, b: InboxEntry) => (b.at ?? 0) - (a.at ?? 0);
+  sections.questions.sort((a, b) => compareSessionAttention(a.session, b.session));
+  sections.problems.sort(newest);
+  sections.completed.sort(newest);
+  return sections;
 }
 
 export interface ActivityEvent {

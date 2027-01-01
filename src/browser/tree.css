@@ -24,7 +24,7 @@
 #tree-parents span span { font-size:12px }
 #tree-parents span small { margin-left:6px }
 #tree-parents button > small { text-align:right }
-#tree-parents i { display:inline-block; margin-right:6px }
+#tree-parents i, #tree-requests i { display:inline-block; margin-right:6px }
 .tree-ui button:not(.continuation-badge), #workspace .tree-return {
   display:flex; gap:10px; align-items:center; text-align:left; min-height:36px; padding:5px 10px; border:none; border-radius:6px;
   font:inherit; color:inherit; background:transparent; cursor:pointer; overflow-wrap:anywhere;
@@ -87,9 +87,11 @@
 .tree-ui button:focus-visible { outline:2px solid var(--accent); outline-offset:-2px }
 #tree-requests { margin:auto; width:min(440px,94vw); max-height:80dvh; padding:0; border:var(--tree-border); border-radius:12px; overflow:auto }
 #tree-requests::backdrop { background:rgba(0,0,0,.65) }
-#tree-questions { padding:10px }
-#tree-questions button { display:grid; grid-template-columns:1fr auto; gap:4px; padding:12px; margin:4px 0 }
-#tree-questions button span { grid-column:1/-1; color:var(--text-3) }
+#tree-requests section { padding:10px }
+#tree-requests h3 { font-size:14px; margin:10px 0 }
+#tree-requests .tree-panel-head { position:sticky; top:0; background:var(--bg-surface); z-index:1 }
+#tree-requests section button { display:grid; gap:4px; padding:10px }
+#tree-requests p { color:var(--text-3) }
 @media (min-width:769px) {
   #tree-panel, .tree-active #tree-requests {
     position:fixed; inset:60px 12px auto auto; margin:0; width:min(398px,94vw); max-height:calc(100dvh - 76px);
@@ -127,7 +129,6 @@
   .tree-folder span:last-of-type::after { content:" ▸" }
   .tree-folder[aria-expanded=true] span:last-of-type::after { content:" ▾" }
   .tree-ui button:not(.continuation-badge), #workspace .tree-return { min-height:44px; padding-inline:7px }
-  #tree-questions button { grid-template-columns:1fr }
   .tree-panel-head { padding-block:0; min-height:44px }
   .tree-list .tree-row button + button { width:44px }
 }
