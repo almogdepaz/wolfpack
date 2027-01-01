@@ -1088,6 +1088,35 @@ test("Tree controls expose visible labels and keyboard navigation", async ({ pag
   expect(f.writes).toEqual([]);
 });
 
+test("mobile search scrolls with the Workspaces heading and keeps focus when filtering", async ({ page }, info) => {
+  test.skip(desktop(info), "phone search");
+  await page.setViewportSize({ width: 320, height: 568 });
+  const rows = Array.from({ length: 18 }, (_, i) => session(`task-${i}`, "idle"));
+  const f = await openTree(page, rows, []);
+  const search = page.locator(".mobile-session-search summary");
+  const create = page.locator("#tree-start .ws-title button");
+  const button = (await create.boundingBox())!;
+  const icon = (await search.boundingBox())!;
+  expect(icon.x).toBeGreaterThanOrEqual(button.x + button.width);
+  expect(icon.y).toBeCloseTo(button.y, 0);
+  await startParent(page, "task-17").evaluate(node => node.scrollIntoView({ block: "end" }));
+  await expect(create).not.toBeInViewport();
+  await expect(search).not.toBeInViewport();
+  await create.scrollIntoViewIfNeeded();
+  await search.tap();
+  const input = page.locator("#mobile-search");
+  await input.tap();
+  await page.keyboard.type("task-12");
+  await expect(input).toBeFocused();
+  await expect(input).toHaveValue("task-12");
+  await expect(page.locator("#session-list .card:not([hidden]) .card-name-text")).toHaveText(["task-12"]);
+  await input.clear();
+  await expect(create).toBeInViewport();
+  await expect(search).toBeInViewport();
+  expect(f.attaches).toEqual([]);
+  expect(f.writes).toEqual([]);
+});
+
 test("Tree exposes search, overview and All sessions without attaching", async ({ page }, info) => {
   const f = await openTree(page, standard(), []);
   if (!desktop(info)) await page.locator(".mobile-session-search summary").click();
