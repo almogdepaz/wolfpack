@@ -279,7 +279,7 @@ export function createTree(host: InboxHost, inbox: ReviewActions, shared: Shared
     const pinned = current && inbox.pin(current);
     stop.hidden = !pinned;
     if (pinned) {
-      stop.setAttribute("aria-label", stop.title = `Stop ${pinned.name} on ${pinned.machineName}`);
+      stop.ariaLabel = stop.title = `Kill ${pinned.name} on ${pinned.machineName}`;
       Object.assign(stop.dataset, { machine: pinned.machine, id: pinned.sessionId });
     }
     document.body.classList.toggle("tree-active", !!active);
@@ -333,7 +333,7 @@ export function createTree(host: InboxHost, inbox: ReviewActions, shared: Shared
       const current = host.current();
       const pinned = inbox.pin(target);
       if (!pinned || control === stop && !sameTarget(current, target)) return;
-      if (tree === "stop") host.killSession(pinned.name, event, machine, ` Machine: ${pinned.machineName}. Linked workers may also stop.`);
+      if (tree === "stop") host.killSession(pinned.name, event, machine, ` Machine: ${pinned.machineName}. Linked workers may also stop.`, control === stop ? "Kill" : undefined);
       else if (active && sameTarget(current, active.target)) {
         if (tree === "pair" && (host.grid() || active.session !== active.family.parent ||
           active.target.machine !== machine || !memberById(active.family, id))) return;

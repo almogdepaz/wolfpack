@@ -296,7 +296,7 @@ for (const source of ["sidebar", "Agents"] as const) test(`Tree opens only the p
     await expect(page.locator(".grid-focused")).toHaveAttribute("data-session", "builder");
     await expect(page.locator("#inbox-review")).toBeHidden();
     await expect(page.locator("#tree-projects")).toBeVisible();
-    await expect(page.locator("#tree-bar").getByRole("button", { name: /^Stop builder/ })).toBeVisible();
+    await expect(page.locator("#tree-bar").getByRole("button", { name: /^Kill builder/ })).toBeVisible();
     expect(f.attaches.slice(1).sort()).toEqual(["builder", "lead"]);
     expect(f.input).toBe(0);
     await page.keyboard.press("p");
@@ -480,7 +480,7 @@ test("explicitly reopening a replaced single terminal attaches its new identity"
   expect(f.writes).toEqual([]);
 });
 
-test("Escape cancels Stop without leaving a focused family terminal", async ({ page }, info) => {
+test("Escape cancels Kill without leaving a focused family terminal", async ({ page }, info) => {
   test.skip(!desktop(info), "desktop family focus");
   const { f, stops } = await openTreeWithStops(page);
   await startParent(page, "lead").click();
@@ -532,11 +532,11 @@ test("Tree keeps the new sidebar in the family grid and toggles a worker in plac
   await expect(page.locator("#tree-bar")).toBeVisible();
   await panes.filter({ hasText: "builder" }).locator(".grid-cell-header").click({ position: { x: 8, y: 8 } });
   await expect(nav.locator("[aria-current]")).toContainText("builder");
-  await expect(page.locator("#tree-stop")).toHaveAccessibleName(/^Stop builder on/);
+  await expect(page.locator("#tree-stop")).toHaveAccessibleName(/^Kill builder on/);
   await nav.getByRole("button", { name: "Remove builder from grid" }).click();
   await expect(panes).toHaveCount(2);
   await expect(nav.locator("[aria-current]")).toContainText("lead");
-  await expect(page.locator("#tree-stop")).toHaveAccessibleName(/^Stop lead on/);
+  await expect(page.locator("#tree-stop")).toHaveAccessibleName(/^Kill lead on/);
   await nav.getByRole("button", { name: "Add builder to grid" }).click();
   await expect(panes).toHaveCount(3);
   await nav.getByRole("button", { name: "Add solo to grid" }).click();
@@ -1937,12 +1937,17 @@ test("Tree row close buttons ask before stopping a parent or worker without open
   expect(f.writes.map(write => write.path)).toEqual(["/api/kill"]);
 });
 
-test("Tree Stop asks first and targets only the selected worker on its own machine", async ({ page }, info) => {
+test("Tree Kill asks first and targets only the selected worker on its own machine", async ({ page }, info) => {
   const { f, stops } = await openTreeWithStops(page);
   await startParent(page, "lead").click();
   await expect(page.locator("#desktop-terminal-container.hydrated canvas")).toBeVisible();
   const bar = page.locator("#tree-bar");
-  await bar.getByRole("button", { name: /^Stop lead/ }).click();
+  const kill = bar.locator("#tree-stop");
+  await expect(kill).toHaveText("Kill");
+  await expect(kill).toHaveAccessibleName(/^Kill lead on/);
+  await expect(kill).toHaveCSS("color", "rgb(255, 138, 128)");
+  await kill.click();
+  await expect(page.locator("#app-dialog-confirm")).toHaveText("Kill session");
   await expect(page.locator("#app-dialog-message")).toContainText('"lead"');
   await expect(page.locator("#app-dialog-message")).toContainText("Linked workers may also stop");
   await expect(page.locator("#app-dialog-confirm")).not.toBeFocused();
@@ -1951,7 +1956,7 @@ test("Tree Stop asks first and targets only the selected worker on its own machi
   if (!desktop(info)) await page.locator("#tree-nav").click();
   await page.locator("#tree-working").getByRole("button", { name: /^Open worker builder.*Studio/ }).click();
   await expect(treeParent(page)).toContainText("builder · Studio");
-  await bar.getByRole("button", { name: /^Stop builder.*Studio/ }).click();
+  await bar.getByRole("button", { name: /^Kill builder.*Studio/ }).click();
   await expect(page.locator("#app-dialog-message")).toContainText('"builder"? Machine: Studio');
   expect(stops).toEqual([]);
   await page.locator("#app-dialog-confirm").click();

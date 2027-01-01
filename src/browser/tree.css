@@ -18,7 +18,7 @@
 .tree-row { display:flex }
 .tree-list .tree-row button:first-child { min-width:0; flex:1; gap:6px; padding-inline:5px }
 .tree-list .tree-row button + button { width:32px; padding:0; justify-content:center; color:var(--text-3); font-size:18px }
-.tree-row button:last-child:hover { color:var(--danger) }
+#tree-stop, .tree-row button:last-child:hover { color:var(--danger) }
 #tree-parents .running, .tree-heading.running { color:var(--accent) }
 #tree-parents button.running { background:var(--accent-tint) }
 #tree-parents span span { font-size:12px }

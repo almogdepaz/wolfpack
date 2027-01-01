@@ -4343,7 +4343,7 @@ function sessionChooserUi(session, machine: string) {
     : ui;
 }
 
-async function killSession(name, e, machineUrl, context = "") {
+async function killSession(name, e, machineUrl, context = "", verb = "Stop") {
   e.stopPropagation();
   const machine = machineUrl || "";
   const selected = sessionGroup(machine)?.sessions.find(session => session.name === name);
@@ -4351,7 +4351,7 @@ async function killSession(name, e, machineUrl, context = "") {
   const delegationReturnTarget = name === state.focusedDelegationSession && state.activeDelegationRoot
     ? { session: state.activeDelegationRoot, machine: state.delegationMachine || "" }
     : null;
-  const action = selected && sessionTier(selected) === "fail" ? "Close" : "Stop";
+  const action = selected && sessionTier(selected) === "fail" ? "Close" : verb;
   const confirmed = await showAppDialog({
     title: `${action} session`,
     message: `${action} session "${name}"?${context}`,

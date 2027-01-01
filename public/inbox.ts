@@ -24,7 +24,7 @@ export interface InboxHost extends InboxClassification {
   showAppDialog: typeof showAppDialog;
   refreshMachineSessions(machine: string, force: boolean): Promise<unknown>;
   /** Ordinary Stop, including its confirmation. */
-  killSession(session: string, event: Event, machine: string, context?: string): void;
+  killSession(session: string, event: Event, machine: string, context?: string, verb?: "Stop" | "Kill"): void;
   badge: typeof continuationBadgeHtml;
   sessionRequest: typeof sessionRequest;
   sessionRuntimeUi: typeof sessionRuntimeUi;
