@@ -567,6 +567,8 @@ export async function setupPage(baseUrl: string): Promise<{ page: Page; pageLoad
       observer.observe({ type: "longtask", buffered: true });
     } catch {}
 
+    // Measure the All sessions dashboard and its card, switch and grid controls.
+    localStorage.setItem("wolfpack-home", "sessions");
     localStorage.setItem("wolfpackDebug", "1");
     // The flash probe hashes canvases; a blink toggle between samples would
     // read as a flash.
