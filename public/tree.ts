@@ -143,13 +143,9 @@ export function createTree(host: InboxHost, inbox: ReviewActions, shared: Shared
       targetAttrs(target.machine, target.sessionId) + (worker ? ' class="tree-child"' : "") + (current ? ' aria-current="page"' : "")), target);
   }
 
-  function projectName(project: Project): string {
-    return project.name + (project.hint ? ` · ${project.hint}` : "");
-  }
-
   function context(project: Project, session: InboxSession): string {
     const parent = sessionParentReference(session);
-    return `${projectName(project)}${parent ? ` / ${parent.wolfpackSessionName}` : ""} · ${project.machineName}`;
+    return `${project.label}${parent ? ` / ${parent.wolfpackSessionName}` : ""} · ${project.machineName}`;
   }
 
   function renderWorking(): void {
@@ -185,9 +181,9 @@ export function createTree(host: InboxHost, inbox: ReviewActions, shared: Shared
         !p._collapsed && p.machine === project.machine && memberById(family, p.sessionId));
       const current = group.some(expanded);
       const previous = recent.has(project.key) ? group.find(family => family.id === recent.get(project.key)) : group[0];
-      const label = `<span>${esc(projectName(project))}</span><small>${esc(project.machineName)}</small>`;
+      const label = `${folderIcon}<span>${esc(project.label)}</span><small>${esc(project.machineName)}</small>`;
       const title = `title="${escAttr(project.path)}"`;
-      const heading = launch ? `<h3 ${title}>${folderIcon}${label}</h3>` :
+      const heading = launch ? `<h3 ${title}>${label}</h3>` :
         button(previous ? "parent" : "choose", previous ? "Open project" : "Choose parent in",
           label, `class="tree-folder" ${title} ${targetAttrs(project.machine, previous?.id ?? project.key)}`);
       const list = launch ? group.map(workspaceRow).join("") : current || choosing === project.key ? group.map(family => {
@@ -195,8 +191,8 @@ export function createTree(host: InboxHost, inbox: ReviewActions, shared: Shared
           + (expanded(family) ? family.children.map(session => sessionButton(project, session, "family")).join("") : "");
       }).join("") : "";
       const add = button("new", "", addLabel, `class="machine-add-btn" ${targetAttrs(project.machine, project.key)}
-        aria-label="New session in ${escAttr(projectName(project))} on ${escAttr(project.machineName)}" title="New session"`);
-      return `<section><div class="tree-heading">${heading}${add}</div>${list}</section>`;
+        aria-label="New session in ${escAttr(project.label)} on ${escAttr(project.machineName)}" title="New session"`);
+      return `<section><div class="tree-heading${project.working ? " running" : ""}">${heading}${add}</div>${list}</section>`;
     }).join("");
   }
 
@@ -273,7 +269,7 @@ export function createTree(host: InboxHost, inbox: ReviewActions, shared: Shared
       if (last) {
         paint(el("tree-resume-icon"), icon(last.parent));
         el("tree-resume-name").textContent = last.parent.name;
-        resume.querySelector("small")!.textContent = `${projectName(last.project)} · ${last.project.machineName}`;
+        resume.querySelector("small")!.textContent = context(last.project, last.parent);
         Object.assign(resume.dataset, { tree: "parent", machine: last.project.machine, id: last.id });
       }
       paint(el("tree-parents"), projectList(groups, true) + extra);

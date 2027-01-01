@@ -825,6 +825,42 @@ test("Workspaces keeps actions above the project list and shows worker counts wi
   expect(f.writes).toEqual([]);
 });
 
+for (const surface of ["Workspaces", "sidebar"]) test(`${surface} highlights only folders with working sessions, including nested workers`, async ({ page }, info) => {
+  const f = await openTree(page, [
+    session("lead", "idle", { plan: "decides" }),
+    session("builder", "idle", { parent: "lead" }),
+    session("nested", "working", { parent: "builder", path: "/other/app" }),
+    session("other", "idle", { path: "/other/app" }),
+    session("solo", "working", { path: "/work/shop" }),
+  ], [session("peer", "idle")]);
+  const sidebar = surface === "sidebar";
+  if (sidebar) {
+    await startParent(page, "solo").click();
+    await expect(treeParent(page)).toContainText("solo");
+    if (!desktop(info)) await page.locator("#tree-nav").click();
+  }
+  const folders = page.locator(sidebar ? "#tree-projects .tree-folder" : "#tree-parents h3");
+  const label = "span:not(.visually-hidden)";
+  const green = "rgb(69, 237, 126)";
+  const local = folders.filter({ hasText: "app · work" });
+  const peer = folders.filter({ hasText: "Studio" });
+  await expect(folders).toHaveCount(4);
+  await expect(local.locator(label)).toHaveCSS("color", green);
+  await expect(local.locator("svg")).toHaveCSS("stroke", green);
+  await expect(folders.filter({ hasText: "shop" }).locator(label)).toHaveCSS("color", green);
+  await expect(folders.filter({ hasText: "app · other" }).locator(label)).not.toHaveCSS("color", green);
+  await expect(peer.locator(label)).not.toHaveCSS("color", green);
+  f.local = f.local.filter(s => s.name !== "nested");
+  f.peer = [session("peer", "working")];
+  // An open phone switcher polls every five seconds, including when a refresh is in flight.
+  await expect(local.locator(label)).not.toHaveCSS("color", green, { timeout: 9000 });
+  await expect(peer.locator(label)).toHaveCSS("color", green, { timeout: 9000 });
+  await expect(local.locator("svg")).not.toHaveCSS("stroke", green);
+  await expect(peer.locator("svg")).toHaveCSS("stroke", green);
+  expect(f.attaches).toEqual(sidebar ? ["solo"] : []);
+  expect(f.writes).toEqual([]);
+});
+
 test("Workspaces highlights active families without changing parent state or hiding requests", async ({ page }) => {
   const f = await openTree(page, [...standard(), session("nested", "working", { parent: "builder" })], []);
   const lead = startParent(page, "lead"), solo = startParent(page, "solo"), intake = startParent(page, "intake");

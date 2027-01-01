@@ -19,7 +19,8 @@
 .tree-list .tree-row button:first-child { min-width:0; flex:1; gap:6px; padding-inline:5px }
 .tree-list .tree-row button + button { width:32px; padding:0; justify-content:center; color:var(--text-3); font-size:18px }
 .tree-row button:last-child:hover { color:var(--danger) }
-#tree-parents .running { color:var(--accent); background:var(--accent-tint) }
+#tree-parents .running, .tree-heading.running { color:var(--accent) }
+#tree-parents button.running { background:var(--accent-tint) }
 #tree-parents span span { font-size:12px }
 #tree-parents span small { margin-left:6px }
 #tree-parents button > small { text-align:right }
@@ -62,7 +63,7 @@
 #tree-projects section { border-left:var(--tree-border); padding:0 0 8px 7px }
 #tree-projects .tree-folder { display:grid; grid-template-columns:auto 1fr; gap:0 8px; text-align:left; font-weight:600; padding-left:7px }
 .tree-folder small { grid-column:2 }
-#tree-projects .tree-folder::before { content:""; flex:none; width:14px; height:10px; border:1px solid var(--text-3); border-radius:2px; box-shadow:0 -3px 0 -1px var(--bg-surface), -3px -5px 0 -3px var(--text-3) }
+.tree-folder .ui-icon { width:16px; height:16px }
 #tree-projects .tree-child { padding-left:16px; font-size:13px }
 #tree-projects .tree-child:not([aria-current]) { color:var(--text-2) }
 #tree-projects .tree-actions { border-top:var(--tree-border); justify-content:center; color:var(--accent) }

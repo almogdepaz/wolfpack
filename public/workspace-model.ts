@@ -15,10 +15,13 @@ export interface Project {
   readonly name: string;
   /** Parent folder, only where the name repeats on this machine. */
   readonly hint: string;
+  /** Folder name disambiguated within its machine. */
+  readonly label: string;
   /** Parent-first, with whole families. */
   readonly rows: readonly DelegationSessionRow<InboxSession>[];
   /** Every session once, in the shared status words. */
   readonly summary: string;
+  readonly working: boolean;
   readonly requests: number;
 }
 
@@ -40,12 +43,14 @@ export function projects(groups: readonly InboxGroup[]): Project[] {
     }
     const names = [...folders.keys()].map(folderName);
     return [...folders].map(([path, rows]): Project => {
-      const name = folderName(path), sessions = rows.map(row => row.session);
+      const folder = folderName(path), sessions = rows.map(row => row.session);
+      const name = folder || "No project folder";
+      const hint = names.filter(other => other === folder).length > 1 ? folderName(path.slice(0, path.lastIndexOf("/"))) : "";
       return {
         key: JSON.stringify([machine, path]), machine, machineName: group.machine.name, path, rows,
-        name: name || "No project folder",
-        hint: names.filter(other => other === name).length > 1 ? folderName(path.slice(0, path.lastIndexOf("/"))) : "",
+        name, hint, label: hint ? `${name} · ${hint}` : name,
         summary: summarizeDelegationChildren(sessions).text,
+        working: sessions.some(session => sessionTier(session) === "work"),
         requests: sessions.filter(session => sessionAttention(session)).length,
       };
     });
