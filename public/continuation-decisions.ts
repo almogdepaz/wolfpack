@@ -249,6 +249,7 @@ export function planView(surface: PlanSurface, target: PlanTarget, request: Requ
   const machineName = group?.machine.name || (machine && machine !== "local" ? "remote machine" : "local machine");
   const ids = (target.continuationRecords ?? "").split(",").filter(Boolean);
   const multiple = ids.length > 1;
+  if (multiple) surface.title?.(`${ids.length} plans`);
   const status = root.querySelector("p")!, records = root.querySelector("fieldset")!;
   // Status ownership is per operation, not per string: consecutive requests can return identical errors.
   let statusGeneration = 0;
@@ -376,6 +377,7 @@ export type PlanView = ReturnType<typeof planView>;
 export function showPlan(
   invoker: HTMLButtonElement, request: Request, showAppDialog: typeof confirmDialog,
   group?: PlanGroup, registerRefresh?: (refresh: PlanRefresh | undefined) => void, fetchApi?: FetchApi,
+  configure?: (dialog: HTMLDialogElement) => void,
 ): Promise<boolean> {
   return new Promise(resolve => {
     let proceed = false;
@@ -385,9 +387,8 @@ export function showPlan(
     // The static shell lives in index.html.
     const dialog = clone<HTMLDialogElement>("template");
     const heading = dialog.querySelector("h2")!, close = dialog.querySelector("button")!;
-    const plans = (target.continuationRecords ?? "").split(",").length;
-    heading.textContent = plans > 1 ? `${plans} plans` : "Plan details";
     close.onclick = () => dialog.close();
+    configure?.(dialog);
     document.body.append(dialog);
     const progressSize = new ResizeObserver(() => {
       for (const list of dialog.querySelectorAll("ol")) list.tabIndex = list.scrollHeight > list.clientHeight ? 0 : -1;

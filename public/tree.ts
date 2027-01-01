@@ -201,10 +201,9 @@ export function createTree(host: InboxHost, inbox: ReviewActions, shared: Shared
       const id = sessionIdentityId(session);
       return id && host.sessionAttention(session, true) ? [{ project, session, id }] : [];
     })).sort((a, b) => host.compareSessionAttention(a.session, b.session));
-    for (const control of [el("tree-inbox"), home.querySelector<HTMLElement>('[data-tree="inbox"] span')!]) {
-      const label = open.length ? `Inbox (${open.length})` : "Inbox";
-      if (control.textContent !== label) control.textContent = label;
-    }
+    const label = open.length ? `Inbox (${open.length})` : "Inbox";
+    shared.paint(el("tree-inbox"), label);
+    shared.paint(home.querySelector('[data-tree="inbox"] span')!, label);
     if (!requests.open) return;
     paint(el("tree-questions"), open.map(({ project, session, id }) => {
       const request = host.sessionRequest(session);
@@ -216,18 +215,19 @@ export function createTree(host: InboxHost, inbox: ReviewActions, shared: Shared
   }
 
   function renderPanel(): void {
+    if (phone.matches && selected === "plan") selected = null;
     panel.hidden = !active || !selected;
-    el("tree-plan").setAttribute("aria-expanded", String(selected === "plan"));
-    el("tree-agents").setAttribute("aria-expanded", String(selected === "agents"));
+    for (const name of ["agents", "plan"]) el("tree-" + name).ariaExpanded = String(name === selected);
     if (!active || !selected) return;
     const { family, session, target } = active;
     const { project, id, parent, children } = family;
-    const request = host.sessionRequest(parent);
-    panel.querySelector("strong")!.textContent = session.name;
+    panel.querySelector("strong")!.textContent = `${el("tree-" + selected).textContent} · ${session.name}`;
     progress.hidden = selected !== "plan";
-    if (!progress.hidden) shared.updatePlan(project, { tab: "plan", target }, progress);
+    workers.hidden = !progress.hidden;
+    if (!progress.hidden) return shared.updatePlan(project, { tab: "plan", target }, progress);
+    const request = host.sessionRequest(parent);
     const parentLink = session !== parent ? sessionButton(project, parent, "family") : "";
-    paint(workers, `<h3>Agents</h3>${parentLink}${children.map(child => sessionButton(project, child, "family")).join("") || "<p>No workers yet.</p>"}${
+    paint(workers, `${parentLink}${children.map(child => sessionButton(project, child, "family")).join("") || "<p>No workers yet.</p>"}${
       request ? button("review", "Review parent request", `<strong>${esc(request.label)}</strong> ${esc(request.text || "Review request")}`, targetAttrs(project.machine, id)) : ""}${
       children.length && !phone.matches ? button("grid", "", "Open family grid", targetAttrs(project.machine, id)) : ""}`);
   }
@@ -309,7 +309,7 @@ export function createTree(host: InboxHost, inbox: ReviewActions, shared: Shared
     const control = event.target instanceof Element && event.target.closest<HTMLButtonElement>("button[data-tree]");
     if (!control) return;
     const { tree, machine, id } = control.dataset;
-    const restoreFocus = event.detail === 0 && panel.contains(control);
+    const restoreFocus = tree === "close" && panel.contains(document.activeElement);
     if ((tree === "parent" || tree === "worker") && machine !== undefined && id) {
       const target = { machine, sessionId: id };
       if (tree === "parent" && !roots.some(f => f.project.machine === machine && f.id === id)) return;
@@ -354,15 +354,17 @@ export function createTree(host: InboxHost, inbox: ReviewActions, shared: Shared
       return;
     }
     if (tree === "choose" && id) choosing = choosing === id ? "" : id;
-    else if (tree === "inbox") { requests.showModal(); renderRequests(); }
+    else if (tree === "inbox") { selected = null; requests.showModal(); }
     else if (tree === "leave") { picker.close(); overview = false; el("inbox-home").click(); return; }
     else if (tree === "projects") {
       if (phone.matches) picker.showModal();
       else el("sidebar-collapse-btn").click();
     } else if (tree === "plan" || tree === "agents") selected = selected === tree ? null : tree;
-    else if (tree === "close") selected = null;
+    else if (tree === "close") {
+      if (restoreFocus && selected) el("tree-" + selected).focus({ preventScroll: true });
+      selected = null;
+    }
     inbox.update();
-    if (restoreFocus && tree === "close") el("tree-agents").focus({ preventScroll: true });
   }
 
   // Pointer inspection must not move the typing target. Keyboard users can still tab into controls.

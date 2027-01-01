@@ -158,12 +158,9 @@ header {
   z-index: 100;
 }
 header.fading { opacity: 0; }
-.header-left {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  justify-self: start;
-}
+#plan-chip:empty, :not(.tree-active) > header #plan-chip, #tree-dismiss { display: none; }
+.header-left, .header-right { display: flex; align-items: center; gap: 8px; }
+.header-left { justify-self: start; }
 .header-center {
   display: flex;
   flex-direction: column;
@@ -179,12 +176,7 @@ header h1 {
   color: var(--accent);
   white-space: nowrap;
 }
-.header-right {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  justify-self: end;
-}
+.header-right { justify-self: end; }
 .back-btn {
   display: none;
   background: var(--bg-elevated);
@@ -2434,6 +2426,12 @@ body:not(:has(#terminal-view.visible)) #workspace-restore,#workspace-restore[hid
   .project-picker-panel > .list,
   #agent-view > .list { width: 100%; }
   #terminal-view { padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom); }
+  .tree-active > header { grid-template-columns: minmax(0,1fr) auto auto; }
+  .tree-active .header-left { min-width: 0; width: 100%; }
+  #plan-chip button { min-height: 44px; font-size: 14px; background: none; }
+  #plan-chip [data-state=needs_decision]::before { content: "• "; }
+  .header-plan { height: 100dvh; }
+  .header-plan header { touch-action: none; }
 }
 #settings-view > .list,
 .project-picker-panel > .list,
@@ -2480,9 +2478,13 @@ body:not(:has(#terminal-view.visible)) #workspace-restore,#workspace-restore[hid
 .about-icon { width: 48px; height: 48px; opacity: 0.15; margin-bottom: 8px; }
 .settings-version { font-size: 10px; color: var(--text-dim); padding: 2px 0; }
 .conn-status { display: none; background: var(--danger); color: #fff; text-align: center; padding: 6px; font-size: 11px; font-family: inherit; text-transform: uppercase; letter-spacing: 1px; flex-shrink: 0; }
-.session-inspector-dialog { width: min(760px, calc(100vw - 32px)); max-height: min(80vh, 720px); margin: auto; border: 1px solid var(--border-strong); border-radius: var(--radius-lg); padding: 0; background: var(--bg-surface); color: var(--text-primary); font-family: inherit; box-shadow: 0 24px 80px rgba(0,0,0,0.7); }
+.session-inspector-dialog, .app-dialog {
+  margin: auto; border: 1px solid var(--border-strong); border-radius: var(--radius-lg); padding: 0;
+  background: var(--bg-surface); color: var(--text-primary); font-family: inherit;
+}
+.session-inspector-dialog { width: min(760px, calc(100vw - 32px)); max-height: min(80vh, 720px); box-shadow: 0 24px 80px rgba(0,0,0,0.7); }
 .session-inspector-dialog::backdrop { background: rgba(0,0,0,0.75); }
-.app-dialog { width: min(440px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); margin: auto; overflow: auto; border: 1px solid var(--border-strong); border-radius: var(--radius-lg); padding: 0; background: var(--bg-surface); color: var(--text-primary); font-family: inherit; box-shadow: 0 24px 80px rgba(0,0,0,0.55); }
+.app-dialog { width: min(440px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); overflow: auto; box-shadow: 0 24px 80px rgba(0,0,0,0.55); }
 .app-dialog::backdrop { background: rgba(0,0,0,0.65); backdrop-filter: blur(4px); }
 .app-dialog.continuation-dialog { width: min(480px, 100vw); max-width: 100vw; overflow-wrap: anywhere; overscroll-behavior: contain; }
 @media (min-width: 1024px) {
@@ -2592,17 +2594,19 @@ body:not(:has(#terminal-view.visible)) #workspace-restore,#workspace-restore[hid
 .session-label-group + .session-label-group { border-top: 1px solid var(--border); }
 .session-label-group.group-drop-target { outline: 2px solid var(--accent); outline-offset: -2px; }
 .drawer-machine-name { margin: 12px 14px 0; color: var(--text-secondary); font: 600 12px var(--font-ui); }
-.organization-dialog select { width: 100%; min-width: 0; min-height: 44px; padding: 8px; border: 1px solid var(--border-strong); border-radius: var(--radius-md); background: var(--bg-base); color: var(--text-primary); font: inherit; }
-.organization-dialog [hidden] { display: none; }
-.organization-dialog p:empty { display: none; }
-.organization-dialog h2 { overflow-wrap: anywhere; }
+.organization-dialog select, .app-dialog-field input {
+  width: 100%; border: 1px solid var(--border-strong); border-radius: var(--radius-md);
+  background: var(--bg-base); color: var(--text-primary); font: inherit;
+}
+.organization-dialog select { min-width: 0; min-height: 44px; padding: 8px; }
+.organization-dialog [hidden], .organization-dialog p:empty { display: none; }
+.organization-dialog h2, .organization-dialog .organization-status { overflow-wrap: anywhere; }
 .organization-dialog .organization-error { color: var(--danger-hot); }
-.organization-dialog .organization-status { overflow-wrap: anywhere; }
 .organization-dialog .organization-save { background: var(--accent); color: var(--bg-base); border-color: var(--accent); }
 .organization-dialog button:disabled { opacity: 0.65; cursor: not-allowed; }
 .organization-review { display: flex; flex-wrap: wrap; gap: 8px; }
 .organization-review[hidden], .organization-review button[hidden] { display: none; }
-.app-dialog-field input { width: 100%; box-sizing: border-box; border: 1px solid var(--border-strong); border-radius: var(--radius-md); padding: 10px 12px; background: var(--bg-base); color: var(--text-primary); font: inherit; text-transform: none; letter-spacing: normal; }
+.app-dialog-field input { box-sizing: border-box; padding: 10px 12px; text-transform: none; letter-spacing: normal; }
 .app-dialog-actions { display: flex; justify-content: flex-end; gap: 8px; }
 .app-dialog-actions button, .organization-secondary { min-width: 88px; min-height: 44px; border: 1px solid var(--border-strong); border-radius: var(--radius-md); padding: 8px 14px; background: var(--bg-elevated); color: var(--text-secondary); font: 600 12px/1 var(--font-ui); letter-spacing: 0; cursor: pointer; box-shadow: var(--shadow-btn); transition: color 0.15s, border-color 0.15s, background 0.15s; }
 .app-dialog-actions button:hover, .organization-secondary:hover { border-color: var(--accent-border); color: var(--accent); background: var(--bg-hover); }

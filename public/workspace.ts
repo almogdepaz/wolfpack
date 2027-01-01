@@ -590,6 +590,8 @@ export function createWorkspace(host: InboxHost, surface: Surface, inbox: Review
     if (currentProject && crumb.textContent !== currentProject.name) crumb.textContent = currentProject.name;
     const start = !sessionsView.inert && !search.value.trim();
     const launch = tree?.update(all, current, start);
+    const owner = phone.matches && currentProject && current && planOwner(currentProject, current.sessionId);
+    paint(el("plan-chip"), owner ? host.badge(owner.continuation, current.machine, sessionIdentityId(owner)!, "Plan") : "");
     if (sessionsView.inert) { away = true; readScreens([]); return undefined; }
 
     // Search and an empty installation use the session list, with its own rows and first-session guide.
@@ -785,7 +787,7 @@ export function createWorkspace(host: InboxHost, surface: Surface, inbox: Review
   const terminal = el("workspace-terminal-region");
   function terminalBackdrop(event: MouseEvent): HTMLElement | null {
     const overlay = event.target;
-    if (!(overlay instanceof HTMLElement) || !overlay.matches("#drawer-backdrop, #inbox-dialog, #tree-requests, #tree-switcher, .continuation-dialog")
+    if (!(overlay instanceof HTMLElement) || !overlay.matches("#tree-dismiss, #drawer-backdrop, #inbox-dialog, #tree-requests, #tree-switcher, .continuation-dialog")
       || el("terminal-view").inert) return null;
     const containsPress = (element: Element): boolean => {
       const box = element.getBoundingClientRect();
@@ -805,7 +807,8 @@ export function createWorkspace(host: InboxHost, surface: Surface, inbox: Review
     // Full Plan can sit above a review sheet. Neither close should invoke an action.
     if (overlay instanceof HTMLDialogElement) {
       overlay.close();
-      document.querySelector<HTMLDialogElement>("#inbox-dialog[open]")?.close();
+      el<HTMLDialogElement>("inbox-dialog").close();
+      if (!el("tree-panel").hidden) el("tree-close").click();
     }
     terminal.querySelector<HTMLTextAreaElement>(".grid-focused textarea, #desktop-terminal-container textarea")?.focus({ preventScroll: true });
   }, true);

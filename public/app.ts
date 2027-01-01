@@ -1249,6 +1249,17 @@ function sessionGroup(machine = "") {
   return state.lastSessionGroups.find(group => (group.machine.url || "") === machine);
 }
 
+function mobilePlanSheet(dialog: HTMLDialogElement): void {
+  dialog.classList.add("header-plan");
+  // Touch pointers stay captured by their starting element. Keep the body scrollable.
+  const header = dialog.querySelector("header")!;
+  header.onpointerdown = start => {
+    if (start.pointerType === "touch" && start.isPrimary) header.onpointerup = end => {
+      if (end.pointerId === start.pointerId && end.clientY - start.clientY > 64) dialog.close();
+    };
+  };
+}
+
 // Load the decision UI only on demand. Hold one lock from click through native close.
 let planOpen = false;
 let refreshOpenPlan: import("./continuation-decisions").PlanRefresh | undefined;
@@ -1257,7 +1268,7 @@ document.addEventListener("click", async event => {
   if (!invoker || planOpen) return;
   event.stopPropagation();
   planOpen = true;
-  const surface = invoker.closest("#inbox-dialog, #inbox-detail, #inbox-plan, #tree-progress, #workspace, #session-list, #sidebar-session-list, #drawer-list");
+  const surface = invoker.closest("#inbox-dialog, #inbox-detail, #inbox-plan, #plan-chip, #tree-progress, #workspace, #session-list, #sidebar-session-list, #drawer-list");
   const { machine, sessionId, continuationRecords } = invoker.dataset;
   // WebKit pointer clicks don't focus buttons. The terminal bar deliberately keeps terminal focus.
   const bar = surface?.id === "inbox-plan";
@@ -1281,7 +1292,7 @@ document.addEventListener("click", async event => {
     const group = sessionGroup(machine);
     const proceed = await plan.showPlan(current, api, showAppDialog, group, refresh => {
       refreshOpenPlan = refresh;
-    }, fetchApi);
+    }, fetchApi, surface?.id === "plan-chip" ? mobilePlanSheet : undefined);
     if (proceed && sessionId) {
       restore = undefined;
       const view = state.currentView;
@@ -1959,7 +1970,7 @@ function saveManualSessionOrder(): boolean {
 
 function sessionOrderResetButtonHtml(machineUrl: string): string {
   if (!hasStoredSessionOrder(machineUrl)) return "";
-  return `<button type="button" class="session-order-reset" data-session-order-machine="${escAttr(machineUrl)}" aria-label="Reset session order" title="Reset session order">↺</button>`;
+  return fillTemplate("session-reset", { machine: machineUrl });
 }
 
 function sessionKillButtonHtml(name: string, machineUrl: string, tier: ReturnType<typeof sessionTier>): string {
@@ -1974,7 +1985,7 @@ const NEW_SESSION_CONTENT = document.getElementById("new-session-content").inner
 const GRID_ICON = document.getElementById("grid-icon").innerHTML;
 
 function machineNameHandleHtml(name: string): string {
-  return `<span class="machine-name-handle" title="Drag to reorder ${escAttr(name)}"><span class="machine-header-name" title="${escAttr(name)}">${esc(name)}</span></span>`;
+  return fillTemplate("machine-name", { name });
 }
 
 function machineAddButtonHtml(machineUrl: string, machineName: string, disabled: boolean): string {
@@ -2004,8 +2015,9 @@ function machineGroupBodyId(surface: MachineGroupSurface, index: number): string
 
 function machineRetryButtonHtml(group): string {
   if (group.online || group.pending) return "";
-  const label = group.failure === "auth" ? "Authenticate" : "Retry";
-  return `<button type="button" class="machine-retry-btn" data-action="retry-machine" data-machine="${escAttr(group.machine.url || "")}" aria-label="${label} ${escAttr(group.machine.name)}">${label}</button>`;
+  return fillTemplate("machine-retry", {
+    machine: group.machine.url || "", name: group.machine.name, label: group.failure === "auth" ? "Authenticate" : "Retry",
+  });
 }
 
 function machineHeaderHtml(
@@ -2038,10 +2050,10 @@ function machineHeaderHtml(
 
 function idleSessionEmptyHtml(): string {
   const label = { all: "available", idle: "idle", need: "waiting for you", work: "working", fail: "failed" }[state.sessionCardView];
-  return `<section class="idle-session-empty" aria-label="No ${label} sessions">
-    <h2>No sessions are currently ${label}</h2>
-    <p>${state.sessionCardView === SESSION_CARD_VIEW.NEED ? "Matches: awaiting input or a decision on a plan." : "Sessions will appear here when their runtime status matches this view."}</p>
-  </section>`;
+  return fillTemplate("empty-filter", {
+    label, message: state.sessionCardView === SESSION_CARD_VIEW.NEED
+      ? "Matches: awaiting input or a decision on a plan." : "Sessions will appear here when their runtime status matches this view.",
+  });
 }
 
 function zeroSessionOnboardingHtml(machineUrl: string): string {
@@ -5154,6 +5166,16 @@ function renderedSessionNavigationTargets(): SessionNavigationTarget[] {
 
 document.addEventListener("keydown", (e) => {
   if (e.composedPath().some((node) => node instanceof HTMLDialogElement && node.open)) return;
+  // Intercept before the terminal can send Escape to its session.
+  if (e.key === "Escape" && !e.defaultPrevented && !document.querySelector("dialog[open]")) {
+    const close = document.getElementById("tree-close");
+    if (close?.getClientRects().length) {
+      e.preventDefault();
+      e.stopPropagation();
+      close.click();
+      return;
+    }
+  }
   const mod = e.metaKey || e.ctrlKey;
 
   // Sessions owns this shortcut before the desktop terminal clear handler.

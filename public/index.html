@@ -61,6 +61,7 @@
         </div>
       </div>
       <div class="header-right">
+        <span id="plan-chip"></span>
         <button id="inbox-mobile" type="button" aria-label="Review this session and the next request" title="Review" hidden><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 13 6 5h12l2 8v6H4zM4 13h5l1 2h4l1-2h5"/></svg></button>
         <button id="workspace-restore" class="settings-gear icon-btn" type="button" aria-expanded="false" aria-controls="workspace-context-region" aria-label="Changes" title="Changes and context" hidden><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg></button>
         <button class="settings-gear icon-btn" id="gear-btn" type="button" aria-label="Settings" title="Settings"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10M14 4v6M6 14v6"/></svg></button>
@@ -546,7 +547,7 @@
         <strong id="tree-title"></strong>
         <button type="button" id="tree-agents" data-tree="agents" aria-controls="tree-panel">Agents</button>
         <button type="button" id="tree-plan" data-tree="plan" aria-controls="tree-panel">Plan</button>
-        <button type="button" id="tree-inbox" data-tree="inbox">Inbox</button>
+        <button type="button" id="tree-inbox" data-tree="inbox" aria-haspopup="dialog" aria-controls="tree-requests">Inbox</button>
         <button type="button" id="tree-stop" data-tree="stop" hidden>Stop</button>
       </div>
       <div id="inbox-bar" role="group" aria-label="Attention">
@@ -578,6 +579,7 @@
         <div id="workspace-context-divider" class="workspace-divider" role="separator" tabindex="0" aria-label="Resize right panels" aria-controls="desktop-sidebar workspace-terminal-region workspace-context-region" aria-orientation="vertical" aria-valuemin="220" aria-valuemax="560" aria-valuenow="320"></div>
         <div id="workspace-bottom-divider" class="workspace-divider" role="separator" tabindex="0" aria-label="Resize bottom panels" aria-controls="desktop-sidebar workspace-terminal-region workspace-context-region" aria-orientation="horizontal" aria-valuemin="140" aria-valuemax="480" aria-valuenow="240" hidden></div>
         <section id="workspace-terminal-region" class="workspace-native-panel" data-widget-area="main" aria-label="Terminal workspace">
+      <button id="tree-dismiss" type="button" data-tree="close" aria-label="Return to terminal" tabindex="-1"></button>
       <div id="delegation-focus-toolbar" class="delegation-focus-return">
         <button id="delegation-focus-back" type="button">← Back to session grid</button>
         <span id="delegation-focus-label"></span>
@@ -620,7 +622,7 @@
       <aside id="tree-panel" class="tree-ui" aria-label="Session context" hidden>
         <div class="tree-panel-head">
           <strong></strong>
-          <button type="button" data-tree="close" aria-label="Close panel">×</button>
+          <button type="button" data-tree="close" id="tree-close" aria-label="Close panel">×</button>
         </div>
         <div id="tree-scroll">
           <div id="tree-progress"></div>
@@ -716,6 +718,13 @@
       <div class="dot {dot}" title="{title}"></div>
       <div class="card-name">{name}</div>
     </button></template>
+    <template id="session-reset"><button type="button" class="session-order-reset" data-session-order-machine="{machine}" aria-label="Reset session order" title="Reset session order">↺</button></template>
+    <template id="machine-name"><span class="machine-name-handle" title="Drag to reorder {name}"><span class="machine-header-name" title="{name}">{name}</span></span></template>
+    <template id="machine-retry"><button type="button" class="machine-retry-btn" data-action="retry-machine" data-machine="{machine}" aria-label="{label} {name}">{label}</button></template>
+    <template id="empty-filter"><section class="idle-session-empty" aria-label="No {label} sessions">
+      <h2>No sessions are currently {label}</h2>
+      <p>{message}</p>
+    </section></template>
     <template id="machine-item"><div class="machine-item">
       <div class="dot {dot}" title="{status}"></div>
       <span class="machine-item-name">{name}<span class="machine-item-url">{url}</span><span class="machine-item-url">{status}{health}</span></span>
@@ -897,7 +906,7 @@
     <template id="plan-template">
       <dialog class="app-dialog continuation-dialog" aria-labelledby="continuation-heading">
         <header class="continuation-header">
-          <h2 id="continuation-heading"></h2>
+          <h2 id="continuation-heading">Plan details</h2>
           <button type="button" class="continuation-close" aria-label="Close plan details"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
           <p class="continuation-status" role="status"></p>
         </header>

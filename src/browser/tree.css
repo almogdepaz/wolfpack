@@ -69,17 +69,17 @@
 #tree-projects .tree-actions { border-top:var(--tree-border); justify-content:center; color:var(--accent) }
 #tree-bar { padding:6px 12px; border-bottom:var(--tree-border); background:var(--bg-base); white-space:nowrap }
 #tree-title, .tree-panel-head strong { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
-#tree-panel { display:flex; flex-direction:column; border-left:var(--tree-border) }
+#tree-panel { display:flex; flex-direction:column }
 .tree-panel-head { padding:6px 12px 6px 18px; min-height:49px; border-bottom:var(--tree-border) }
 .tree-panel-head h2 { margin:0; flex:1; font-size:16px }
 .tree-panel-head button, #tree-switcher form button { width:44px; justify-content:center; font-size:20px }
 #tree-scroll { flex:1; overflow:auto; min-height:0; overflow-wrap:anywhere; overscroll-behavior:contain }
-#tree-progress { padding:18px; border-bottom:var(--tree-border) }
-#tree-progress h2, #tree-workers h3 { font-size:16px; line-height:1.4; margin:0 0 8px }
+#tree-progress { padding:18px }
+#tree-progress h2 { font-size:16px; line-height:1.4; margin:0 0 8px }
 #tree-progress p, #tree-workers p { margin:4px 0; color:var(--text-3) }
 #tree-progress .continuation-badge { min-height:34px; padding:4px 10px; margin:8px 0; max-width:100% }
 #tree-workers { padding:16px 10px }
-#tree-workers :is(h3,p) { padding:0 8px }
+#tree-workers p { padding:0 8px }
 #tree-workers [data-tree="review"] { display:grid; color:var(--attn); margin:10px 0; border-top:var(--tree-border); padding-block:14px }
 #tree-workers [data-tree="grid"] { color:var(--accent) }
 .tree-active #desktop-terminal-container { padding:6px }
@@ -93,11 +93,16 @@
 #tree-questions button { display:grid; grid-template-columns:1fr auto; gap:4px; padding:12px; margin:4px 0 }
 #tree-questions button span { grid-column:1/-1; color:var(--text-3) }
 @media (min-width:769px) {
-  .tree-active #terminal-view:has(#tree-panel:not([hidden])) { --tree-width:clamp(275px,24vw,400px); padding-right:var(--tree-width) }
-  #tree-panel { position:absolute; inset:0 0 0 auto; width:var(--tree-width) }
+  #tree-panel, .tree-active #tree-requests {
+    position:fixed; inset:60px 12px auto auto; margin:0; width:min(398px,94vw); max-height:calc(100dvh - 76px);
+    border:var(--tree-border); border-radius:12px; box-shadow:0 12px 40px #0009; z-index:99;
+  }
+  .tree-active #tree-requests::backdrop { background:#0005 }
+  #terminal-view:has(#tree-panel:not([hidden])) #tree-dismiss {
+    display:block; position:absolute; grid-area:1/3/2/4; inset:0; border:none; background:none; z-index:50;
+  }
 }
 @media (min-width:769px) and (max-width:1099px) {
-  #tree-panel { max-width:38vw }
   #tree-bar { gap:2px; padding:5px }
 }
 @media (max-width:768px) {
@@ -110,7 +115,7 @@
   #tree-start .ws-title button { padding:0 7px; font-size:13px }
   #tree-start nav button { padding:4px; font-size:13px }
   #tree-start h3, #tree-parents .tree-row button { padding:9px 10px; gap:6px }
-  #tree-progress .continuation-badge { min-height:44px }
+  #tree-plan { display:none }
   .tree-active #tree-panel { min-height:0 }
   .tree-active > header, .tree-active #kb-accessory { background:var(--bg-base) }
   .tree-active #back-btn { color:var(--accent) }

@@ -53,7 +53,8 @@ Select a parent to open its live terminal. **Resume** offers the last parent you
 - On desktop, when viewing a parent, select a worker in the project sidebar or **Agents** to open both terminals in a grid. Typing goes to the worker. On a phone, selecting a worker switches to its terminal.
 - On desktop, use **+** beside a session to add it to the grid, or **−** to remove its pane without stopping the session. The project sidebar stays available in the grid.
 - **Open family grid** under **Agents** opens the entire family on desktop. New workers do not automatically open alongside a single terminal.
-- The details panel starts closed. **Plan** shows the selected session’s Plan or its parent’s Plan. Use **Inbox** to review requests.
+- On desktop, **Agents**, **Plan** and **Inbox** open over the terminal without resizing it or the grid. Press Escape or select × to close the overlay.
+- On a phone, tap **Plan** in the terminal header. It appears when the session or a parent has a Plan. An amber dot indicates a pending decision. Swipe down on the sheet heading or tap × to return to the terminal.
 
 ## catch up in the Inbox
 

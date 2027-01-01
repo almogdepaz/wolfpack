@@ -144,6 +144,130 @@ const overflow = (page: Page) => page.evaluate(() => document.documentElement.sc
 const startParent = (page: Page, name: string) => page.locator("#tree-start").getByRole("button", { name: new RegExp(`^Open parent ${name}\\b`) });
 const treeParent = (page: Page) => page.locator("#tree-title");
 
+for (const grid of [false, true]) test(`desktop overlays preserve the ${grid ? "grid" : "terminal"} rectangle and connections`, async ({ page }, info) => {
+  test.skip(!desktop(info), "desktop overlays");
+  const f = await openTree(page, standard(), []);
+  await startParent(page, "lead").click();
+  await expect(page.locator("#desktop-terminal-container.hydrated canvas")).toBeVisible();
+  if (grid) await page.locator('#tree-projects [data-tree=add][data-id=id-builder]').click();
+  const panes = page.locator(grid ? ".grid-cell.hydrated" : "#desktop-terminal-container.hydrated");
+  await expect(panes).toHaveCount(grid ? 2 : 1);
+  const rects = () => panes.evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().toJSON()));
+  const before = await rects(), attached = [...f.attaches];
+  for (const name of ["agents", "plan", "inbox"]) {
+    const trigger = page.locator(`#tree-${name}`);
+    await trigger.press("Enter");
+    const panel = page.locator(name === "inbox" ? "#tree-requests" : "#tree-panel");
+    await expect(panel).toBeVisible();
+    if (name === "plan") await expect(panel).toContainText("Build it");
+    expect(await rects()).toEqual(before);
+    const box = (await panel.boundingBox())!;
+    expect(box.x + box.width).toBeGreaterThan(page.viewportSize()!.width - 24);
+    await page.keyboard.press("Escape");
+    await expect(panel).toBeHidden();
+    await expect(trigger).toBeFocused();
+    expect(await rects()).toEqual(before);
+  }
+  if (grid) {
+    await page.locator("#tree-agents").click();
+    const focused = page.locator(".grid-focused");
+    await expect(focused).toHaveAttribute("data-session", "builder");
+    await page.mouse.click(before[0]!.x + 24, before[0]!.y + 50);
+    await expect(page.locator("#tree-panel")).toBeHidden();
+    await expect(focused).toHaveAttribute("data-session", "builder");
+    await expect(focused.locator("textarea")).toBeFocused();
+  }
+  expect(f.attaches).toEqual(attached);
+  expect(f.input).toBe(0);
+  expect(f.writes).toEqual([]);
+});
+
+test("a desktop Plan does not cover the mobile terminal after a breakpoint change", async ({ page }, info) => {
+  test.skip(!desktop(info), "desktop to phone");
+  const f = await openTree(page, standard(), []);
+  await startParent(page, "lead").click();
+  await expect(page.locator("#desktop-terminal-container.hydrated canvas")).toBeVisible();
+  await page.locator("#tree-plan").click();
+  await expect(page.locator("#tree-panel")).toContainText("Build it");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.locator("#plan-chip button")).toBeVisible();
+  await expect(page.locator("#tree-panel")).toBeHidden();
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await expect(page.locator("#tree-plan")).toHaveAttribute("aria-expanded", "false");
+  await expect(page.locator("#plan-chip")).toBeHidden();
+  expect(f.input).toBe(0);
+  expect(f.writes).toEqual([]);
+});
+
+test("desktop overlay dismissal does not send Escape or clicks to the terminal", async ({ page }, info) => {
+  test.skip(!desktop(info), "desktop overlays");
+  const f = await openTree(page, standard(), []);
+  await startParent(page, "lead").click();
+  const terminal = page.locator("#desktop-terminal-container.hydrated textarea");
+  await terminal.focus();
+  await page.locator("#tree-agents").click();
+  await expect(terminal).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(page.locator("#tree-panel")).toBeHidden();
+  await expect(terminal).toBeFocused();
+  expect(f.input).toBe(0);
+  await page.locator("#tree-plan").click();
+  await expect(page.locator("#tree-panel")).toBeVisible();
+  const box = (await page.locator("#desktop-terminal-container canvas").boundingBox())!;
+  await page.mouse.click(box.x + 24, box.y + 24);
+  await expect(page.locator("#tree-panel")).toBeHidden();
+  await expect(terminal).toBeFocused();
+  expect(f.input).toBe(0);
+  expect(f.writes).toEqual([]);
+});
+
+test("mobile header Plan shows the worker's parent, not another project's Plan, and returns to the same terminal", async ({ page }, info) => {
+  test.skip(desktop(info), "phone header");
+  await page.setViewportSize({ width: 320, height: 640 });
+  const f = await openTree(page, standard(), []);
+  await startParent(page, "lead").click();
+  await page.locator("#tree-nav").click();
+  await page.locator('#tree-projects [data-tree=worker][data-id=id-builder]').click();
+  const canvas = page.locator("#desktop-terminal-container.hydrated canvas");
+  await expect(canvas).toBeVisible();
+  const plan = page.locator("body > header").getByRole("button", { name: /^Plan/ });
+  await expect(plan).toBeInViewport({ ratio: 1 });
+  await expect(plan).toHaveAccessibleName(/1 decision/);
+  const before = await canvas.boundingBox();
+  expect(f.planReads).toBe(0);
+  await plan.tap();
+  const sheet = page.locator(".continuation-dialog");
+  await expect(sheet).toContainText("Owner: lead");
+  await expect(sheet).toContainText("Build it");
+  expect((await sheet.boundingBox())!.height).toBeGreaterThan(600);
+  await sheet.locator(".continuation-header button").tap();
+  await expect(sheet).toBeHidden();
+  await plan.tap();
+  await expect(sheet).toContainText("Owner: lead");
+  const drag = (selector: string, distance: number) => sheet.locator(selector).evaluate((node, dy) => {
+    for (const [type, clientY] of [["pointerdown", 20], ["pointerup", 20 + dy]] as const) {
+      node.dispatchEvent(new PointerEvent(type, { pointerType: "touch", isPrimary: true, clientY, bubbles: true }));
+    }
+  }, distance);
+  await drag(".continuation-records", 120);
+  await drag(".continuation-header", 30);
+  await sheet.getByRole("button", { name: "Approve", exact: true }).tap();
+  await expect(page.locator("#app-dialog")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.locator("#app-dialog")).toBeHidden();
+  await expect(sheet).toBeVisible();
+  await drag(".continuation-header", 120);
+  await expect(sheet).toBeHidden();
+  expect(await canvas.boundingBox()).toEqual(before);
+  expect(f.attaches).toEqual(["lead", "builder"]);
+  await page.locator("#tree-nav").click();
+  await page.locator('#tree-projects [data-tree=parent][data-id=id-solo]').click();
+  await expect(treeParent(page)).toContainText("solo");
+  await expect(plan).toBeHidden();
+  expect(f.input).toBe(0);
+  expect(f.writes).toEqual([]);
+});
+
 for (const source of ["sidebar", "Agents"] as const) test(`Tree opens only the parent and selected child from the ${source} on desktop, or the child on mobile`, async ({ page }, info) => {
   const f = await openTree(page, standard(), []);
   expect(f.attaches).toEqual([]);
@@ -157,8 +281,10 @@ for (const source of ["sidebar", "Agents"] as const) test(`Tree opens only the p
   await expect(page.locator("#tree-agents")).toHaveAttribute("aria-expanded", "false");
   expect(f.planReads).toBe(0);
   if (source === "Agents") {
-    await page.locator("#tree-plan").click();
-    await expect(panel).toContainText("Build it");
+    if (desktop(info)) {
+      await page.locator("#tree-plan").click();
+      await expect(panel).toContainText("Build it");
+    }
     await page.locator("#tree-agents").click();
   } else if (!desktop(info)) await page.locator("#tree-nav").click();
   const list = source === "Agents" ? panel : page.locator("#tree-projects");
@@ -741,7 +867,7 @@ test("New session distinguishes same-named machines and keeps a missing peer sel
   expect(f.writes).toEqual([]);
 });
 
-test("Tree opens a newly created parent with its own Plan and no automatic worker grid", async ({ page }) => {
+test("Tree opens a newly created parent with its own Plan and no automatic worker grid", async ({ page }, info) => {
   const f = await openTree(page, standard(), []);
   await page.route("**/api/projects", route => route.fulfill({ json: { projects: ["app"] } }));
   await page.route("**/api/settings", route => route.fulfill({ json: { effective: { cmds: ["shell"], agentCmd: "shell" } } }));
@@ -756,9 +882,17 @@ test("Tree opens a newly created parent with its own Plan and no automatic worke
   await page.getByRole("button", { name: "Start shell" }).click();
   await expect(treeParent(page)).toContainText("fresh");
   await expect(page.locator("#tree-panel")).toBeHidden();
-  await page.locator("#tree-plan").click();
-  await expect(page.locator("#tree-progress")).toContainText("Plan of fresh");
-  await expect(page.locator("#tree-progress")).toContainText("Build it");
+  if (desktop(info)) {
+    await page.locator("#tree-plan").click();
+    await expect(page.locator("#tree-progress")).toContainText("Plan of fresh");
+    await expect(page.locator("#tree-progress")).toContainText("Build it");
+  } else {
+    await page.locator("#plan-chip button").tap();
+    await expect(page.locator(".continuation-dialog")).toContainText("Owner: fresh");
+    await expect(page.locator(".continuation-dialog")).toContainText("Build it");
+    await page.keyboard.press("Escape");
+  }
+  await page.locator("#tree-agents").click();
   await expect(page.locator("#tree-workers")).toContainText("child");
   await expect.poll(() => f.attaches).toEqual(["fresh"]);
   expect(f.writes).toEqual([{ origin: new URL(server.baseUrl).origin, path: "/api/create",
@@ -787,15 +921,18 @@ test("Tree rejects a different Plan owner and dismisses Inbox only on the expose
   await startParent(page, "lead").click();
   const terminal = page.locator("#desktop-terminal-container.hydrated canvas");
   await expect(terminal).toBeVisible();
-  await page.locator("#tree-plan").click();
-  await expect(page.locator("#tree-progress")).toContainText("Plan details unavailable");
-  await expect(page.locator("#tree-progress")).not.toContainText("Build it");
+  await page.locator(desktop(info) ? "#tree-plan" : "#plan-chip button").click();
+  const plan = page.locator(desktop(info) ? "#tree-progress" : ".continuation-dialog");
+  await expect(plan).toContainText(desktop(info) ? "Plan details unavailable" : "Plan owner changed");
+  await expect(plan).not.toContainText("Build it");
+  if (!desktop(info)) await page.keyboard.press("Escape");
   await page.locator("#tree-inbox").click();
   await expect(terminal).toBeInViewport({ ratio: 1 });
   const box = (await terminal.boundingBox())!;
   const dialog = (await page.locator("#tree-requests").boundingBox())!;
-  const x = box.x + box.width / 2, y = box.y + 16;
-  expect(y).toBeLessThan(dialog.y);
+  const x = box.x + 16, y = box.y + 16;
+  if (desktop(info)) expect(x).toBeLessThan(dialog.x);
+  else expect(y).toBeLessThan(dialog.y);
   if (desktop(info)) await page.mouse.click(x, y);
   else await page.touchscreen.tap(x, y);
   await expect(page.locator("#tree-requests")).toBeHidden();
@@ -937,9 +1074,11 @@ test("Tree controls expose visible labels and keyboard navigation", async ({ pag
   await expect(page.locator("#tree-bar")).toBeVisible();
   await expect(page.locator("#tree-bar").getByRole("button", { name: "Review", exact: true })).toHaveCount(0);
   await expect(page.locator("#desktop-terminal-container.hydrated canvas")).toBeVisible();
-  await page.locator("#tree-plan").click();
-  await expect(page.locator("#tree-progress")).toContainText("Build it");
-  await check("#tree-bar", "#tree-panel", ...desktop(info) ? ["#tree-rail"] : []);
+  if (desktop(info)) {
+    await page.locator("#tree-plan").click();
+    await expect(page.locator("#tree-progress")).toContainText("Build it");
+  } else await page.locator("#tree-agents").click();
+  await check("#tree-bar", "#tree-panel", desktop(info) ? "#tree-rail" : "#plan-chip");
   await page.locator("#tree-inbox").press("Enter");
   await check("#tree-requests");
   await page.keyboard.press("Escape");
@@ -1395,6 +1534,7 @@ for (const overlay of ["drawer", "review", "Plan", "sidebar Plan"]) test(`pressi
   if (desktop(info)) await page.mouse.click(x, y);
   else await page.touchscreen.tap(x, y);
   await expect(page.locator('dialog[open], .continuation-dialog, #session-drawer.open')).toHaveCount(0);
+  await expect(page.locator("#tree-panel")).toBeHidden();
   await expect(input).toBeFocused();
   if (!desktop(info)) await expect(input).toHaveAttribute("inputmode", keyboard ? "text" : "none");
   expect(f.attaches).toEqual(["lead"]);
