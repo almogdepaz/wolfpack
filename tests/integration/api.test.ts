@@ -5064,7 +5064,7 @@ describe("GET /api/providers", () => {
     const providerBin = join(TEST_DEV_DIR, "provider-bin");
     mkdirSync(providerBin, { recursive: true });
     const codexBin = join(providerBin, "codex");
-    writeFileSync(codexBin, "#!/bin/sh\nprintf 'codex-cli 7.6.5\\n'\n");
+    writeFileSync(codexBin, `#!/bin/sh\necho ran > '${join(providerBin, "ran")}'\n`);
     chmodSync(codexBin, 0o755);
     const originalPath = process.env.PATH;
     process.env.PATH = providerBin;
@@ -5079,10 +5079,11 @@ describe("GET /api/providers", () => {
         command: "codex",
         status: "installed",
         executablePath: codexBin,
-        version: "codex-cli 7.6.5",
+        version: null,
         authStatus: "unknown",
         loginCommand: "codex login",
       });
+      expect(existsSync(join(providerBin, "ran"))).toBe(false);
       expect(data.providers.find((provider: { id: string }) => provider.id === "claude")).toMatchObject({
         status: "missing",
         installGuidance: "npm install -g @anthropic-ai/claude-code",

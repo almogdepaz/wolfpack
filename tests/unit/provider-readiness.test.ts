@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import {
   detectInstalledProviderCommands,
   detectProviderReadiness,
@@ -48,25 +48,21 @@ describe("provider readiness", () => {
     expect(detectInstalledProviderCommands(path)).toEqual(["cursor"]);
   });
 
-  test("reports Cursor Agent CLI under the cursor provider id", async () => {
-    const path = fakeExecutable("agent", "printf 'Cursor Agent 1.2.3\\n'");
+  test("lists installed providers without running any of them", () => {
+    const marker = join(mkdtempSync(join(tmpdir(), "wolfpack-provider-ran-")), "ran");
+    tempDirs.push(dirname(marker));
+    const paths = PROVIDER_DEFINITIONS.map(({ command }) => fakeExecutable(command, `echo ran >> '${marker}'`));
 
-    const cursor = (await detectProviderReadiness({ path })).find((provider) => provider.id === "cursor");
+    const providers = detectProviderReadiness({ path: paths.join(delimiter) });
 
-    expect(cursor).toEqual({
-      id: "cursor",
-      displayName: "Cursor",
-      command: "agent",
-      status: "installed",
-      executablePath: join(path, "agent"),
-      version: "Cursor Agent 1.2.3",
-      authStatus: "unknown",
-      loginCommand: "agent",
-    });
+    expect(providers).toEqual(PROVIDER_DEFINITIONS.map(({ id, displayName, command, loginCommand }, index) => ({
+      id, displayName, command, status: "installed", executablePath: join(paths[index]!, command), version: null, authStatus: "unknown", loginCommand,
+    })));
+    expect(existsSync(marker)).toBe(false);
   });
 
-  test("offers Cursor's documented Agent CLI install command when missing", async () => {
-    const cursor = (await detectProviderReadiness({ path: undefined })).find((provider) => provider.id === "cursor");
+  test("offers Cursor's documented Agent CLI install command when missing", () => {
+    const cursor = detectProviderReadiness({ path: undefined }).find((provider) => provider.id === "cursor");
 
     expect(cursor).toEqual({
       id: "cursor",
@@ -74,55 +70,6 @@ describe("provider readiness", () => {
       command: "agent",
       status: "missing",
       installGuidance: "curl https://cursor.com/install -fsS | bash",
-    });
-  });
-
-  test("reports a real executable path, bounded version, and unknown auth status", async () => {
-    const path = fakeExecutable("claude", "printf 'Claude Code 9.8.7\\nignored detail\\n'");
-
-    const providers = await detectProviderReadiness({ path });
-    const claude = providers.find((provider) => provider.id === "claude");
-
-    expect(claude).toEqual({
-      id: "claude",
-      displayName: "Claude Code",
-      command: "claude",
-      status: "installed",
-      executablePath: join(path, "claude"),
-      version: "Claude Code 9.8.7",
-      authStatus: "unknown",
-      loginCommand: "claude",
-    });
-    expect(providers.find((provider) => provider.id === "codex")).toMatchObject({
-      status: "missing",
-      installGuidance: "npm install -g @openai/codex",
-    });
-  });
-
-  test("bounds version output before exposing it through the API", async () => {
-    const longVersion = "v".repeat(220);
-    const path = fakeExecutable("gemini", `printf '${longVersion}\\nignored\\n'`);
-
-    const gemini = (await detectProviderReadiness({ path })).find((provider) => provider.id === "gemini");
-
-    expect(gemini).toMatchObject({
-      status: "installed",
-      version: "v".repeat(160),
-    });
-  });
-
-  test("keeps an installed provider usable when its version probe fails", async () => {
-    const path = fakeExecutable("pi", "exit 2");
-
-    const pi = (await detectProviderReadiness({ path })).find((provider) => provider.id === "pi");
-
-    expect(pi).toMatchObject({
-      id: "pi",
-      status: "installed",
-      executablePath: join(path, "pi"),
-      version: null,
-      authStatus: "unknown",
-      loginCommand: "pi",
     });
   });
 });

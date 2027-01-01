@@ -7,11 +7,16 @@ import type { PushPayload } from "./push.js";
 /** Restricted Pi answered without calling another tool, so it waits for its owner. */
 export interface RestrictedWaiting { readonly projectDir: string; readonly turnMs: number }
 
-/** Pi is stopped until the owner answers, so this one is sent at once. */
+const ASKED = { package: "a package", skill: "a skill", page: "a web page" } as const;
+
+/**
+ * Pi is stopped until the owner answers, so this one is sent at once. It carries no words of the sandbox: the owner
+ * has not allowed anything yet, and the request itself is shown where it is answered.
+ */
 export function askNotice(workDir: string, ask: Ask): PushPayload {
   const folder = dirname(workDir);
   const { id, project } = new IsolatedCopies(dirname(folder)).get(basename(folder));
-  return { title: ask.kind === "page" ? `Pi asks to open ${new URL(ask.name).hostname}` : `Pi asks: ${ask.kind} ${ask.name}${ask.version ? ` ${ask.version}` : ""}`, body: `${project}: ${ask.reason}`, tag: `wolfpack-ask-${id}`, url: `/copies.html?review=${id}` };
+  return { title: `Pi asks for ${ASKED[ask.kind]}`, body: `${project}: open to read the request and decide.`, tag: `wolfpack-ask-${id}`, url: `/copies.html?review=${id}` };
 }
 
 /** Shorter turns are a conversation; the owner is most likely looking at it. */

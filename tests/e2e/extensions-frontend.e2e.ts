@@ -191,7 +191,6 @@ test.beforeAll(async () => {
   expect(readiness.providers).toHaveLength(PROVIDER_DEFINITIONS.length);
   for (const provider of readiness.providers) {
     expect(provider.executablePath).toBe(join(root, "bin", provider.command));
-    expect(provider.version).toBe("widget-fixture-provider 1.0");
   }
   writeFileSync(join(home.path, ".wolfpack", "config.json"), JSON.stringify({ devDir: join(root, "dev"), port: server.port }), { mode: 0o600 });
   await createSession(SESSION_A);

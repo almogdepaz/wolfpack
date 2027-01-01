@@ -1405,7 +1405,6 @@ test("settings shows provider readiness and adds an installed provider", async (
             command: "codex",
             status: "installed",
             executablePath: "/opt/homebrew/bin/codex",
-            version: "codex-cli 7.6.5",
             authStatus: "unknown",
             loginCommand: "codex login",
           },
@@ -1439,7 +1438,6 @@ test("settings shows provider readiness and adds an installed provider", async (
 
   const codex = page.locator('[data-provider-id="codex"]');
   await expect(codex).toContainText("Codex");
-  await expect(codex).toContainText("codex-cli 7.6.5");
   await expect(codex).toContainText("auth unknown");
   await expect(codex).toContainText("codex login");
   const gemini = page.locator('[data-provider-id="gemini"]');

@@ -1176,7 +1176,6 @@ interface InstalledProviderReadiness {
   readonly command: string;
   readonly status: "installed";
   readonly executablePath: string;
-  readonly version: string | null;
   readonly authStatus: "unknown";
   readonly loginCommand: string;
 }
@@ -3438,8 +3437,7 @@ function renderProviderReadiness(
   list.innerHTML = fillTemplate("provider-shell", add(AGENT_KIND.SHELL.id, "Shell", shellAdded)) + providers.map(provider => {
     const { id, displayName: name } = provider;
     if (provider.status === "missing") return fillTemplate("provider-missing", { id, name, install: provider.installGuidance });
-    return fillTemplate("provider-installed", { id, ...add(provider.command, name, configured.has(provider.command)),
-      version: provider.version || "version unavailable", path: provider.executablePath, login: provider.loginCommand });
+    return fillTemplate("provider-installed", { id, ...add(provider.command, name, configured.has(provider.command)), path: provider.executablePath, login: provider.loginCommand });
   }).join("");
 }
 

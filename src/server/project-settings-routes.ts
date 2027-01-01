@@ -1066,8 +1066,7 @@ export function createProjectSettingsRoutes(ctx: ServerContext): Record<string, 
   },
 
   "GET /api/providers": async (_req, res) => {
-    const providers = await detectProviderReadiness({ path: process.env.PATH });
-    json(res, { providers });
+    json(res, { providers: detectProviderReadiness({ path: process.env.PATH }) });
   },
 
   "GET /api/settings": async (_req, res) => {

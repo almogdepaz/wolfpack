@@ -77,7 +77,6 @@ test.beforeAll(async () => {
   expect(readiness.providers).toHaveLength(PROVIDER_DEFINITIONS.length);
   for (const provider of readiness.providers) {
     expect(provider.executablePath).toBe(join(bin, provider.command));
-    expect(provider.version).toBe("placement-fixture-provider 1.0");
   }
 });
 

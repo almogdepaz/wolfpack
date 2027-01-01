@@ -79,7 +79,8 @@ export class CopyAsks {
       ask = { id, kind, name, ...(version && version !== "latest" && { version }), ...(body.dev === true && { dev: true as const }), ...(folder && { folder }), reason, state: "waiting" };
     } else if (kind === "skill") {
       const name = text(body.name, 64);
-      if (!this.skills().some(skill => skill.name === name)) throw new IsolatedCopyError("The owner has no skill with that name.");
+      // Whether the owner has it is not said here: that would answer a question about this machine before they decide.
+      if (!name) throw new IsolatedCopyError("Name the skill.");
       ask = { id, kind, name, reason, state: "waiting" };
     } else if (kind === "page") {
       ask = { id, kind, name: pageAddress(typeof body.name === "string" ? body.name.trim() : "").href, reason, state: "waiting" };

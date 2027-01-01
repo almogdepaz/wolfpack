@@ -2653,7 +2653,7 @@ body:not(:has(#terminal-view.visible)) #workspace-restore,#workspace-restore[hid
 .provider-badge.missing { color: var(--warning-hot); }
 .provider-add-btn { margin-left: auto; padding: 3px 8px; background: var(--bg-elevated); border: 1px solid var(--accent-border); border-radius: var(--radius-sm); color: var(--accent); cursor: pointer; font: inherit; font-size: 10px; }
 .provider-add-btn:disabled { color: var(--text-dim); border-color: var(--border-subtle); cursor: default; }
-.provider-version, .provider-path, .provider-guidance { margin-top: 4px; color: var(--text-dim); font-size: 10px; overflow-wrap: anywhere; }
+.provider-path, .provider-guidance { margin-top: 4px; color: var(--text-dim); font-size: 10px; overflow-wrap: anywhere; }
 .provider-path { color: var(--text-ghost); font-family: var(--font-mono, monospace); }
 .provider-guidance code { color: var(--text-muted); }
 .configured-agents-label { margin-top: 12px; color: var(--text-muted); font-size: 10px; text-transform: uppercase; letter-spacing: 1px; }
