@@ -787,7 +787,7 @@ export function createWorkspace(host: InboxHost, surface: Surface, inbox: Review
   const terminal = el("workspace-terminal-region");
   function terminalBackdrop(event: MouseEvent): HTMLElement | null {
     const overlay = event.target;
-    if (!(overlay instanceof HTMLElement) || !overlay.matches("#tree-dismiss, #drawer-backdrop, #inbox-dialog, #tree-requests, #tree-switcher, .continuation-dialog")
+    if (!(overlay instanceof HTMLElement) || !overlay.matches("#tree-dismiss, #drawer-backdrop, #inbox-dialog, #tree-requests, .continuation-dialog")
       || el("terminal-view").inert) return null;
     const containsPress = (element: Element): boolean => {
       const box = element.getBoundingClientRect();
@@ -808,6 +808,7 @@ export function createWorkspace(host: InboxHost, surface: Surface, inbox: Review
     if (overlay instanceof HTMLDialogElement) {
       overlay.close();
       el<HTMLDialogElement>("inbox-dialog").close();
+      host.closeDrawer();
       if (!el("tree-panel").hidden) el("tree-close").click();
     }
     terminal.querySelector<HTMLTextAreaElement>(".grid-focused textarea, #desktop-terminal-container textarea")?.focus({ preventScroll: true });

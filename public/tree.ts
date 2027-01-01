@@ -43,13 +43,13 @@ function recentParents(): Map<string, string> {
 
 export function createTree(host: InboxHost, inbox: ReviewActions, shared: SharedViews) {
   const home = el("tree-start"), resume = el<HTMLButtonElement>("tree-resume");
-  const rail = el("tree-rail"), nav = el("tree-projects"), bar = el("tree-bar");
+  const rail = el("tree-rail"), nav = el("tree-folders"), bar = el("tree-bar");
   const working = el("tree-working"), stop = el("tree-stop");
   const addLabel = el("new-session-content").innerHTML;
   const folderIcon = el("inbox-projects").querySelector("svg")!.outerHTML;
-  const picker = el<HTMLDialogElement>("tree-switcher"), requests = el<HTMLDialogElement>("tree-requests");
+  const drawer = el("session-drawer"), requests = el<HTMLDialogElement>("tree-requests");
   const panel = el("tree-panel"), progress = el("tree-progress"), workers = el("tree-workers");
-  const back = document.querySelector<HTMLButtonElement>(".tree-return")!;
+  const back = el("tree-return");
   const phone = matchMedia("(max-width: 768px)");
   let recent = recentParents();
   let overview = !!history.state?.workspace;
@@ -57,8 +57,8 @@ export function createTree(host: InboxHost, inbox: ReviewActions, shared: Shared
   let roots: Family[] = [];
   let active: ReturnType<typeof selection>;
   let selected: Panel = null;
-  let choosing = "";
-  let timer: ReturnType<typeof setInterval> | undefined;
+  // The selected family starts open. Keep only explicit disclosure overrides for this visit.
+  const toggled = new Set<string>();
 
   const { esc, escAttr, sessionIdentityId, sessionParentReference, sameTarget } = shared;
   const targetAttrs = (machine: string, id: string): string => `data-machine="${escAttr(machine)}" data-id="${escAttr(id)}"`;
@@ -87,9 +87,8 @@ export function createTree(host: InboxHost, inbox: ReviewActions, shared: Shared
   function paint(node: HTMLElement, html: string): void {
     const focused = document.activeElement;
     if (shared.paint(node, html) && focused instanceof HTMLButtonElement && !focused.isConnected) {
-      const key = focused.dataset;
-      const button = Array.from(node.querySelectorAll("button")).find(({ dataset }) =>
-        dataset.tree === key.tree && dataset.machine === key.machine && dataset.id === key.id && dataset.session === key.session && dataset.action === key.action);
+      const key = JSON.stringify(focused.dataset);
+      const button = Array.from(node.querySelectorAll("button")).find(b => JSON.stringify(b.dataset) === key);
       button?.focus({ preventScroll: true });
     }
   }
@@ -122,25 +121,25 @@ export function createTree(host: InboxHost, inbox: ReviewActions, shared: Shared
     return !sameTarget(current, target) && (pane || count < MAX_GRID_CELLS) ? "add" : "";
   }
 
-  function row(project: Project, session: InboxSession, open: string, target?: InboxTarget): string {
+  function row(project: Project, session: InboxSession, open: string, target?: InboxTarget, disclosure = ""): string {
     const attrs = targetAttrs(project.machine, sessionIdentityId(session)!);
     const action = (kind: string, text: string, title: string) =>
       button(kind, "", text, `${attrs} title="${escAttr(title)}" aria-label="${escAttr(title)}"`);
     const mode = target && active && gridAction(active.target, target, session.name);
     const grid = !mode ? "" : mode === "remove" ? action(mode, "−", `Remove ${session.name} from grid`)
       : action(mode, "+", `Add ${session.name} to grid`);
-    return `<div class="tree-row">${open}${grid}${action("stop", "×", `Close session ${session.name} on ${project.machineName}`)}</div>`;
+    return `<div class="tree-row">${open}${disclosure}${grid}${action("stop", "×", `Close session ${session.name} on ${project.machineName}`)}</div>`;
   }
 
-  function sessionButton(project: Project, session: InboxSession, source: "working" | "family"): string {
+  function sessionButton(project: Project, session: InboxSession, disclosure = "", inWorking = false): string {
     const target = { machine: project.machine, sessionId: sessionIdentityId(session)! };
     const current = sameTarget(active?.target, target);
     const worker = !!sessionParentReference(session);
-    const pair = source === "family" && worker && !phone.matches && active && !host.grid() && active.family.parent === active.session;
-    const detail = source === "working" ? context(project, session) : "";
+    const pair = !inWorking && worker && !phone.matches && active && !host.grid() && active.family.parent === active.session;
+    const detail = inWorking ? context(project, session) : "";
     return row(project, session, button(pair ? "pair" : worker ? "worker" : "parent",
       pair ? "Open alongside parent" : worker ? "Open worker" : "Open parent", member(session, detail),
-      targetAttrs(target.machine, target.sessionId) + (worker ? ' class="tree-child"' : "") + (current ? ' aria-current="page"' : "")), target);
+      targetAttrs(target.machine, target.sessionId) + (worker ? ' class="tree-child"' : "") + (current ? ' aria-current="page"' : "")), target, disclosure);
   }
 
   function context(project: Project, session: InboxSession): string {
@@ -150,7 +149,7 @@ export function createTree(host: InboxHost, inbox: ReviewActions, shared: Shared
 
   function renderWorking(): void {
     const rows = projects.flatMap(project => project.rows.flatMap(({ session }) =>
-      sessionIdentityId(session) && shared.sessionTier(session) === "work" ? [sessionButton(project, session, "working")] : []));
+      sessionIdentityId(session) && shared.sessionTier(session) === "work" ? [sessionButton(project, session, "", true)] : []));
     shared.paint(working.querySelector("span")!, String(rows.length));
     paint(working.querySelector("div")!, rows.join(""));
   }
@@ -179,16 +178,20 @@ export function createTree(host: InboxHost, inbox: ReviewActions, shared: Shared
       const { project } = group[0]!;
       const expanded = (family: Family) => active?.family === family || host.grid()?.some(p =>
         !p._collapsed && p.machine === project.machine && memberById(family, p.sessionId));
-      const current = group.some(expanded);
-      const previous = recent.has(project.key) ? group.find(family => family.id === recent.get(project.key)) : group[0];
+      const current = group.some(expanded) !== toggled.has(project.key);
+      const previous = phone.matches ? undefined : recent.has(project.key) ? group.find(family => family.id === recent.get(project.key)) : group[0];
       const label = `${folderIcon}<span>${esc(project.label)}</span><small>${esc(project.machineName)}</small>`;
       const title = `title="${escAttr(project.path)}"`;
       const heading = launch ? `<h3 ${title}>${label}</h3>` :
         button(previous ? "parent" : "choose", previous ? "Open project" : "Choose parent in",
-          label, `class="tree-folder" ${title} ${targetAttrs(project.machine, previous?.id ?? project.key)}`);
-      const list = launch ? group.map(workspaceRow).join("") : current || choosing === project.key ? group.map(family => {
-        return sessionButton(project, family.parent, "family")
-          + (expanded(family) ? family.children.map(session => sessionButton(project, session, "family")).join("") : "");
+          label, `class="tree-folder" ${title} ${targetAttrs(project.machine, previous?.id ?? project.key)}${phone.matches ? ` aria-expanded="${current}"` : ""}`);
+      const list = launch ? group.map(workspaceRow).join("") : current ? group.map(family => {
+        const familyKey = project.key + family.id;
+        const show = !!expanded(family) !== toggled.has(familyKey);
+        const disclosure = phone.matches && family.children.length ? button("choose", "", show ? "▾" : "▸",
+          `data-id="${escAttr(familyKey)}" aria-expanded="${show}" aria-label="Workers of ${escAttr(family.parent.name)}"`) : "";
+        return sessionButton(project, family.parent, disclosure)
+          + (show ? family.children.map(child => sessionButton(project, child)).join("") : "");
       }).join("") : "";
       const add = button("new", "", addLabel, `class="machine-add-btn" ${targetAttrs(project.machine, project.key)}
         aria-label="New session in ${escAttr(project.label)} on ${escAttr(project.machineName)}" title="New session"`);
@@ -203,7 +206,7 @@ export function createTree(host: InboxHost, inbox: ReviewActions, shared: Shared
     })).sort((a, b) => host.compareSessionAttention(a.session, b.session));
     const label = open.length ? `Inbox (${open.length})` : "Inbox";
     shared.paint(el("tree-inbox"), label);
-    shared.paint(home.querySelector('[data-tree="inbox"] span')!, label);
+    shared.paint(el("tree-home-count"), label);
     if (!requests.open) return;
     paint(el("tree-questions"), open.map(({ project, session, id }) => {
       const request = host.sessionRequest(session);
@@ -215,7 +218,7 @@ export function createTree(host: InboxHost, inbox: ReviewActions, shared: Shared
   }
 
   function renderPanel(): void {
-    if (phone.matches && selected === "plan") selected = null;
+    if (phone.matches) selected = null;
     panel.hidden = !active || !selected;
     for (const name of ["agents", "plan"]) el("tree-" + name).ariaExpanded = String(name === selected);
     if (!active || !selected) return;
@@ -226,10 +229,10 @@ export function createTree(host: InboxHost, inbox: ReviewActions, shared: Shared
     workers.hidden = !progress.hidden;
     if (!progress.hidden) return shared.updatePlan(project, { tab: "plan", target }, progress);
     const request = host.sessionRequest(parent);
-    const parentLink = session !== parent ? sessionButton(project, parent, "family") : "";
-    paint(workers, `${parentLink}${children.map(child => sessionButton(project, child, "family")).join("") || "<p>No workers yet.</p>"}${
+    const parentLink = session !== parent ? sessionButton(project, parent) : "";
+    paint(workers, `${parentLink}${children.map(child => sessionButton(project, child)).join("") || "<p>No workers yet.</p>"}${
       request ? button("review", "Review parent request", `<strong>${esc(request.label)}</strong> ${esc(request.text || "Review request")}`, targetAttrs(project.machine, id)) : ""}${
-      children.length && !phone.matches ? button("grid", "", "Open family grid", targetAttrs(project.machine, id)) : ""}`);
+      children.length ? button("grid", "", "Open family grid", targetAttrs(project.machine, id)) : ""}`);
   }
 
   // Keep the root for project navigation, but track the exact terminal for input and review.
@@ -252,9 +255,8 @@ export function createTree(host: InboxHost, inbox: ReviewActions, shared: Shared
     const next = selection(roots, current);
     if (next?.target.sessionId !== active?.target.sessionId || next?.family.project.key !== active?.family.project.key) {
       selected = null;
-      choosing = "";
       el("tree-scroll").scrollTop = 0;
-      picker.close();
+      toggled.clear();
       requests.close();
     }
     active = next;
@@ -275,7 +277,7 @@ export function createTree(host: InboxHost, inbox: ReviewActions, shared: Shared
       paint(el("tree-parents"), projectList(groups, true) + extra);
     }
     if (active || !home.hidden || requests.open) renderRequests();
-    bar.hidden = !active;
+    bar.hidden = rail.hidden = !active;
     const pinned = current && inbox.pin(current);
     stop.hidden = !pinned;
     if (pinned) {
@@ -283,24 +285,25 @@ export function createTree(host: InboxHost, inbox: ReviewActions, shared: Shared
       Object.assign(stop.dataset, { machine: pinned.machine, id: pinned.sessionId });
     }
     document.body.classList.toggle("tree-active", !!active);
-    rail.hidden = !active || phone.matches;
+    const mobile = phone.matches && !!active;
+    if (mobile !== (bar.parentElement === drawer)) {
+      toggled.clear();
+      if (mobile) drawer.prepend(bar, rail);
+      else {
+        host.closeDrawer();
+        el("terminal-view").prepend(bar);
+        el("desktop-sidebar").append(rail);
+      }
+    }
     renderPanel();
     if (active) {
       const { family, session } = active;
       remember(family);
       const { project } = family;
-      const title = `${project.name} / ${session.name} · ${project.machineName}`;
-      el("tree-title").textContent = el("tree-title").title = title;
-      const mount = phone.matches ? picker : rail;
-      if (nav.parentElement !== mount) { picker.close(); mount.append(working, nav); }
+      const title = el("tree-title");
+      title.textContent = title.title = `${project.name} / ${session.name} · ${project.machineName}`;
       renderWorking();
-      paint(nav, projectList(groups, false) + extra + button("leave", "", "All workspaces", 'class="tree-actions"'));
-    }
-    const poll = phone.matches && !!active && (!!selected || picker.open || requests.open);
-    if (!poll && timer) { clearInterval(timer); timer = undefined; }
-    if (poll && !timer) {
-      timer = setInterval(() => { if (!document.hidden) host.refresh(); }, 5_000);
-      host.refresh();
+      paint(nav, projectList(groups, false) + extra);
     }
     return !home.hidden;
   }
@@ -313,7 +316,7 @@ export function createTree(host: InboxHost, inbox: ReviewActions, shared: Shared
     if ((tree === "parent" || tree === "worker") && machine !== undefined && id) {
       const target = { machine, sessionId: id };
       if (tree === "parent" && !roots.some(f => f.project.machine === machine && f.id === id)) return;
-      picker.close();
+      host.closeDrawer();
       if (host.grid() && working.contains(control)) {
         const pinned = inbox.pin(target);
         if (pinned) host.open(pinned.name, machine, false, true);
@@ -325,7 +328,8 @@ export function createTree(host: InboxHost, inbox: ReviewActions, shared: Shared
     }
     if (tree === "review" && machine !== undefined && id) {
       requests.close();
-      inbox.openBrief({ machine, sessionId: id }, home.hidden ? "#tree-inbox" : '#tree-start [data-tree="inbox"]');
+      host.closeDrawer();
+      inbox.openBrief({ machine, sessionId: id }, home.hidden ? "#tree-inbox" : "#tree-home-inbox");
       return;
     }
     if ((tree === "stop" || tree === "add" || tree === "remove" || tree === "pair") && machine !== undefined && id) {
@@ -344,7 +348,7 @@ export function createTree(host: InboxHost, inbox: ReviewActions, shared: Shared
     if (tree === "new") {
       const project = projects.find(p => p.key === id && p.machine === machine);
       if (!project) return;
-      picker.close();
+      host.closeDrawer();
       shared.newSessionHere(project);
       return;
     }
@@ -353,13 +357,14 @@ export function createTree(host: InboxHost, inbox: ReviewActions, shared: Shared
       host.open(active.family.parent.name, machine, true);
       return;
     }
-    if (tree === "choose" && id) choosing = choosing === id ? "" : id;
-    else if (tree === "inbox") { selected = null; requests.showModal(); }
-    else if (tree === "leave") { picker.close(); overview = false; el("inbox-home").click(); return; }
-    else if (tree === "projects") {
-      if (phone.matches) picker.showModal();
-      else el("sidebar-collapse-btn").click();
-    } else if (tree === "plan" || tree === "agents") selected = selected === tree ? null : tree;
+    if (tree === "choose" && id) {
+      const open = toggled.delete(id);
+      if (!phone.matches) toggled.clear();
+      if (!open) toggled.add(id);
+    } else if (tree === "inbox") { selected = null; requests.showModal(); }
+    else if (tree === "leave") { overview = false; el("inbox-home").click(); return; }
+    else if (tree === "projects") el("sidebar-collapse-btn").click();
+    else if (tree === "plan" || tree === "agents") selected = selected === tree ? null : tree;
     else if (tree === "close") {
       if (restoreFocus && selected) el("tree-" + selected).focus({ preventScroll: true });
       selected = null;
@@ -373,16 +378,12 @@ export function createTree(host: InboxHost, inbox: ReviewActions, shared: Shared
       && document.activeElement?.closest("#desktop-terminal-container")) event.preventDefault();
   });
   document.addEventListener("click", act);
-  document.addEventListener("visibilitychange", () => {
-    if (timer && !document.hidden) host.refresh();
-  });
-  picker.addEventListener("close", inbox.update);
   requests.addEventListener("close", inbox.update);
   back.onclick = () => {
     overview = false;
     history.replaceState({ ...history.state, workspace: undefined }, "");
     inbox.update();
-    home.querySelector("h2")?.focus();
+    el("tree-heading").focus();
   };
   return { update, get overview() { return overview; }, showOverview: () => { overview = true; } };
 }

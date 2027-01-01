@@ -3738,7 +3738,8 @@ function setMobileKeyboardInset(insetPx: number): void {
   // Shrink the view rather than translating its canvas above the clipped
   // workspace. This also keeps the first row and accessory in the viewport.
   const view = document.getElementById("terminal-view");
-  if (view) view.style.bottom = insetPx > 0 ? `${insetPx}px` : "";
+  view.style.bottom = insetPx ? `${insetPx}px` : "";
+  view.classList.toggle("occluded", !!insetPx);
 }
 
 function terminalMayTakeFocus(container: HTMLElement): boolean {
@@ -4421,6 +4422,8 @@ const chip = document.getElementById("session-chip");
 let lastDrawerHtml = "";
 
 function renderDrawerList() {
+  document.getElementById("chip-label").textContent = state.currentSession || "";
+  if (document.body.classList.contains("tree-active")) return;
   const groups = state.lastSessionGroups;
   const list = document.getElementById("drawer-list");
 
@@ -4433,8 +4436,6 @@ function renderDrawerList() {
     html += `<div class="sidebar-empty">No active sessions</div>`;
   }
 
-  const chipLabel = document.getElementById("chip-label");
-  if (chipLabel) chipLabel.textContent = state.currentSession || "";
   // Compare the source, not normalized DOM markup. Keep live touch and focus targets on a no-op refresh.
   if (lastDrawerHtml === html) return;
   const restoreOrganizationFocus = list.contains(document.activeElement) ? captureSessionActionFocus(document.activeElement) : undefined;
@@ -4476,16 +4477,6 @@ function drawerItemHtml(row: DelegationSessionRow<DelegationSessionLike>, machin
   </div>`;
 }
 
-var lastToggleT = 0;
-function toggleDrawer() {
-  if (isDesktop()) return; // sidebar handles session switching on desktop
-  var now = Date.now();
-  if (now - lastToggleT < 300) return;
-  lastToggleT = now;
-  if (state.drawerOpen) closeDrawer();
-  else openDrawer();
-}
-
 function openDrawer(dragDuration?: number) {
   if (isDesktop()) return; // sidebar handles session switching on desktop
   if (state.drawerOpen) return;
@@ -4510,7 +4501,7 @@ function openDrawer(dragDuration?: number) {
   backdrop.style.opacity = "1";
   chip.classList.add("open");
   chip.setAttribute("aria-expanded", "true");
-  requestAnimationFrame(() => drawer.querySelector<HTMLElement>("button")?.focus({ preventScroll: true }));
+  requestAnimationFrame(() => drawer.querySelector<HTMLElement>("#tree-working summary, #drawer-list button")?.focus({ preventScroll: true }));
   haptic(5);
 }
 
@@ -4567,35 +4558,27 @@ function closeDrawer(instant?: boolean): void {
   function onMove(e) {
     if (state.currentView !== "terminal") return;
     const dy = e.touches[0].clientY - startY;
-    // opening: drag down when closed (header only)
-    if (!state.drawerOpen && dy > TAP_SLOP_PX) {
-      if (!dragging) {
-        dragging = true;
-        drawer.classList.remove("animating", "open");
+    const closing = state.drawerOpen;
+    // Let the workspace list scroll. The chip and drawer heading remain drag handles.
+    if (closing ? dy >= -TAP_SLOP_PX || touchTarget.closest("#tree-rail") : dy <= TAP_SLOP_PX) return;
+    if (!dragging) {
+      dragging = true;
+      drawer.classList.remove("animating");
+      if (!closing) {
         drawer.style.pointerEvents = "none";
         backdrop.classList.add("visible");
       }
-      const progress = Math.min(dy / maxDrag, 1);
-      drawer.style.transform = `translate3d(0, ${-100 + progress * 100}%, 0)`;
-      backdrop.style.opacity = String(progress);
-      backdrop.style.transition = "none";
     }
-    // closing: drag up when open (header or drawer)
-    if (state.drawerOpen && dy < -TAP_SLOP_PX) {
-      if (!dragging) {
-        dragging = true;
-        drawer.classList.remove("animating");
-      }
-      const progress = Math.min(Math.abs(dy) / maxDrag, 1);
-      drawer.style.transform = `translate3d(0, ${-progress * 100}%, 0)`;
-      backdrop.style.opacity = String(1 - progress);
-      backdrop.style.transition = "none";
-    }
+    const progress = Math.min(Math.abs(dy) / maxDrag, 1);
+    const visible = closing ? 1 - progress : progress;
+    drawer.style.transform = `translate3d(0, ${(visible - 1) * 100}%, 0)`;
+    backdrop.style.opacity = String(visible);
+    backdrop.style.transition = "none";
   }
 
   function onEnd(e) {
     if (!dragging) {
-      // Tap detection: if touch was short + small movement, fire tap on chip/drawer items
+      // Legacy rows handle short taps here. The chip and workspace buttons use native clicks.
       const dt = Date.now() - startTime;
       const ex = e.changedTouches[0].clientX, ey = e.changedTouches[0].clientY;
       const dist = Math.abs(ex - startX) + Math.abs(ey - startY);
@@ -4606,58 +4589,42 @@ function closeDrawer(instant?: boolean): void {
           disclosure.click();
           return;
         }
-        if (chip.contains(touchTarget)) { toggleDrawer(); return; }
         const item = touchTarget.closest(".drawer-item");
         if (item && state.drawerOpen) { item.click(); return; }
       }
       return;
     }
+    e.preventDefault(); // A completed swipe must not replay a chip click.
     dragging = false;
     const dy = e.changedTouches[0].clientY - startY;
     const elapsed = Date.now() - startTime;
     const velocity = Math.abs(dy) / Math.max(elapsed, 1) * 1000;
     const threshold = maxDrag * 0.25;
 
-    if (!state.drawerOpen) {
-      // was dragging to open
-      if (dy > threshold || (velocity > 300 && dy > 10)) {
-        const baseDur = 0.22;
-        const speedFactor = Math.min(velocity / 1500, 1);
-        openDrawer(Math.max(0.1, baseDur * (1 - speedFactor * 0.6)));
-      } else {
-        drawer.style.transition = "transform 0.2s cubic-bezier(0.2, 0.9, 0.3, 1)";
-        drawer.style.transform = "translate3d(0, -100%, 0)";
-        backdrop.style.transition = "opacity 0.2s ease";
-        backdrop.style.opacity = "0";
-        drawer.addEventListener("transitionend", () => {
-          drawer.style.transition = ""; drawer.style.transform = ""; drawer.style.pointerEvents = "";
-          backdrop.classList.remove("visible"); backdrop.style.opacity = ""; backdrop.style.transition = "";
-        }, { once: true });
-      }
-    } else {
-      // was dragging to close
-      if (Math.abs(dy) > threshold || (velocity > 300 && dy < -10)) {
-        closeDrawer();
-      } else {
-        drawer.style.transition = "transform 0.2s cubic-bezier(0.2, 0.9, 0.3, 1)";
-        drawer.style.transform = "translate3d(0, 0, 0)";
-        backdrop.style.transition = "opacity 0.2s ease";
-        backdrop.style.opacity = "1";
-        drawer.addEventListener("transitionend", () => {
-          drawer.style.transition = ""; drawer.classList.add("open");
-        }, { once: true });
-      }
-    }
+    const commit = state.drawerOpen
+      ? Math.abs(dy) > threshold || (velocity > 300 && dy < -10)
+      : dy > threshold || (velocity > 300 && dy > 10);
+    if (!commit) resetPreview();
+    else if (state.drawerOpen) closeDrawer();
+    else openDrawer(Math.max(0.1, 0.22 * (1 - Math.min(velocity / 1500, 1) * 0.6)));
   }
 
-  // Header: drag down to open, drag up to close
-  hdr.addEventListener("touchstart", onStart, { passive: true });
-  hdr.addEventListener("touchmove", onMove, { passive: true });
-  hdr.addEventListener("touchend", onEnd, { passive: true });
-  // Drawer: drag up to close
-  drawer.addEventListener("touchstart", onStart, { passive: true });
-  drawer.addEventListener("touchmove", onMove, { passive: true });
-  drawer.addEventListener("touchend", onEnd, { passive: false });
+  // Restore the actual drawer state without deferring cleanup to a later gesture.
+  function resetPreview() {
+    dragging = false;
+    drawer.classList.add("animating");
+    drawer.style.transform = drawer.style.pointerEvents = "";
+    backdrop.classList.toggle("visible", state.drawerOpen);
+    backdrop.style.opacity = state.drawerOpen ? "1" : "";
+    backdrop.style.transition = "";
+  }
+
+  for (const handle of [hdr, drawer]) {
+    handle.addEventListener("touchstart", onStart, { passive: true });
+    handle.addEventListener("touchmove", onMove, { passive: true });
+    handle.addEventListener("touchend", onEnd, { passive: false });
+    handle.addEventListener("touchcancel", () => { if (dragging) resetPreview(); });
+  }
 })();
 
 async function switchSession(val) {
@@ -5168,11 +5135,12 @@ document.addEventListener("keydown", (e) => {
   if (e.composedPath().some((node) => node instanceof HTMLDialogElement && node.open)) return;
   // Intercept before the terminal can send Escape to its session.
   if (e.key === "Escape" && !e.defaultPrevented && !document.querySelector("dialog[open]")) {
-    const close = document.getElementById("tree-close");
+    const close = state.drawerOpen ? chip : document.getElementById("tree-close");
     if (close?.getClientRects().length) {
       e.preventDefault();
       e.stopPropagation();
       close.click();
+      if (close === chip) chip.focus();
       return;
     }
   }
@@ -6143,7 +6111,7 @@ function bindHtmlEventListeners(): void {
   });
 
   // Header
-  on("session-chip", "click", () => toggleDrawer());
+  on("session-chip", "click", () => state.drawerOpen ? closeDrawer() : openDrawer());
   on("gear-btn", "click", () => showSettings());
   bindSessionOrderEvents({
     move: moveSessionCard,
@@ -6331,7 +6299,7 @@ importBundle<typeof import("./inbox")>("inbox").then(module => {
     // Previews update in the background. Only explicit inspection may prompt for credentials.
     snapshot: (id, machine, signal) => requestSnapshot(id, machine, signal, false),
     inspect: (target, invoker) => sessionInspector.open(target, invoker),
-    open: openSession,
+    open: openSession, closeDrawer,
     toggleGrid,
     acknowledge: acknowledgeRuntimeState,
     refresh: loadSessions,

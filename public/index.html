@@ -78,7 +78,18 @@
           <button id="sidebar-collapse-btn" type="button" title="Pin sidebar" aria-label="Pin sidebar"><span class="pin-icon"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 4 6 6M14 3l7 7-4 1-4 4-1 4-7-7 4-1 4-4 1-4ZM5 19l4-4"/></svg></span></button>
         </div>
       </div>
-      <div id="tree-rail" hidden></div>
+      <div id="tree-rail" hidden>
+        <section id="tree-working" class="tree-ui tree-list" aria-labelledby="tree-working-title">
+          <details open>
+            <summary><h2 id="tree-working-title">Working now <span></span></h2></summary>
+            <div></div>
+          </details>
+        </section>
+        <nav id="tree-projects" class="tree-ui tree-list" aria-label="Projects and workspaces">
+          <div id="tree-folders"></div>
+          <button type="button" class="tree-actions" data-tree="leave">All workspaces</button>
+        </nav>
+      </div>
       <label class="session-search sidebar-search"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="6"/><path d="m15 15 5 5"/></svg><input id="sidebar-search" type="search" placeholder="Filter sessions" aria-label="Filter sessions"></label>
       <div id="sidebar-session-controls" class="session-chooser-controls" hidden><div id="sidebar-session-filter"></div></div>
       <div id="sidebar-search-status" class="session-search-status" role="status"></div>
@@ -184,7 +195,7 @@
               <button type="button" data-action="new-session"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg>New session</button>
             </div>
             <nav aria-label="Workspace actions">
-              <button type="button" data-tree="inbox"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 13l4-8h10l4 8v6H3zM3 13h5l2 3h4l2-3h5"/></svg><span>Inbox</span></button>
+              <button id="tree-home-inbox" type="button" data-tree="inbox"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 13l4-8h10l4 8v6H3zM3 13h5l2 3h4l2-3h5"/></svg><span id="tree-home-count">Inbox</span></button>
               <button type="button" data-act="sessions"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="m6 9 3 3-3 3m6 0h5"/></svg>All sessions</button>
             </nav>
             <button id="tree-resume" type="button" hidden>
@@ -196,7 +207,7 @@
           </div>
         </section>
         <nav id="ws-rail" aria-label="Projects">
-          <button type="button" class="tree-return" hidden>Workspaces</button>
+          <button type="button" id="tree-return" class="tree-return" hidden>Workspaces</button>
           <div id="ws-nav"></div>
           <div class="ws-links">
             <button type="button" data-action="new-session">New session…</button>
@@ -629,16 +640,6 @@
           <div id="tree-workers" class="tree-list"></div>
         </div>
       </aside>
-      <dialog id="tree-switcher" class="tree-ui" aria-label="Switch session">
-        <form method="dialog"><button type="submit" aria-label="Close projects">×</button></form>
-        <section id="tree-working" class="tree-ui tree-list" aria-labelledby="tree-working-title">
-          <details open>
-            <summary><h2 id="tree-working-title">Working now <span></span></h2></summary>
-            <div></div>
-          </details>
-        </section>
-        <nav id="tree-projects" class="tree-ui tree-list" aria-label="Projects and workspaces"></nav>
-      </dialog>
     </div>
 
     </main><!-- /view-container -->

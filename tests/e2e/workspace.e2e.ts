@@ -144,6 +144,103 @@ const overflow = (page: Page) => page.evaluate(() => document.documentElement.sc
 const startParent = (page: Page, name: string) => page.locator("#tree-start").getByRole("button", { name: new RegExp(`^Open parent ${name}\\b`) });
 const treeParent = (page: Page) => page.locator("#tree-title");
 
+async function chooseProject(page: Page, info: TestInfo, name: string, parent: string) {
+  const nav = page.locator("#tree-projects");
+  const prefix = desktop(info) ? "Open project" : "Choose parent in";
+  await nav.getByRole("button", { name: new RegExp(`^${prefix} ${name}\\b`) }).click();
+  if (!desktop(info)) await nav.getByRole("button", { name: new RegExp(`^Open parent ${parent}\\b`) }).click();
+}
+
+async function showNavigation(page: Page, info: TestInfo) {
+  if (desktop(info)) return;
+  await page.locator("#session-chip").tap();
+  await expect(page.locator("#session-drawer")).toHaveAttribute("aria-hidden", "false");
+}
+
+test("mobile Workspaces keeps extra keys flush with the keyboard without losing the closed safe area", async ({ page }, info) => {
+  test.skip(desktop(info), "phone keyboard");
+  const f = await openTree(page, standard(), []);
+  await startParent(page, "lead").click();
+  await expect(page.locator("#desktop-terminal-container.hydrated canvas")).toBeVisible();
+  await expect(page.locator("#terminal-view")).not.toHaveClass(/swiping/);
+  // Model the bottom safe area on phones where WebKit reports it even with the keyboard up.
+  await page.addStyleTag({ content: "#terminal-view { padding-bottom:34px }" });
+  const gap = () => page.locator("#kb-accessory").evaluate(keys =>
+    visualViewport!.offsetTop + visualViewport!.height - keys.getBoundingClientRect().bottom);
+  await page.locator("#kb-open-btn").tap();
+  for (const [inset, top] of [[260, 0], [260, 40], [0, 0]] as const) {
+    await page.evaluate(({ inset, top }) => {
+      Object.defineProperties(visualViewport!, {
+        height: { configurable: true, value: innerHeight - inset }, offsetTop: { configurable: true, value: top },
+      });
+      visualViewport!.dispatchEvent(new Event("resize"));
+    }, { inset, top });
+    await expect.poll(gap).toBeCloseTo(inset ? 0 : 34, 0);
+  }
+  await expect(page.locator("#terminal-view #tree-bar, #terminal-view #tree-panel").filter({ visible: true })).toHaveCount(0);
+  expect(f.attaches).toEqual(["lead"]);
+  expect(f.input).toBe(0);
+});
+
+test("mobile Workspaces drawer expands projects and agents without attaching until selection", async ({ page }, info) => {
+  test.skip(desktop(info), "phone drawer");
+  const f = await openTree(page, standard(), [session("lead", "idle"), session("builder", "working", { parent: "lead" })]);
+  await startParent(page, "lead").and(page.locator('[data-machine=""]')).click();
+  await expect(page.locator("#desktop-terminal-container.hydrated canvas")).toBeVisible();
+  await showNavigation(page, info);
+  const drawer = page.locator("#session-drawer");
+  await expect(drawer.locator("#tree-projects")).toBeVisible();
+  await expect(page.locator("#drawer-list, #tree-agents, #tree-nav").filter({ visible: true })).toHaveCount(0);
+  const project = drawer.locator("#tree-projects section").filter({ hasText: "Studio" });
+  const folder = project.locator(".tree-folder");
+  await expect(folder).toHaveAttribute("aria-expanded", "false");
+  await folder.tap();
+  const toggle = project.getByRole("button", { name: "Workers of lead" });
+  const worker = project.getByRole("button", { name: /^Open worker builder/ });
+  await expect(worker).toBeHidden();
+  await toggle.tap();
+  await expect(worker).toBeVisible();
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  // The other machine carries the same parent and worker IDs. Each disclosure is independent.
+  const local = drawer.locator('#tree-projects section:has(.tree-folder[data-machine=""][aria-expanded=true])');
+  await expect(local.getByRole("button", { name: /^Open worker builder/ })).toBeVisible();
+  await folder.tap();
+  await expect(worker).toBeHidden();
+  await folder.tap();
+  await expect(worker).toBeVisible();
+  await toggle.tap();
+  await expect(worker).toBeHidden();
+  await toggle.tap();
+  expect(f.attaches).toEqual(["lead"]);
+  expect(f.planReads).toBe(0);
+  await worker.tap();
+  await expect(drawer).toHaveAttribute("aria-hidden", "true");
+  await expect.poll(() => f.attaches).toEqual(["lead", "builder"]);
+  expect(f.attachedHosts[1]).toBe(new URL(PEER_ORIGIN).hostname);
+  expect(f.writes).toEqual([]);
+  expect(f.input).toBe(0);
+});
+
+test("mobile drawer accepts consecutive deliberate chip activations", async ({ page }, info) => {
+  test.skip(desktop(info), "phone drawer");
+  const f = await openTree(page, standard(), []);
+  await startParent(page, "lead").click();
+  await expect(page.locator("#desktop-terminal-container.hydrated canvas")).toBeVisible();
+  const chip = page.locator("#session-chip");
+  await chip.press("Enter");
+  await expect(chip).toHaveAttribute("aria-expanded", "true");
+  await chip.press("Enter");
+  await expect(chip).toHaveAttribute("aria-expanded", "false");
+  await chip.tap();
+  await expect(chip).toHaveAttribute("aria-expanded", "true");
+  await page.keyboard.press("Escape");
+  await expect(chip).toHaveAttribute("aria-expanded", "false");
+  await expect(chip).toBeFocused();
+  expect(f.input).toBe(0);
+  expect(f.attaches).toEqual(["lead"]);
+});
+
+
 for (const grid of [false, true]) test(`desktop overlays preserve the ${grid ? "grid" : "terminal"} rectangle and connections`, async ({ page }, info) => {
   test.skip(!desktop(info), "desktop overlays");
   const f = await openTree(page, standard(), []);
@@ -226,7 +323,7 @@ test("mobile header Plan shows the worker's parent, not another project's Plan, 
   await page.setViewportSize({ width: 320, height: 640 });
   const f = await openTree(page, standard(), []);
   await startParent(page, "lead").click();
-  await page.locator("#tree-nav").click();
+  await showNavigation(page, info);
   await page.locator('#tree-projects [data-tree=worker][data-id=id-builder]').click();
   const canvas = page.locator("#desktop-terminal-container.hydrated canvas");
   await expect(canvas).toBeVisible();
@@ -260,7 +357,7 @@ test("mobile header Plan shows the worker's parent, not another project's Plan, 
   await expect(sheet).toBeHidden();
   expect(await canvas.boundingBox()).toEqual(before);
   expect(f.attaches).toEqual(["lead", "builder"]);
-  await page.locator("#tree-nav").click();
+  await showNavigation(page, info);
   await page.locator('#tree-projects [data-tree=parent][data-id=id-solo]').click();
   await expect(treeParent(page)).toContainText("solo");
   await expect(plan).toBeHidden();
@@ -280,14 +377,18 @@ for (const source of ["sidebar", "Agents"] as const) test(`Tree opens only the p
   await expect(page.locator("#tree-plan")).toHaveAttribute("aria-expanded", "false");
   await expect(page.locator("#tree-agents")).toHaveAttribute("aria-expanded", "false");
   expect(f.planReads).toBe(0);
-  if (source === "Agents") {
-    if (desktop(info)) {
-      await page.locator("#tree-plan").click();
-      await expect(panel).toContainText("Build it");
-    }
+  if (desktop(info) && source === "Agents") {
+    await page.locator("#tree-plan").click();
+    await expect(panel).toContainText("Build it");
     await page.locator("#tree-agents").click();
-  } else if (!desktop(info)) await page.locator("#tree-nav").click();
-  const list = source === "Agents" ? panel : page.locator("#tree-projects");
+  } else await showNavigation(page, info);
+  const list = desktop(info) && source === "Agents" ? panel : page.locator("#tree-projects");
+  if (!desktop(info) && source === "Agents") {
+    const toggle = list.getByRole("button", { name: "Workers of lead" });
+    await toggle.tap();
+    await expect(list.getByRole("button", { name: /^Open worker builder/ })).toBeHidden();
+    await toggle.tap();
+  }
   await list.getByRole("button", { name: /^Open .*\bbuilder\b/ }).click();
   if (desktop(info)) {
     const cells = page.locator("#desktop-grid-container .grid-cell");
@@ -320,7 +421,7 @@ test("Tree keeps the project sidebar and edits grid panes without stopping sessi
   const f = await openTree(page, standard(), []);
   await startParent(page, "lead").click();
   await expect(page.locator("#desktop-terminal-container.hydrated canvas")).toBeVisible();
-  if (!desktop(info)) await page.locator("#tree-nav").click();
+  await showNavigation(page, info);
   const nav = page.locator("#tree-projects");
   const add = (name: string) => nav.getByRole("button", { name: `Add ${name} to grid`, exact: true });
   const remove = (name: string) => nav.getByRole("button", { name: `Remove ${name} from grid`, exact: true });
@@ -392,7 +493,7 @@ test("Tree lists workers missing a parent and sessions without an ID", async ({ 
   expect(f.attaches).toEqual([]);
   await startParent(page, "lead").click();
   await expect(treeParent(page)).toContainText("lead");
-  if (!desktop(info)) await page.locator("#tree-nav").click();
+  await showNavigation(page, info);
   const nav = page.locator("#tree-projects");
   await expect(nav.getByRole("button", { name: /legacy/ })).toBeVisible();
   await nav.getByRole("button", { name: /lonely.*missing parent/i }).click();
@@ -555,8 +656,7 @@ test("Working now opens only the selected live terminal across projects and fami
     session("ship", "working", { path: "/work/shop" })], []);
   await startParent(page, "lead").click();
   await expect(page.locator("#desktop-terminal-container.hydrated canvas")).toBeVisible();
-  const openSidebar = async () => { if (!desktop(info)) await page.locator("#tree-nav").click(); };
-  await openSidebar();
+  await showNavigation(page, info);
   const now = page.getByRole("region", { name: /^Working now/ });
   await expect(now.getByRole("button", { name: /^Open / })).toHaveCount(4);
   await expect(now.getByRole("button", { name: /^Close session / })).toHaveCount(4);
@@ -578,13 +678,13 @@ test("Working now opens only the selected live terminal across projects and fami
     await page.keyboard.press("p");
     await expect.poll(() => f.inputTarget).toBe("checks");
   }
-  await openSidebar();
+  await showNavigation(page, info);
   await expect(checks).toHaveAttribute("aria-current", "page");
   await expect(page.locator("#tree-projects [aria-current]")).toContainText("checks");
   await now.getByRole("button", { name: /Open parent solo/ }).click();
   await expect(treeParent(page)).toContainText("app / solo");
   await expect.poll(() => f.attaches).toEqual(["lead", "checks", "solo"]);
-  await openSidebar();
+  await showNavigation(page, info);
   f.local = f.local.map(s => s.name === "solo" ? session("solo", "idle") : s.name === "reviewer" ? session("reviewer", "working", { parent: "lead" }) : s);
   await expect(now.getByRole("button", { name: /Open worker reviewer/ })).toBeVisible({ timeout: 9000 });
   await expect(now.getByRole("button", { name: /Open parent solo/ })).toHaveCount(0);
@@ -626,7 +726,7 @@ test("Tree shows each session's agent icon in Working now, Projects and Agents",
   const f = await openTree(page, local, []);
   await startParent(page, "lead").click();
   await expect(page.locator("#desktop-terminal-container.hydrated canvas")).toBeVisible();
-  if (!desktop(info)) await page.locator("#tree-nav").click();
+  await showNavigation(page, info);
   const icon = (list: string, name: string) => page.locator(`#tree-${list} [data-id="id-${name}"] .harness-icon`);
   for (const [list, name, kind] of [["working", "builder", "claude"], ["projects", "builder", "claude"],
     ["projects", "lead", "pi"], ["projects", "reviewer", "shell"]] as const) {
@@ -634,10 +734,11 @@ test("Tree shows each session's agent icon in Working now, Projects and Agents",
     await expect(icon(list, name)).toHaveAttribute("data-harness", kind);
     await expect(icon(list, name)).toHaveCSS("flex-grow", "0");
   }
-  if (!desktop(info)) await page.locator("#tree-switcher form button").click();
-  await page.locator("#tree-agents").click();
-  await expect(icon("workers", "builder")).toHaveAttribute("data-harness", "claude");
-  await expect(icon("workers", "builder")).toBeVisible();
+  if (desktop(info)) {
+    await page.locator("#tree-agents").click();
+    await expect(icon("workers", "builder")).toHaveAttribute("data-harness", "claude");
+    await expect(icon("workers", "builder")).toBeVisible();
+  } else await expect(page.locator("#tree-agents")).toBeHidden();
   expect(f.attaches).toEqual(["lead"]);
   expect(f.snapshots).toEqual([]);
   expect(f.writes).toEqual([]);
@@ -647,7 +748,7 @@ test("Working now folds without losing the live count or changing the terminal",
   const f = await openTree(page, standard(), []);
   await startParent(page, "lead").click();
   await expect(treeParent(page)).toContainText("lead");
-  if (!desktop(info)) await page.locator("#tree-nav").click();
+  await showNavigation(page, info);
   const now = page.getByRole("region", { name: /^Working now/ });
   const builder = now.getByRole("button", { name: /Open worker builder/ });
   const toggle = now.locator("summary");
@@ -679,7 +780,7 @@ test("Working now opens the exact remote child and never attaches its same-named
   await startParent(page, "lead").click();
   await expect(treeParent(page)).toContainText("lead");
   await expect(page.locator("#desktop-terminal-container.hydrated canvas")).toBeVisible();
-  if (!desktop(info)) await page.locator("#tree-nav").click();
+  await showNavigation(page, info);
   const now = page.getByRole("region", { name: /^Working now/ });
   const peer = now.getByRole("button", { name: /^Open .*builder.*Studio/ });
   await expect(peer).toContainText("deploy");
@@ -689,7 +790,7 @@ test("Working now opens the exact remote child and never attaches its same-named
   await expect(page.locator("#desktop-terminal-container.hydrated canvas")).toBeVisible();
   expect(f.attaches).toEqual(["lead", "builder"]);
   expect(f.attachedHosts[1]).toBe(new URL(PEER_ORIGIN).hostname);
-  if (!desktop(info)) await page.locator("#tree-nav").click();
+  await showNavigation(page, info);
   await expect(now.locator("[aria-current]")).toContainText("Studio");
   f.peer = [...elsewhere(), session("builder", "working", { parent: "deploy", id: "replacement" })];
   await expect(page.locator("#tree-bar")).toBeHidden({ timeout: 9000 });
@@ -703,7 +804,7 @@ test("Tree removes completed work and offline machines without opening any detai
     [session("remote", "working")]);
   await startParent(page, "lead").click();
   await expect(treeParent(page)).toContainText("lead");
-  if (!desktop(info)) await page.locator("#tree-nav").click();
+  await showNavigation(page, info);
   const now = page.getByRole("region", { name: /^Working now/ });
   await expect(now.getByRole("button", { name: /^Open / })).toHaveCount(2);
   await expect(now.getByRole("button", { name: /^Close session / })).toHaveCount(2);
@@ -750,11 +851,16 @@ test("Tree keeps same-named worktrees and peer parents separate, including Inbox
   await expect(page.locator("#tree-parents h3")).toHaveCount(5);
   await startParent(page, "lead").click();
   await expect(treeParent(page)).toContainText("lead");
-  if (!desktop(info)) await page.locator("#tree-nav").click();
+  await showNavigation(page, info);
   const projects = page.locator("#tree-projects");
   await expect(projects.locator(".tree-folder")).toHaveCount(5);
-  await projects.getByRole("button", { name: /^Open project app · else/ }).click();
+  if (desktop(info)) await projects.getByRole("button", { name: /^Open project app · else/ }).click();
+  else {
+    await projects.getByRole("button", { name: /^Choose parent in app · else/ }).click();
+    await projects.getByRole("button", { name: /^Open parent other/ }).click();
+  }
   await expect(treeParent(page)).toContainText("other");
+  await showNavigation(page, info);
   await page.locator("#tree-inbox").click();
   await page.locator("#tree-questions button").filter({ hasText: "Publish" }).click();
   await page.locator("#inbox-dialog").getByRole("button", { name: "Open terminal", exact: true }).click();
@@ -892,8 +998,9 @@ test("Tree opens a newly created parent with its own Plan and no automatic worke
     await expect(page.locator(".continuation-dialog")).toContainText("Build it");
     await page.keyboard.press("Escape");
   }
-  await page.locator("#tree-agents").click();
-  await expect(page.locator("#tree-workers")).toContainText("child");
+  if (desktop(info)) await page.locator("#tree-agents").click();
+  else await showNavigation(page, info);
+  await expect(page.locator(desktop(info) ? "#tree-workers" : "#tree-projects")).toContainText("child");
   await expect.poll(() => f.attaches).toEqual(["fresh"]);
   expect(f.writes).toEqual([{ origin: new URL(server.baseUrl).origin, path: "/api/create",
     body: { project: "app", cmd: "shell", sessionName: "fresh" } }]);
@@ -903,7 +1010,7 @@ test("Tree returns to Workspaces, including after reload", async ({ page }, info
   const f = await openTree(page, standard(), []);
   await startParent(page, "lead").click();
   await expect(page.locator("#desktop-terminal-container.hydrated canvas")).toBeVisible();
-  if (!desktop(info)) await page.locator("#tree-nav").click();
+  await showNavigation(page, info);
   await page.getByRole("navigation", { name: "Projects and workspaces" }).getByRole("button", { name: "All workspaces" }).click();
   await expect(page.getByRole("region", { name: "Workspaces" }).getByRole("heading", { name: "Workspaces", exact: true })).toBeVisible();
   await expect(page.locator("#tree-resume")).toBeVisible();
@@ -926,6 +1033,7 @@ test("Tree rejects a different Plan owner and dismisses Inbox only on the expose
   await expect(plan).toContainText(desktop(info) ? "Plan details unavailable" : "Plan owner changed");
   await expect(plan).not.toContainText("Build it");
   if (!desktop(info)) await page.keyboard.press("Escape");
+  await showNavigation(page, info);
   await page.locator("#tree-inbox").click();
   await expect(terminal).toBeInViewport({ ratio: 1 });
   const box = (await terminal.boundingBox())!;
@@ -936,6 +1044,7 @@ test("Tree rejects a different Plan owner and dismisses Inbox only on the expose
   if (desktop(info)) await page.mouse.click(x, y);
   else await page.touchscreen.tap(x, y);
   await expect(page.locator("#tree-requests")).toBeHidden();
+  await expect(page.locator("#session-drawer")).toHaveAttribute("aria-hidden", "true");
   await expect(page.locator("#desktop-terminal-container textarea")).toBeFocused();
   expect(f.attaches).toEqual(["lead"]);
   expect(f.writes).toEqual([]);
@@ -947,12 +1056,11 @@ test("Tree asks for an explicit parent if a remembered session was replaced", as
   await startParent(page, "solo").click();
   await expect(treeParent(page)).toContainText("solo");
   await expect(page.locator("#desktop-terminal-container.hydrated canvas")).toBeVisible();
-  const projects = async () => { if (!desktop(info)) await page.locator("#tree-nav").click(); };
-  await projects();
-  await page.locator("#tree-projects").getByRole("button", { name: "Open project shop" }).click();
+  await showNavigation(page, info);
+  await chooseProject(page, info, "shop", "intake");
   await expect(treeParent(page)).toContainText("intake");
   f.local.find(row => row.name === "solo")!.identity.wolfpackSessionId = "replacement";
-  await projects();
+  await showNavigation(page, info);
   await refresh(page);
   await page.locator("#tree-projects").getByRole("button", { name: "Choose parent in app" }).click();
   await expect(page.locator("#tree-projects [data-tree=parent][data-id=replacement]")).toBeVisible();
@@ -1011,7 +1119,7 @@ for (const surface of ["Workspaces", "sidebar"]) test(`${surface} highlights onl
   if (sidebar) {
     await startParent(page, "solo").click();
     await expect(treeParent(page)).toContainText("solo");
-    if (!desktop(info)) await page.locator("#tree-nav").click();
+    await showNavigation(page, info);
   }
   const folders = page.locator(sidebar ? "#tree-projects .tree-folder" : "#tree-parents h3");
   const label = "span:not(.visually-hidden)";
@@ -1026,7 +1134,7 @@ for (const surface of ["Workspaces", "sidebar"]) test(`${surface} highlights onl
   await expect(peer.locator(label)).not.toHaveCSS("color", green);
   f.local = f.local.filter(s => s.name !== "nested");
   f.peer = [session("peer", "working")];
-  // An open phone switcher polls every five seconds, including when a refresh is in flight.
+  // An open phone drawer polls every five seconds, including when a refresh is in flight.
   await expect(local.locator(label)).not.toHaveCSS("color", green, { timeout: 9000 });
   await expect(peer.locator(label)).toHaveCSS("color", green, { timeout: 9000 });
   await expect(local.locator("svg")).not.toHaveCSS("stroke", green);
@@ -1071,14 +1179,15 @@ test("Tree controls expose visible labels and keyboard navigation", async ({ pag
   };
   await check("#tree-start");
   await startParent(page, "lead").press("Enter");
+  await showNavigation(page, info);
   await expect(page.locator("#tree-bar")).toBeVisible();
   await expect(page.locator("#tree-bar").getByRole("button", { name: "Review", exact: true })).toHaveCount(0);
   await expect(page.locator("#desktop-terminal-container.hydrated canvas")).toBeVisible();
   if (desktop(info)) {
     await page.locator("#tree-plan").click();
     await expect(page.locator("#tree-progress")).toContainText("Build it");
-  } else await page.locator("#tree-agents").click();
-  await check("#tree-bar", "#tree-panel", desktop(info) ? "#tree-rail" : "#plan-chip");
+  } else await expect(page.locator("#tree-agents")).toBeHidden();
+  await check("#tree-bar", "#tree-panel", "#tree-rail", desktop(info) ? "#tree-plan" : "#plan-chip");
   await page.locator("#tree-inbox").press("Enter");
   await check("#tree-requests");
   await page.keyboard.press("Escape");
@@ -1138,20 +1247,17 @@ test("Tree exposes search, overview and All sessions without attaching", async (
 test("Tree switches projects by exact folder, restores each parent, and never opens a replacement", async ({ page }, info) => {
   const f = await openTree(page, standard(), []);
   await startParent(page, "solo").click();
-  const projects = page.locator("#tree-projects");
-  const choose = async (name: string) => {
-    if (!await projects.isVisible()) await page.locator("#tree-nav").click();
-    await projects.getByRole("button", { name: new RegExp(`^Open project ${name}\\b`) }).click();
-  };
   await expect(treeParent(page)).toContainText("solo");
-  await choose("shop");
+  await showNavigation(page, info);
+  await chooseProject(page, info, "shop", "intake");
   await expect(treeParent(page)).toContainText("intake");
-  await choose("app");
+  await showNavigation(page, info);
+  await chooseProject(page, info, "app", "solo");
   await expect(treeParent(page)).toContainText("solo");
   await expect(page.locator("#tree-panel")).not.toContainText("Build it");
   await expect.poll(() => f.attaches.includes("intake")).toBe(true);
   expect(f.attaches).not.toContain("builder");
-  if (!desktop(info)) await expect(page.locator("#tree-projects")).toBeHidden();
+  if (!desktop(info)) await expect(page.locator("#session-drawer")).toHaveAttribute("aria-hidden", "true");
   await page.reload();
   await expect(page.locator("#tree-start")).toBeVisible();
   await expect(page.locator("#tree-resume")).toContainText("solo");
@@ -1499,14 +1605,12 @@ for (const via of ["tap", "drag"]) test(`mobile drawer dots follow runtime statu
   });
   await expect(page.locator("#session-chip")).toHaveAttribute("aria-expanded", "true");
   await expect(page.locator("#session-drawer")).toHaveAttribute("aria-hidden", "false");
-  const current = page.locator('#drawer-list [data-val="lead"]');
-  const expand = page.locator('#drawer-list [data-val="lead"] + button[aria-expanded="false"]');
-  if (await expand.count()) await expand.tap();
-  const child = page.locator('#drawer-list [data-val="builder"] .dot');
-  await expect(child).toHaveCSS("background-color", "rgb(69, 237, 126)");
-  await expect(child).toHaveAttribute("title", "working");
+  const current = page.locator('#tree-projects [data-tree=parent][data-id="id-lead"]');
+  const child = page.locator('#tree-projects [data-tree=worker][data-id="id-builder"]');
+  await expect(child.locator(".tree-dot")).toHaveCSS("background-color", "rgb(69, 237, 126)");
+  await expect(child.locator("small")).toHaveText("working");
   await expect(current).toHaveAttribute("aria-current", "page");
-  await expect(current.locator(".dot")).not.toHaveCSS("background-color", "rgb(69, 237, 126)");
+  await expect(current.locator(".tree-dot")).not.toHaveCSS("background-color", "rgb(69, 237, 126)");
   // An unchanged refresh must not detach the row mid-gesture.
   const original = await child.elementHandle();
   const loaded = page.waitForResponse(response => new URL(response.url()).pathname === "/api/sessions");
@@ -1516,8 +1620,8 @@ for (const via of ["tap", "drag"]) test(`mobile drawer dots follow runtime statu
   expect(await original.evaluate(node => node.isConnected)).toBe(true);
   f.local[1] = session("builder", "done", { parent: "lead" });
   await refresh(page);
-  await expect(child).toHaveAttribute("title", "done");
-  await expect(child).not.toHaveCSS("background-color", "rgb(69, 237, 126)");
+  await expect(child.locator("small")).toHaveText("done");
+  await expect(child.locator(".tree-dot")).not.toHaveCSS("background-color", "rgb(69, 237, 126)");
 });
 
 for (const overlay of ["drawer", "review", "Plan", "sidebar Plan"]) test(`pressing the exposed terminal dismisses the ${overlay} and returns focus without typing`, async ({ page }, info) => {
@@ -1918,10 +2022,14 @@ test("Tree row close buttons ask before stopping a parent or worker without open
   expect(f.attaches).toEqual([]);
   await startParent(page, "lead").click();
   await expect(page.locator("#desktop-terminal-container.hydrated canvas")).toBeVisible();
-  await page.locator("#tree-agents").click();
-  await cancel("workers", "reviewer");
-  await page.locator("#tree-agents").click();
-  if (!desktop(info)) await page.locator("#tree-nav").click();
+  if (desktop(info)) {
+    await page.locator("#tree-agents").click();
+    await cancel("workers", "reviewer");
+    await page.locator("#tree-agents").click();
+  } else {
+    await showNavigation(page, info);
+    await cancel("projects", "reviewer");
+  }
   await cancel("projects", "builder");
   await cancel("projects", "lead");
   await page.locator("#tree-working").getByRole("button", { name: "Close session builder on Studio" }).press("Enter");
@@ -1941,6 +2049,7 @@ test("Tree Kill asks first and targets only the selected worker on its own machi
   const { f, stops } = await openTreeWithStops(page);
   await startParent(page, "lead").click();
   await expect(page.locator("#desktop-terminal-container.hydrated canvas")).toBeVisible();
+  await showNavigation(page, info);
   const bar = page.locator("#tree-bar");
   const kill = bar.locator("#tree-stop");
   await expect(kill).toHaveText("Kill");
@@ -1953,9 +2062,9 @@ test("Tree Kill asks first and targets only the selected worker on its own machi
   await expect(page.locator("#app-dialog-confirm")).not.toBeFocused();
   await page.locator("#app-dialog-cancel").click();
   expect(stops).toEqual([]);
-  if (!desktop(info)) await page.locator("#tree-nav").click();
   await page.locator("#tree-working").getByRole("button", { name: /^Open worker builder.*Studio/ }).click();
   await expect(treeParent(page)).toContainText("builder · Studio");
+  await showNavigation(page, info);
   await bar.getByRole("button", { name: /^Kill builder.*Studio/ }).click();
   await expect(page.locator("#app-dialog-message")).toContainText('"builder"? Machine: Studio');
   expect(stops).toEqual([]);
@@ -1981,7 +2090,7 @@ for (const source of ["Workspaces", "sidebar"]) test(`Tree puts New session next
   if (!landing) {
     await startParent(page, "lead").click();
     await expect(page.locator("#desktop-terminal-container.hydrated canvas")).toBeVisible();
-    if (!desktop(info)) await page.locator("#tree-nav").click();
+    await showNavigation(page, info);
   }
   const nav = page.locator(landing ? "#tree-parents" : "#tree-projects");
   const heading = landing ? "h3" : ".tree-folder";
@@ -1991,8 +2100,11 @@ for (const source of ["Workspaces", "sidebar"]) test(`Tree puts New session next
   const remote = nav.locator("section").filter({ hasText: "Studio" });
   const add = remote.getByRole("button", { name: /New session in app.*Studio/ });
   await expect(add).toBeVisible();
-  const folder = (await remote.locator(heading).boundingBox())!;
-  const box = (await add.boundingBox())!;
+  // The drawer can still be sliding. Compare both controls in the same frame.
+  const { folder, box } = await add.evaluate((button, heading) => ({
+    folder: button.closest("section")!.querySelector(heading)!.getBoundingClientRect().toJSON(),
+    box: button.getBoundingClientRect().toJSON(),
+  }), heading);
   expect(box.x).toBeGreaterThanOrEqual(folder.x + folder.width);
   expect(box.y + box.height / 2).toBeGreaterThanOrEqual(folder.y);
   expect(box.y + box.height / 2).toBeLessThanOrEqual(folder.y + folder.height);

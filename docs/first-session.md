@@ -46,15 +46,15 @@ In **Workspaces**, select **+ New** beside a folder to start a session there wit
 
 Select a parent to open its live terminal. **Resume** offers the last parent you used if it still exists. Loading the page never opens it for you.
 
-- Select a project on the left to return to its last parent. On a phone, tap **Projects**.
+- On desktop, select a project on the left to return to its last parent. On a phone, tap the session name or swipe down on the header. Expand a workspace to see its sessions. Use the arrow beside a parent to show its workers. Only selecting a session changes terminals.
 - Select **+ New** beside any project to start a session in that folder on that machine.
-- Use **×** beside a session to close it without opening its terminal. The red **Kill** button in the toolbar ends the focused session. Both ask for confirmation. Check the session and machine before confirming. Linked workers may stop with their parent. The **×** on a grid pane only removes it from view.
+- Use **×** beside a session to close it without opening its terminal. The red **Kill** button in the toolbar (inside the drawer on a phone) ends the focused session. Both ask for confirmation. Check the session and machine before confirming. Linked workers may stop with their parent. The **×** on a grid pane only removes it from view.
 - **Working now** lists active sessions across projects and online machines. Select the heading to hide or show the list. The count stays visible. Select a parent or worker here to open only its live terminal.
 - On desktop, when viewing a parent, select a worker in the project sidebar or **Agents** to open both terminals in a grid. Typing goes to the worker. On a phone, selecting a worker switches to its terminal.
 - On desktop, use **+** beside a session to add it to the grid, or **−** to remove its pane without stopping the session. The project sidebar stays available in the grid.
 - **Open family grid** under **Agents** opens the entire family on desktop. New workers do not automatically open alongside a single terminal.
 - On desktop, **Agents**, **Plan** and **Inbox** open over the terminal without resizing it or the grid. Press Escape or select × to close the overlay.
-- On a phone, tap **Plan** in the terminal header. It appears when the session or a parent has a Plan. An amber dot indicates a pending decision. Swipe down on the sheet heading or tap × to return to the terminal.
+- On a phone, open **Inbox** from the session drawer. Tap **Plan** in the terminal header. It appears when the session or a parent has a Plan. An amber dot indicates a pending decision. Swipe down on the sheet heading or tap × to return to the terminal.
 
 ## catch up in the Inbox
 

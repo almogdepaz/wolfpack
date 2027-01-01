@@ -38,6 +38,7 @@ export interface InboxHost extends InboxClassification {
   inspect(target: SessionInspectorTarget, invoker: HTMLElement): void;
   /** Ordinary terminal navigation, including its acknowledgement. */
   open(session: string, machine: string, familyGrid?: boolean, single?: boolean): void;
+  closeDrawer(): void;
   toggleGrid(session: string, machine: string): void;
   acknowledge(sessionId: string, machine: string): void;
   refresh(): void;
