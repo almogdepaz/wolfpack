@@ -337,6 +337,43 @@ test("Tree grid controls distinguish machines and never toggle a same-named repl
   expect(f.writes).toEqual([]);
 });
 
+test("explicitly reopening a replaced single terminal attaches its new identity", async ({ page }, info) => {
+  test.skip(!desktop(info), "desktop terminal switch");
+  const f = await openTree(page, [session("solo", "working")], []);
+  await startParent(page, "solo").click();
+  await expect(page.locator("#desktop-terminal-container.hydrated canvas")).toBeVisible();
+  await expect(page.locator('#tree-stop[data-id=id-solo]')).toBeVisible();
+  f.local = [session("solo", "working", { id: "replacement" })];
+  await refresh(page);
+  await expect(page.locator("#tree-bar")).toBeHidden({ timeout: 9000 });
+  expect(f.attaches).toEqual(["solo"]);
+  await page.locator('#sidebar-session-list [data-action=open-session][data-session=solo]').click();
+  await expect(page.locator('#tree-stop[data-id=replacement]')).toBeVisible();
+  await expect(page.locator("#desktop-terminal-container.hydrated canvas")).toBeVisible();
+  expect(f.attaches).toEqual(["solo", "solo"]);
+  expect(f.writes).toEqual([]);
+});
+
+test("Escape cancels Stop without leaving a focused family terminal", async ({ page }, info) => {
+  test.skip(!desktop(info), "desktop family focus");
+  const { f, stops } = await openTreeWithStops(page);
+  await startParent(page, "lead").click();
+  await page.locator("#tree-agents").click();
+  await page.getByRole("button", { name: "Open family grid" }).click();
+  await page.getByRole("button", { name: "Focus lead", exact: true }).click();
+  const terminal = page.locator("#desktop-terminal-container.hydrated canvas");
+  await expect(terminal).toBeVisible();
+  const attached = [...f.attaches];
+  await page.locator("#tree-stop").click();
+  await expect(page.locator("#app-dialog-cancel")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(page.locator("#app-dialog")).toBeHidden();
+  await expect(terminal).toBeVisible();
+  await expect(page.locator('#tree-stop[data-id=id-lead]')).toBeVisible();
+  expect(f.attaches).toEqual(attached);
+  expect(stops).toEqual([]);
+});
+
 test("Tree opens a replacement instead of focusing a stale grid pane", async ({ page }, info) => {
   test.skip(!desktop(info), "desktop grid");
   const f = await openTree(page, standard(), []);

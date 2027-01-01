@@ -4649,32 +4649,25 @@ function closeDrawer(instant?: boolean): void {
 })();
 
 async function switchSession(val) {
-  let name, machineUrl;
-  // Values with | are remote: "url|sessionName"
+  // Values with | are remote: "url|sessionName". Local names start at index zero.
   const pipeIdx = val.indexOf("|");
-  if (pipeIdx !== -1) {
-    machineUrl = val.substring(0, pipeIdx);
-    name = val.substring(pipeIdx + 1);
-  } else {
-    machineUrl = "";
-    name = val;
-  }
+  const machineUrl = pipeIdx < 0 ? "" : val.slice(0, pipeIdx);
+  const name = val.slice(pipeIdx + 1);
   if (!terminalMachineReady(machineUrl)) return showMachineUnavailable();
-  if (name === state.currentSession && machineUrl === state.currentMachine) {
-    // The mounted controller owns its exact target through reconnect/conflict.
+  const inspectionTarget = pinnedSessionInspectionTarget(name, machineUrl);
+  const current = state.termTarget;
+  // Reconnect a known lifetime, but an explicitly selected replacement needs a fresh viewer.
+  if (name === state.currentSession && machineUrl === state.currentMachine
+    && (!inspectionTarget || inspectionTarget.sessionId === current?.sessionId)) {
     if (state.terminalController) {
       if (!state.terminalController.isConnected) connectDesktopWs();
     } else if (state.currentView === "terminal") {
-      const currentTarget = state.termTarget;
-      state.termTarget = currentTarget?.session === name && currentTarget.machine === machineUrl
-        ? currentTarget
-        : pinnedSessionInspectionTarget(name, machineUrl);
+      if (current?.session !== name || current.machine !== machineUrl) state.termTarget = inspectionTarget;
       document.dispatchEvent(new Event("wolfpack-extension-scope-change"));
       void initTerminal();
     }
     return;
   }
-  const inspectionTarget = pinnedSessionInspectionTarget(name, machineUrl);
   // A pooled target is shown in this task: nothing is torn down or mounted,
   // so there is no blocking work to paint a loading frame ahead of.
   if (isGridActive() || !singleTerminalPool.has(singleTerminalKey(name, machineUrl))) {
@@ -5120,7 +5113,7 @@ function backToSessions() {
 
 // Escape to back out of project/agent picker views
 document.addEventListener("keydown", (e) => {
-  if (e.key !== "Escape") return;
+  if (e.key !== "Escape" || e.defaultPrevented || document.querySelector("dialog[open]")) return;
   if (state.currentView === "projects" && projectPickerPanel === "directory") {
     e.preventDefault();
     returnFromDirectoryBrowser();
