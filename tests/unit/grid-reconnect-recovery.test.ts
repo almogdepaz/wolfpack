@@ -95,6 +95,7 @@ beforeAll(async () => {
   ({ state } = await import(new URL("../../public/app-state.ts", import.meta.url).href));
   originalState = { ...state };
   grid.initGridDeps({
+    collapseAutoExpandedSidebarImmediately() {},
     createPtyTerminalController(opts: { session: string; onHydrated: () => void; onDisconnected: (code: number, reason: string) => void }) {
       hydrated.set(opts.session, opts.onHydrated);
       disconnected.set(opts.session, opts.onDisconnected);

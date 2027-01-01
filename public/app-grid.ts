@@ -95,6 +95,7 @@ interface GridDeps {
   initTerminal: (prefillMode?: TerminalPrefillMode, inspectionTarget?: SessionInspectorTarget | null) => void;
   backToSessions: () => void;
   renderSidebar: () => void;
+  collapseAutoExpandedSidebarImmediately: () => void;
   createPtyTerminalController: (opts: { session: string; machine?: string; scrollback: number; [k: string]: unknown }) => GridTerminalController;
   createConflictOverlay: (
     message: string,
@@ -1054,22 +1055,7 @@ export function suspendGridMode() {
   } else {
     clearPreservedGrid();
   }
-  cancelGridRelayoutTransition();
-  for (const gs of state.gridSessions) {
-    clearGridCellTakeControlTimer(gs);
-    if (gs.controller) gs.controller.dispose();
-    if (gs._cellElement) { gs._cellElement.remove(); gs._cellElement = null; }
-  }
-  state.gridSessions = [];
-  state.gridFocusIndex = 0;
-  const container = document.getElementById("desktop-grid-container");
-  container.className = "";
-  container.style.display = "";
-  container.innerHTML = "";
-  const dtc = document.getElementById("desktop-terminal-container");
-  dtc.style.display = "none";
-  dtc.innerHTML = "";
-  state.terminalController = null;
+  disposeManualGrid();
   if (preserved.focusedSession) {
     setState({
       currentSession: preserved.focusedSession.session,
@@ -1112,6 +1098,8 @@ export function addToGrid(session: string, machine?: string): void {
   const trace = __wfTraceStart(session, machine || "", { mode: "grid" });
   __wfTraceEvent(trace, "addToGrid.start");
   if (!canOpenMultiTerminalGrid()) return;
+  // Leaving a focused family destroys its single controller and clears the target.
+  const termTarget = deps.termTarget();
   if (state.activeDelegationRoot) {
     // An explicit addition outside the family turns its visible panes into a manual grid.
     const panes = document.documentElement.dataset.home && !state.focusedDelegationSession ? visibleGridSessions(state.delegationGridSessions) : [];
@@ -1146,23 +1134,12 @@ export function addToGrid(session: string, machine?: string): void {
   // If sidebar is auto-expanded (hover), force it collapsed synchronously so
   // the grid sizes against the final layout. Without this, grid cells fit to
   // the expanded width and leave a gap on the right after the sidebar closes.
-  if (state.sidebarAutoExpanded) {
-    const sb = document.getElementById("desktop-sidebar");
-    if (sb) {
-      sb.style.transition = "none";
-      sb.classList.add("collapsed");
-      void sb.offsetHeight;
-      sb.style.transition = "";
-    }
-    state.sidebarCollapsed = true;
-    state.sidebarAutoExpanded = false;
-  }
+  deps.collapseAutoExpandedSidebarImmediately();
   // Already in grid?
   if (state.gridSessions.some(gs => gs.session === session && (gs.machine || "") === (machine || ""))) return;
   // Track which session had a full-width PTY (needs reset on grid connect)
   const singleTermSession = (state.terminalController?.term && state.currentSession) ? state.currentSession : null;
   const singleTermMachine = singleTermSession ? (state.currentMachine || "") : "";
-  const termTarget = deps.termTarget();
   const gs = {
     session,
     sessionId: deps.sessionIdFor(session, targetMachine) ?? undefined,
@@ -1245,14 +1222,8 @@ export function removeFromGrid(idx) {
 // skipRestore: when true, preserves session identity state but does NOT call
 // initTerminal(). Pass true when navigating AWAY from terminal view so
 // the caller controls when the terminal is next initialized.
-export function exitGridMode(skipRestore?) {
+function disposeManualGrid(): void {
   cancelGridRelayoutTransition();
-  // Determine which session to restore before destroying
-  const remaining = state.gridSessions.length >= 1 ? state.gridSessions[0] : null;
-  const restoreSession = remaining ? remaining.session : state.currentSession;
-  const restoreMachine = remaining ? (remaining.machine || "") : state.currentMachine;
-  const restoreInspectionTarget = remaining ? gridInspectionTarget(remaining) : null;
-  // Destroy all grid sessions
   for (const gs of state.gridSessions) {
     clearGridCellTakeControlTimer(gs);
     if (gs._cellElement) { gs._cellElement.remove(); gs._cellElement = null; }
@@ -1260,7 +1231,6 @@ export function exitGridMode(skipRestore?) {
   }
   state.gridSessions = [];
   state.gridFocusIndex = 0;
-  clearPreservedGrid();
   // Fully clean up grid container
   const container = document.getElementById("desktop-grid-container");
   container.className = "";
@@ -1272,6 +1242,15 @@ export function exitGridMode(skipRestore?) {
   dtc.innerHTML = "";
   // Clear state.terminalController reference in case it's stale
   state.terminalController = null;
+}
+
+export function exitGridMode(skipRestore?) {
+  const remaining = state.gridSessions[0];
+  const restoreSession = remaining ? remaining.session : state.currentSession;
+  const restoreMachine = remaining ? (remaining.machine || "") : state.currentMachine;
+  const restoreInspectionTarget = gridInspectionTarget(remaining);
+  disposeManualGrid();
+  clearPreservedGrid();
   // Preserve which session to restore when returning to terminal view
   if (restoreSession) {
     setState({ currentSession: restoreSession, currentMachine: restoreMachine });

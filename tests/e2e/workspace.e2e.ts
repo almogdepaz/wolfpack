@@ -227,6 +227,92 @@ test("Tree keeps the project sidebar and edits grid panes without stopping sessi
   expect(f.snapshots).toEqual([]);
 });
 
+test("Tree session shortcuts switch terminals without typing into the agent", async ({ page }, info) => {
+  test.skip(!desktop(info), "desktop shortcuts");
+  const f = await openTree(page, [session("lead", "idle"), session("builder", "working", { parent: "lead" })], []);
+  await startParent(page, "lead").click();
+  await expect(page.locator("#desktop-terminal-container.hydrated canvas")).toBeVisible();
+  await page.keyboard.press("Meta+ArrowDown");
+  await expect(treeParent(page)).toContainText("app / builder");
+  await expect.poll(() => f.attaches).toEqual(["lead", "builder"]);
+  await page.keyboard.press("Meta+ArrowUp");
+  await expect(treeParent(page)).toContainText("app / lead");
+  expect(f.input).toBe(0);
+  await expect(page.locator(".grid-cell:visible")).toHaveCount(0);
+});
+
+test("Tree lists offline machines and retries without attaching", async ({ page }) => {
+  const f = await openTree(page);
+  const landing = page.locator("#tree-start");
+  await expect(startParent(page, "deploy")).toBeVisible();
+  f.peerOnline = false;
+  await refresh(page);
+  const retry = landing.getByRole("button", { name: "Retry Studio" });
+  await expect(retry).toBeVisible({ timeout: 9000 });
+  await expect(startParent(page, "deploy")).toBeHidden();
+  f.peerOnline = true;
+  await retry.click();
+  await expect(startParent(page, "deploy")).toBeVisible();
+  expect(f.attaches).toEqual([]);
+  expect(f.writes).toEqual([]);
+});
+
+test("Tree lists workers missing a parent and sessions without an ID", async ({ page }, info) => {
+  const f = await openTree(page, [...standard(), session("lonely", "idle", { parent: "gone" }), session("legacy", "working", { id: "" })], []);
+  const landing = page.locator("#tree-start");
+  await expect(landing.getByRole("button", { name: /lonely.*missing parent/i })).toBeVisible();
+  await expect(landing.getByRole("button", { name: /legacy/ })).toBeVisible();
+  await expect(startParent(page, "lonely")).toHaveCount(0);
+  expect(f.attaches).toEqual([]);
+  await startParent(page, "lead").click();
+  await expect(treeParent(page)).toContainText("lead");
+  if (!desktop(info)) await page.locator("#tree-nav").click();
+  const nav = page.locator("#tree-projects");
+  await expect(nav.getByRole("button", { name: /legacy/ })).toBeVisible();
+  await nav.getByRole("button", { name: /lonely.*missing parent/i }).click();
+  await expect.poll(() => f.attaches).toEqual(["lead", "lonely"]);
+  expect(f.writes).toEqual([]);
+});
+
+test("Tree opens a session without an ID on its own machine", async ({ page }) => {
+  const f = await openTree(page, standard(), [session("legacy", "idle", { id: "" })]);
+  await page.locator('#tree-start [data-action=open-session][data-session=legacy]').click();
+  await expect.poll(() => f.attaches).toEqual(["legacy"]);
+  expect(f.attachedHosts).toEqual(["studio.example.ts.net"]);
+  expect(f.writes).toEqual([]);
+});
+
+test("Tree keeps the parent identity when pairing from a focused family pane", async ({ page }, info) => {
+  test.skip(!desktop(info), "desktop grid");
+  await openTree(page, standard(), []);
+  await startParent(page, "lead").click();
+  await page.locator("#tree-agents").click();
+  await page.getByRole("button", { name: "Open family grid" }).click();
+  await page.getByRole("button", { name: "Focus lead", exact: true }).click();
+  await expect(page.locator("#desktop-terminal-container.hydrated canvas")).toBeVisible();
+  await page.locator('#tree-projects [data-tree=pair][data-id=id-builder]').click();
+  const cells = page.locator("#desktop-grid-container .grid-cell.hydrated");
+  await expect(cells).toHaveCount(2);
+  await cells.first().locator(".grid-cell-header").click({ position: { x: 8, y: 8 } });
+  await expect(page.locator('#tree-stop[data-id=id-lead]')).toBeVisible();
+  await expect(page.locator("#tree-rail")).toBeVisible();
+});
+
+test("Tree restores the family grid when New session is cancelled", async ({ page }, info) => {
+  test.skip(!desktop(info), "desktop grid");
+  await openTree(page, standard(), []);
+  await startParent(page, "lead").click();
+  await page.locator("#tree-agents").click();
+  await page.getByRole("button", { name: "Open family grid" }).click();
+  const panes = page.locator("#delegation-grid-container .grid-cell.hydrated:visible");
+  await expect(panes).toHaveCount(3);
+  await page.keyboard.press("Meta+t");
+  await expect(page.locator("#project-machine")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(panes).toHaveCount(3);
+  await expect(page.locator("#tree-bar")).toBeVisible();
+});
+
 test("Tree grid controls distinguish machines and never toggle a same-named replacement", async ({ page }, info) => {
   test.skip(!desktop(info), "desktop grid");
   const f = await openTree(page, standard(), [...elsewhere(), session("builder", "working", { parent: "deploy", id: "remote" })]);
@@ -248,6 +334,25 @@ test("Tree grid controls distinguish machines and never toggle a same-named repl
   // A name-only toggle would remove the old pane instead of adding its replacement.
   await expect(now.locator('[data-id=replacement]:is([data-tree=add],[data-tree=remove])')).toHaveCount(0);
   await expect(cells).toHaveCount(2);
+  expect(f.writes).toEqual([]);
+});
+
+test("Tree opens a replacement instead of focusing a stale grid pane", async ({ page }, info) => {
+  test.skip(!desktop(info), "desktop grid");
+  const f = await openTree(page, standard(), []);
+  await startParent(page, "lead").click();
+  await page.locator('#tree-projects [data-tree=add][data-id=id-builder]').click();
+  const cells = page.locator("#desktop-grid-container .grid-cell.hydrated");
+  await expect(cells).toHaveCount(2);
+  await cells.first().locator(".grid-cell-header").click({ position: { x: 8, y: 8 } });
+  await expect(treeParent(page)).toContainText("app / lead");
+  f.local[1] = session("builder", "working", { parent: "lead", id: "replacement" });
+  await refresh(page);
+  const before = f.attaches.length;
+  await page.locator('#tree-projects [data-tree=worker][data-id=replacement]').click();
+  await expect(page.locator('#tree-stop[data-id=replacement]')).toBeVisible();
+  await expect(page.locator("#desktop-terminal-container.hydrated canvas")).toBeVisible();
+  expect(f.attaches.slice(before)).toEqual(["builder"]);
   expect(f.writes).toEqual([]);
 });
 

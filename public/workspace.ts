@@ -198,10 +198,11 @@ export function createWorkspace(host: InboxHost, surface: Surface, inbox: Review
 
   // ── Rendering. Only changed parts are replaced, and live text never rebuilds a row under the pointer. ──
 
-  function paint(element: HTMLElement, html: string): void {
-    if (painted.get(element) === html) return;
+  function paint(element: HTMLElement, html: string): boolean {
+    if (painted.get(element) === html) return false;
     painted.set(element, html);
     element.innerHTML = html;
+    return true;
   }
 
   const write = (node: Element, text: string): void => { if (node.textContent !== text) node.textContent = text; };
@@ -210,10 +211,14 @@ export function createWorkspace(host: InboxHost, surface: Surface, inbox: Review
   const button = (act: string, content: string, attrs = "", key = act): string =>
     `<button type="button" data-act="${act}" data-k="ws:${escAttr(key)}" ${attrs}>${content}</button>`;
 
+  function legacySession(project: Project, session: InboxSession, body: string, attrs = ""): string {
+    return `<button type="button" data-action="open-session" data-session="${escAttr(session.name)}" data-machine="${escAttr(project.machine)}" ${attrs}>${body}</button>`;
+  }
+
   function rowHtml(act: "review" | "select" | "watch", project: Project, session: InboxSession, body: string, attrs = ""): string {
     const target = targetOf(project, session);
     // Without a UUID there is nothing exact to review, so keep the ordinary terminal action.
-    if (!target) return `<button type="button" data-action="open-session" data-session="${escAttr(session.name)}" data-machine="${escAttr(project.machine)}" ${attrs}>${body}</button>`;
+    if (!target) return legacySession(project, session, body, attrs);
     return button(act, body, `${attributes(target)} ${attrs}`, `${act}:${keyOf(target)}`);
   }
 
@@ -570,7 +575,7 @@ export function createWorkspace(host: InboxHost, surface: Surface, inbox: Review
 
   let tree: ReturnType<typeof createTree> | null | undefined;
   host.importBundle<typeof import("./tree")>("tree").then(module => {
-    tree = module.createTree(host, inbox, { esc, escAttr, sessionTier, sessionParentReference, sessionIdentityId, sameTarget, updatePlan, newSessionHere });
+    tree = module.createTree(host, inbox, { esc, escAttr, sessionTier, sessionParentReference, sessionIdentityId, sameTarget, updatePlan, newSessionHere, machinesHtml, legacySession, paint });
   }).catch(error => {
     console.error("Could not load workspaces", error);
     tree = null; // Project overview remains usable.

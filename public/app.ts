@@ -1418,9 +1418,10 @@ function teardownTerminalForViewChange(previousView: string, nextView: string): 
   // The pool serves terminal-to-terminal switches only.
   evictParkedSingleTerminals();
   if (state.activeDelegationRoot) {
-    destroyTerminal(nextView === "settings");
-    // Preserve the existing Settings return priority for a suspended manual grid.
-    if (nextView === "settings" && !hasPreservedGrid()) suspendDelegationGridTerminals();
+    const suspend = nextView === "settings" || isPickerView(nextView);
+    destroyTerminal(suspend);
+    // Keep the family and focus, not background terminal viewers.
+    if (suspend && !hasPreservedGrid()) suspendDelegationGridTerminals();
     else teardownDelegationWorkspace();
     if (isGridActive()) suspendGridMode();
   } else if (isGridActive()) {
@@ -2678,8 +2679,7 @@ function setSidebarCollapsedImmediately(collapsed: boolean): void {
   const sidebar = document.getElementById("desktop-sidebar");
   if (!sidebar) return;
   sidebar.style.transition = "none";
-  if (collapsed) sidebar.classList.add("collapsed");
-  else sidebar.classList.remove("collapsed");
+  sidebar.classList.toggle("collapsed", collapsed);
   void sidebar.offsetHeight;
   sidebar.style.transition = "";
   state.sidebarCollapsed = collapsed;
@@ -2724,7 +2724,9 @@ async function openSession(name, machineUrl, familyGrid = !document.documentElem
   collapseSessionDashboard();
   // On desktop with grid active, clicking a card focuses or exits grid
   if (isDesktop() && isGridActive()) {
-    const gridIdx = state.gridSessions.findIndex(gs => gs.session === name && (gs.machine || "") === targetMachine);
+    const target = pinnedSessionInspectionTarget(name, targetMachine);
+    const gridIdx = state.gridSessions.findIndex(gs => gs.session === name && (gs.machine || "") === targetMachine
+      && gs.sessionId === target?.sessionId);
     if (!single && gridIdx !== -1) {
       setGridFocus(gridIdx);
       return;
@@ -2866,7 +2868,7 @@ function returnFromProjectPicker(): void {
     return;
   }
   if (state.viewBeforePicker === "terminal") {
-    if (isDesktop() && hasPreservedGrid() && returnToTerminalView()) return;
+    if (isDesktop() && (state.activeDelegationRoot || hasPreservedGrid()) && returnToTerminalView()) return;
     if (state.currentSession) {
       void openSession(state.currentSession, state.currentMachine || undefined);
       return;
@@ -3515,6 +3517,7 @@ async function createSessionWithAgent(cmd: string) {
   createError.classList.remove("visible");
   await pickerLaunch.createSession({ ...selection, autonomous }, cmd, sessionName, {
     created: (session, sessionId) => {
+      if (state.activeDelegationRoot) teardownDelegationWorkspace();
       showTerminalLoading(sessionName || project);
       setState({ currentSession: session, currentMachine: machine });
       // Refresh session list in background so it doesn't block terminal init
@@ -5145,11 +5148,14 @@ interface SessionNavigationTarget {
 }
 
 function renderedSessionNavigationTargets(): SessionNavigationTarget[] {
-  const root = document.querySelector(dashboardOwnsSessionKeys() ? "#session-list" : "#sidebar-session-list");
-  if (!root) return [];
-  return Array.from(root.querySelectorAll<HTMLElement>('[data-action="open-session"]')).flatMap((control) => {
-    const name = control.dataset.session;
-    return name && !control.closest("[hidden]") ? [{ name, machineUrl: control.dataset.machine ?? "" }] : [];
+  // Expanded projects list their sessions; collapsed projects expose their remembered parent.
+  const tree = document.body.classList.contains("tree-active");
+  const root = tree ? "#tree-projects" : dashboardOwnsSessionKeys() ? "#session-list" : "#sidebar-session-list";
+  const selector = tree ? ":is([data-tree=worker],[data-tree=pair],[data-tree=parent]:not(section:has(.tree-row) .tree-folder))" : "[data-action=open-session]";
+  return Array.from(document.querySelectorAll<HTMLElement>(root + " " + selector)).flatMap(control => {
+    const { machine = "", session, id } = control.dataset;
+    const name = tree && id ? onlineSession(machine, id)?.name : session;
+    return name && !control.closest("[hidden]") ? [{ name, machineUrl: machine }] : [];
   });
 }
 
@@ -5198,24 +5204,16 @@ document.addEventListener("keydown", (e) => {
   // Cmd+ArrowUp / Cmd+ArrowDown — previous/next rendered session card.
   if (cardNavigationShortcut && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
     // Projects has its own selection, not the hidden dashboard order.
-    if (document.body.classList.contains("tree-active") || state.currentView === "sessions" && !document.getElementById("session-list").getClientRects().length) return;
+    if (state.currentView === "sessions" && !document.getElementById("session-list").getClientRects().length) return;
     e.preventDefault();
     e.stopPropagation();
-    const renderedTargets = renderedSessionNavigationTargets();
-    const targets = renderedTargets.length > 0
-      ? renderedTargets
-      : state.sessionCardView !== SESSION_CARD_VIEW.ALL || sessionSearchActive()
-        ? []
-        : state.allSessions.map(session => ({ name: session.name, machineUrl: session.machineUrl || "" }));
-    if (targets.length === 0) return;
-    let currentIndex = targets.findIndex(target =>
-      target.name === state.currentSession && target.machineUrl === state.currentMachine);
-    if (currentIndex === -1) currentIndex = e.key === "ArrowDown" ? -1 : targets.length;
-    const nextIndex = e.key === "ArrowDown"
-      ? (currentIndex + 1) % targets.length
-      : (currentIndex - 1 + targets.length) % targets.length;
-    const target = targets[nextIndex];
-    if (target) void openSession(target.name, target.machineUrl || undefined);
+    let targets = renderedSessionNavigationTargets();
+    if (!targets.length && state.sessionCardView === SESSION_CARD_VIEW.ALL && !sessionSearchActive()) targets = state.allSessions;
+    if (!targets.length) return;
+    const index = targets.findIndex(target =>
+      target.name === state.currentSession && (target.machineUrl || "") === state.currentMachine);
+    const target = e.key === "ArrowDown" ? targets[(index + 1) % targets.length] : targets.at(index > 0 ? index - 1 : -1);
+    if (target) void openSession(target.name, target.machineUrl);
     return;
   }
 
@@ -6258,7 +6256,7 @@ initGridDeps({
     destroyTerminal();
     evictParkedSingleTerminals();
   },
-  backToSessions, renderSidebar,
+  backToSessions, renderSidebar, collapseAutoExpandedSidebarImmediately,
   createPtyTerminalController, createConflictOverlay,
   sessionIdFor: (session, machine) => pinnedSessionInspectionTarget(session, machine)?.sessionId ?? null,
   termTarget: () => state.termTarget,
