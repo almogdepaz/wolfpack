@@ -14,6 +14,8 @@ export interface DelegationSessionIdentity {
   readonly wolfpackSessionId?: string;
   readonly wolfpackSessionName?: string;
   readonly agentKind?: string;
+  readonly projectPath?: string;
+  readonly createdAt?: string;
   readonly parentSession?: unknown;
 }
 

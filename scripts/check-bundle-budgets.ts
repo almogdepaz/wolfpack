@@ -22,6 +22,12 @@ export const BUNDLE_BUDGETS: ReadonlyArray<readonly [string, number, number]> = 
   // The Inbox is part of the dashboard shell. Budget both embedded assets.
   ["public/inbox.bundle.js", 24_000, 8_000],
   ["public/inbox.css", 14_000, 3_500],
+  // The project workspace is the default home. It loads after the Inbox, with its own caps.
+  ["public/workspace.bundle.js", 40_000, 15_000],
+  ["public/workspace.css", 14_000, 3_600],
+  // Parent terminal navigation and its responsive rails. No terminal renderer in this module.
+  ["public/tree.bundle.js", 12_000, 4_500],
+  ["public/tree.css", 9_000, 2_500],
   // Only fetched when a session plan is opened; not in the startup shell.
   ["public/plan.bundle.js", 15_000, 5_500],
   // Split renderer + binary stay below the original combined 700000/210000.

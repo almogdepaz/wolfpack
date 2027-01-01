@@ -9,6 +9,7 @@
  * marker bytes typed before the first server was killed.
  */
 import { test, expect } from "@playwright/test";
+import { chooseAllSessions } from "./all-sessions";
 import { mkdtempSync, mkdirSync, realpathSync, rmSync } from "node:fs";
 import { spawn, type ChildProcess } from "node:child_process";
 import { join } from "node:path";
@@ -173,6 +174,7 @@ test("wolfpack restart: broker session survives and prefill restores marker", as
 
   // ── Browser attach #1: type the marker ──
   const ctx1 = await browser.newContext();
+  await chooseAllSessions(ctx1);
   const page1 = await ctx1.newPage();
   let conn1Output = "";
   await page1.routeWebSocket(/\/ws\/pty/, (ws) => {
@@ -225,6 +227,7 @@ test("wolfpack restart: broker session survives and prefill restores marker", as
 
   // ── Browser attach #2: prefill must contain marker ──
   const ctx2 = await browser.newContext();
+  await chooseAllSessions(ctx2);
   const page2 = await ctx2.newPage();
   let conn2Prefill = "";
   await page2.routeWebSocket(/\/ws\/pty/, (ws) => {

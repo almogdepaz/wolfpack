@@ -9,7 +9,8 @@
  * a server disconnect. The client sees onclose → shows "reconnecting…"
  * banner → retries → new WS connects → banner hides.
  */
-import { test, expect, type WebSocketRoute } from "@playwright/test";
+import { expect, type WebSocketRoute } from "@playwright/test";
+import { test } from "./all-sessions";
 import { startTestServer, type TestServer } from "./helpers.ts";
 import { MOBILE_FOREGROUND_PROBE_MS } from "../../src/mobile-foreground.ts";
 

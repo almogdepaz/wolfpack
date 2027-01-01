@@ -1,4 +1,5 @@
-import { test, expect, type Page, type WebSocketRoute } from "@playwright/test";
+import { expect, type Page, type WebSocketRoute } from "@playwright/test";
+import { test } from "./all-sessions";
 import { collapseInitialSessionMenu, gridSessionNames, openProjectPickerFromUi, openSessionFromUi, openSettingsFromUi, startTestServer, toggleSessionGridFromUi, type TestServer } from "./helpers.ts";
 
 let srv: TestServer;
@@ -811,7 +812,9 @@ test("project picker separates known projects, folder opening, and project creat
   await page.goto(srv.baseUrl);
   await openProjectPickerFromUi(page);
 
-  await expect(page.getByText("Projects", { exact: true })).toBeVisible();
+  const picker = page.getByRole("region", { name: "Projects", exact: true });
+  await expect(picker.getByText("Projects", { exact: true })).toBeVisible();
+  await expect(picker.getByRole("searchbox", { name: "Projects" })).toBeVisible();
   await expect(page.locator("#new-project-name")).toHaveAttribute("placeholder", "Filter existing projects");
   await expect(page.locator("#open-folder-action")).toContainText("Open a folder");
   await expect(page.locator("#create-project-action")).toContainText("Create a project");

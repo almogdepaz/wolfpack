@@ -1,4 +1,5 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
+import { test } from "./all-sessions";
 import { collapseInitialSessionMenu, openProjectPickerFromUi, startTestServer, type TestServer } from "./helpers.ts";
 
 const installationId = "2af8af29-c4fe-44f9-8a99-2a0e35952d74";

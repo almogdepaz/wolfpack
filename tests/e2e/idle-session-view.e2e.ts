@@ -1,4 +1,5 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
+import { test } from "./all-sessions";
 import { collapseInitialSessionMenu, startTestServer, type TestServer } from "./helpers.ts";
 
 const PEER_ORIGIN = "https://idle-peer.example.ts.net";

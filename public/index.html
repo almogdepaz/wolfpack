@@ -38,7 +38,11 @@
     <title>Wolfpack — AI agent terminal dashboard</title>
     <link rel="stylesheet" href="/styles.css?v=__WOLFPACK_ASSET_VERSION__" />
     <link rel="stylesheet" href="/inbox.css?v=__WOLFPACK_ASSET_VERSION__" />
+    <link rel="stylesheet" href="/workspace.css?v=__WOLFPACK_ASSET_VERSION__" />
+    <link rel="stylesheet" href="/tree.css?v=__WOLFPACK_ASSET_VERSION__" />
+    <meta name="wolfpack-tree-src" content="/tree.bundle.js?v=__WOLFPACK_ASSET_VERSION__" />
     <meta name="wolfpack-inbox-src" content="/inbox.bundle.js?v=__WOLFPACK_ASSET_VERSION__" />
+    <meta name="wolfpack-workspace-src" content="/workspace.bundle.js?v=__WOLFPACK_ASSET_VERSION__" />
     <meta name="wolfpack-plan-src" content="/plan.bundle.js?v=__WOLFPACK_ASSET_VERSION__" />
     <meta name="wolfpack-wasm-src" content="/ghostty-vt.wasm?v=__WOLFPACK_ASSET_VERSION__" />
     <meta name="wolfpack-ghostty-src" content="/ghostty-web.bundle.js?v=__WOLFPACK_ASSET_VERSION__" />
@@ -73,6 +77,7 @@
           <button id="sidebar-collapse-btn" type="button" title="Pin sidebar" aria-label="Pin sidebar"><span class="pin-icon"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 4 6 6M14 3l7 7-4 1-4 4-1 4-7-7 4-1 4-4 1-4ZM5 19l4-4"/></svg></span></button>
         </div>
       </div>
+      <div id="tree-rail" hidden></div>
       <label class="session-search sidebar-search"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="6"/><path d="m15 15 5 5"/></svg><input id="sidebar-search" type="search" placeholder="Filter sessions" aria-label="Filter sessions"></label>
       <div id="sidebar-session-controls" class="session-chooser-controls" hidden><div id="sidebar-session-filter"></div></div>
       <div id="sidebar-search-status" class="session-search-status" role="status"></div>
@@ -157,6 +162,7 @@
       </div>
       <div id="session-dashboard-controls" class="session-chooser-controls">
         <div class="session-heading"><h1 class="visually-hidden">Inbox</h1><p id="session-summary"></p></div>
+        <button id="inbox-projects" type="button" title="All projects" hidden><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h7l2 2h9v11H3z"/></svg><span>All projects</span></button>
         <button id="inbox-recent" type="button" title="Recent changes" hidden><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><span>Recent changes</span></button>
         <div id="dashboard-session-filter">
           <div class="seg session-card-view-filter" role="group" aria-label="Session view" aria-description="Select a status to filter. Press the selected status again to show all sessions.">
@@ -169,6 +175,64 @@
         <details class="mobile-session-search"><summary aria-label="Search sessions"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="6"/><path d="m15 15 5 5"/></svg></summary><label class="session-search"><input type="search" id="mobile-search" aria-label="Search sessions" placeholder="Search sessions"></label></details>
       </div>
       <div id="dashboard-search-status" class="session-search-status" role="status"></div>
+      <div id="workspace" data-view="loading">
+        <section id="tree-start" class="tree-ui" aria-labelledby="tree-heading" hidden>
+          <div>
+            <div class="ws-title">
+              <h2 id="tree-heading" tabindex="-1">Workspaces</h2>
+              <button type="button" data-action="new-session"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg>New session</button>
+            </div>
+            <nav aria-label="Workspace actions">
+              <button type="button" data-tree="inbox"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 13l4-8h10l4 8v6H3zM3 13h5l2 3h4l2-3h5"/></svg><span>Inbox</span></button>
+              <button type="button" data-act="sessions"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="m6 9 3 3-3 3m6 0h5"/></svg>All sessions</button>
+            </nav>
+            <button id="tree-resume" type="button" hidden>
+              <span id="tree-resume-icon"></span>
+              <span>Resume <span id="tree-resume-name"></span><br><small></small></span>
+              <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-6-6 6 6-6 6"/></svg>
+            </button>
+            <div id="tree-parents" class="tree-list"></div>
+          </div>
+        </section>
+        <nav id="ws-rail" aria-label="Projects">
+          <button type="button" class="tree-return" hidden>Workspaces</button>
+          <div id="ws-nav"></div>
+          <div class="ws-links">
+            <button type="button" data-action="new-session">New session…</button>
+            <button type="button" data-act="sessions" data-k="ws:sessions">All sessions</button>
+            <button type="button" data-act="changes" data-k="ws:changes">Recent changes</button>
+            <button type="button" data-act="keys" data-k="ws:keys" aria-haspopup="dialog">Shortcuts</button>
+          </div>
+        </nav>
+        <section id="ws-main" aria-label="Workspace">
+          <div id="ws-head"></div>
+          <nav id="ws-tabs" aria-label="Project views"></nav>
+          <div id="ws-scroll">
+            <p class="ws-calm ws-loading">Loading projects…</p>
+            <div id="ws-before"></div>
+            <div id="ws-plan" class="ws-plan" hidden></div>
+            <div id="ws-pane"></div>
+            <div id="ws-after"></div>
+          </div>
+        </section>
+        <aside id="ws-side" class="ws-plan" aria-label="Plan" hidden></aside>
+      </div>
+      <dialog id="ws-keys" class="app-dialog" aria-labelledby="ws-keys-title">
+        <h2 id="ws-keys-title">Shortcuts</h2>
+        <label class="settings-toggle"><input type="checkbox" autocomplete="off"> Use single-key shortcuts in projects</label>
+        <dl>
+          <div><dt><kbd>J</kbd> <kbd>K</kbd></dt><dd>Look at the next or previous session. This marks nothing as seen.</dd></div>
+          <div><dt><kbd>N</kbd></dt><dd>Review the next request</dd></div>
+          <div><dt><kbd>O</kbd></dt><dd>Open the terminal of the selected session</dd></div>
+          <div><dt><kbd>P</kbd></dt><dd>Pin or unpin the selected terminal</dd></div>
+          <div><dt><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd></dt><dd>Overview, Terminals, Activity</dd></div>
+          <div><dt><kbd>I</kbd></dt><dd>Inbox</dd></div>
+          <div><dt><kbd>/</kbd></dt><dd>Search sessions</dd></div>
+          <div><dt><kbd>?</kbd></dt><dd>This list</dd></div>
+        </dl>
+        <p>Text fields, dialogs and terminals always keep their own keys.</p>
+        <form method="dialog" class="app-dialog-actions"><button>Close</button></form>
+      </dialog>
       <div id="inbox-layout">
         <div id="session-list" class="list"></div>
         <aside id="inbox-detail" aria-label="Session details" hidden></aside>
@@ -182,17 +246,19 @@
     <div id="projects-view" class="view" role="region" aria-label="Projects" aria-hidden="true" inert>
       <div id="project-picker-main" class="project-picker-panel">
         <button class="picker-cancel-btn">← Cancel</button>
-        <label class="project-search-field" for="new-project-name">
-          <span>Projects</span>
+        <div class="project-search-field">
+          <label for="project-machine">Machine</label>
+          <select id="project-machine" class="project-field"></select>
+          <label for="new-project-name">Projects</label>
           <input
-            id="new-project-name"
+            id="new-project-name" class="project-field"
             type="search"
             placeholder="Filter existing projects"
             autocomplete="off"
             autocorrect="off"
             autocapitalize="off"
           />
-        </label>
+        </div>
         <div id="project-list" class="list"></div>
         <div class="project-picker-actions" aria-label="Other project locations">
           <button id="open-folder-action" class="project-picker-action" type="button">
@@ -223,7 +289,7 @@
         <nav id="directory-browser-breadcrumbs" class="directory-browser-breadcrumbs" aria-label="Folder path"></nav>
         <div id="directory-browser-current" class="directory-browser-current" tabindex="-1"></div>
         <form id="directory-browser-path-form" class="directory-browser-path-form">
-          <label for="directory-browser-path">Path on <span id="directory-browser-path-machine">this machine</span></label>
+          <label for="directory-browser-path">Path on <span id="directory-browser-path-machine" class="project-machine-name">this machine</span></label>
           <div>
             <input
               id="directory-browser-path"
@@ -249,7 +315,7 @@
         <div class="project-flow-header">
           <button id="create-project-back" class="project-flow-back" type="button">← Projects</button>
           <div>
-            <h2 id="create-project-title">Create project on this machine</h2>
+            <h2 id="create-project-title">Create project on <span class="project-machine-name">this machine</span></h2>
             <p>Name the project and choose where Wolfpack should create it.</p>
           </div>
         </div>
@@ -280,6 +346,7 @@
     <div id="agent-view" class="view" role="region" aria-label="Create session" aria-hidden="true" inert>
       <button class="picker-cancel-btn">← Back</button>
       <div class="session-name-block">
+        <div class="session-destination"><span class="project-machine-name"></span> → <strong id="session-project"></strong></div>
         <label class="session-name-label" for="session-name-input">session name</label>
         <input type="text" class="session-name-input" id="session-name-input"
           spellcheck="false" autocomplete="off" autocapitalize="off"
@@ -474,8 +541,17 @@
 
     <!-- Terminal view -->
     <div id="terminal-view" class="view" role="region" aria-label="Terminal" aria-hidden="true" inert>
+      <div id="tree-bar" class="tree-ui" role="group" aria-label="Session workspace" hidden>
+        <button type="button" id="tree-nav" data-tree="projects" aria-controls="tree-working tree-projects">Projects</button>
+        <strong id="tree-title"></strong>
+        <button type="button" id="tree-agents" data-tree="agents" aria-controls="tree-panel">Agents</button>
+        <button type="button" id="tree-plan" data-tree="plan" aria-controls="tree-panel">Plan</button>
+        <button type="button" id="tree-inbox" data-tree="inbox">Inbox</button>
+        <button type="button" id="tree-stop" data-tree="stop" hidden>Stop</button>
+      </div>
       <div id="inbox-bar" role="group" aria-label="Attention">
         <button id="inbox-home" type="button">Inbox <b></b></button>
+        <button id="inbox-project" type="button" title="Back to this project" hidden></button>
         <span id="inbox-now"></span>
         <span id="inbox-plan"></span>
         <button id="inbox-review" type="button" hidden>Review</button>
@@ -541,9 +617,35 @@
         <button id="send-btn" type="button" aria-label="Send message">&#9889;<span class="hold-ring" aria-hidden="true"></span></button>
       </div>
       <div id="msg-preview"></div>
+      <aside id="tree-panel" class="tree-ui" aria-label="Session context" hidden>
+        <div class="tree-panel-head">
+          <strong></strong>
+          <button type="button" data-tree="close" aria-label="Close panel">×</button>
+        </div>
+        <div id="tree-scroll">
+          <div id="tree-progress"></div>
+          <div id="tree-workers" class="tree-list"></div>
+        </div>
+      </aside>
+      <dialog id="tree-switcher" class="tree-ui" aria-label="Switch session">
+        <form method="dialog"><button type="submit" aria-label="Close projects">×</button></form>
+        <section id="tree-working" class="tree-ui tree-list" aria-labelledby="tree-working-title">
+          <details open>
+            <summary><h2 id="tree-working-title">Working now <span></span></h2></summary>
+            <div></div>
+          </details>
+        </section>
+        <nav id="tree-projects" class="tree-ui tree-list" aria-label="Projects and workspaces"></nav>
+      </dialog>
     </div>
 
     </main><!-- /view-container -->
+      <dialog id="tree-requests" class="tree-ui" aria-labelledby="tree-label">
+        <div class="tree-panel-head"><h2 id="tree-label">Inbox</h2>
+          <form method="dialog"><button aria-label="Close Inbox">×</button></form>
+        </div>
+        <div id="tree-questions" class="tree-list"></div>
+      </dialog>
     <div id="mobile-discover-status" class="discover-status" role="status" aria-live="polite" hidden></div>
     <nav id="mobile-tab-bar" aria-label="Main navigation">
       <button type="button" id="mobile-sessions"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="m7 9 3 3-3 3m6 0h4"/></svg>Inbox</button>
@@ -578,6 +680,11 @@
       <footer class="brief-foot"></footer>
     </template>
     <template id="inbox-notes">
+      <p id="note-closed">That session is no longer available.</p>
+      <p id="note-output">Output time unavailable</p>
+      <p id="note-status">Status time not available</p>
+      <p id="note-reopen">Session unavailable. Reopen from Inbox.</p>
+      <p id="note-answered">That request is no longer waiting.</p>
       <p id="note-input">Answer in the terminal. Reviewing is not answering.</p>
       <p id="note-seen">You reviewed this request. The agent is still waiting for an answer in the terminal.</p>
       <p id="note-snapshot">The program did not report its prompt. The screen below is a snapshot, not a verified question. Answer in the terminal.</p>

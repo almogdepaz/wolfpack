@@ -1,4 +1,5 @@
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
+import { test } from "./all-sessions";
 import type { CDPSession, Page, WebSocketRoute } from "@playwright/test";
 import { openSessionFromUi, openSettingsFromUi, startTestServer, terminalTail } from "./helpers.ts";
 import type { TestServer } from "./helpers.ts";

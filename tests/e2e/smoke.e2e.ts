@@ -1,7 +1,8 @@
 /**
  * Smoke test — validates Playwright + test server wiring works.
  */
-import { test, expect } from "@playwright/test";
+import { expect } from "@playwright/test";
+import { test } from "./all-sessions";
 import { startTestServer, type TestServer } from "./helpers.ts";
 
 let srv: TestServer;

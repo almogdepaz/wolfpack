@@ -1,4 +1,5 @@
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
+import { test } from "./all-sessions";
 import type { Locator, Page } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
 import { collapseInitialSessionMenu, openProjectPickerFromUi, openSettingsFromUi, startTestServer } from "./helpers.ts";

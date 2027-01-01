@@ -1,7 +1,8 @@
 import AxeBuilder from "@axe-core/playwright";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
+import { test } from "./all-sessions";
 import { collapseInitialSessionMenu, startTestServer, type TestServer } from "./helpers.ts";
 let server: TestServer;
 test.beforeAll(async () => { server = await startTestServer({ canonicalSessionIds: true }); });

@@ -1,0 +1,125 @@
+/* Tree shares the real session and terminal views. The dock still owns the terminal rectangle. */
+.tree-active, .tree-ui, .tree-return {
+  --tree-border: 1px solid var(--hairline-strong);
+}
+[id^="tree-"][hidden], .tree-return[hidden] { display:none !important }
+[data-page="tree"] #workspace > :not(#tree-start), .tree-active #inbox-bar, [data-home] #inbox-review { display:none }
+.tree-ui, .tree-return {
+  color:var(--text-1); background:var(--bg-surface); font:400 14px/1.45 var(--font-ui); min-width:0; min-height:0;
+}
+#tree-start { grid-area:3 / 1 / 6 / -1; overflow:auto; background:var(--bg-base); flex:1 }
+#tree-start > div { width:min(842px,100%); margin:auto; padding:clamp(18px,5vh,56px) 22px }
+#workspace #tree-start h2 { flex:1; font-size:26px; letter-spacing:-.03em }
+#tree-start section, #tree-start #tree-resume { margin-top:14px; background:var(--bg-surface); border:var(--tree-border); border-radius:12px; overflow:clip }
+#tree-start #tree-resume, .tree-heading, .tree-panel-head, #tree-bar, #tree-start h3 { display:flex; gap:8px; align-items:center; flex:none }
+#tree-start h3 { flex:1; margin:0; padding:11px 16px; font-size:15px; overflow-wrap:anywhere }
+#tree-start h3 small { margin-left:auto; max-width:60% }
+#tree-parents .tree-row button { border-top:var(--line); border-radius:0; padding:10px 16px }
+.tree-row { display:flex }
+.tree-list .tree-row button:first-child { min-width:0; flex:1; gap:6px; padding-inline:5px }
+.tree-list .tree-row button + button { width:32px; padding:0; justify-content:center; color:var(--text-3); font-size:18px }
+.tree-row button:last-child:hover { color:var(--danger) }
+#tree-parents .running, .tree-heading.running { color:var(--accent) }
+#tree-parents button.running { background:var(--accent-tint) }
+#tree-parents span span { font-size:12px }
+#tree-parents span small { margin-left:6px }
+#tree-parents button > small { text-align:right }
+#tree-parents i { display:inline-block; margin-right:6px }
+.tree-ui button:not(.continuation-badge), #workspace .tree-return {
+  display:flex; gap:10px; align-items:center; text-align:left; min-height:36px; padding:5px 10px; border:none; border-radius:6px;
+  font:inherit; color:inherit; background:transparent; cursor:pointer; overflow-wrap:anywhere;
+}
+.tree-list button { width:100% }
+.tree-ui button:not(.continuation-badge):hover, #workspace .tree-return:hover { background:var(--surface-3) }
+.tree-ui button[aria-current], .tree-ui button[aria-expanded="true"] { color:var(--accent); background:var(--accent-tint) }
+#tree-start #tree-resume { padding:10px 16px; font-weight:600; width:100% }
+#tree-resume svg { flex:none; color:var(--accent) }
+#tree-resume span + span { flex:1 }
+.tree-ui .tree-heading .machine-add-btn { width:auto; height:44px; color:var(--accent); font-size:13px; gap:5px }
+.tree-heading .machine-add-label-detail { display:none }
+#workspace .tree-return { flex:none; align-self:start; color:var(--accent); margin:4px 10px }
+.tree-ui .harness-icon { order:-1; width:20px; height:20px; font-size:12px }
+.tree-list button > span:not(.harness-icon) { flex:1; min-width:0 }
+.tree-ui small { color:var(--text-3); font:400 12px/1.4 var(--font-ui); overflow-wrap:anywhere }
+.tree-dot { width:7px; height:7px; flex:none; border-radius:50%; border:1px solid var(--text-3) }
+.tree-dot.green { background:var(--accent); border:none }
+.tree-dot.yellow { background:var(--attn); border:none }
+.tree-dot.red { background:var(--danger); border:none }
+.tree-ui b { color:var(--attn) }
+/* Focusing a control during the slide must not scroll the terminal off the screen. */
+.tree-active #view-container { overflow:clip }
+.tree-active #desktop-sidebar { background:var(--bg-surface); border-right:var(--tree-border) }
+.tree-active #desktop-sidebar > :not(.sidebar-header,#tree-rail) { display:none }
+#tree-rail { flex:1; min-height:0 }
+#tree-rail, #tree-switcher[open] { display:flex; flex-direction:column }
+#tree-working { flex:none; border-bottom:var(--tree-border); padding:0 10px }
+#tree-working summary { cursor:pointer; line-height:44px }
+#tree-working h2 { display:inline; font:600 14px var(--font-ui) }
+#tree-working h2 span { color:var(--text-3) }
+#tree-working details > div { max-height:32dvh; overflow:auto }
+#tree-working span small { display:block }
+#tree-working, #tree-projects { overflow-wrap:anywhere }
+#tree-projects { padding:12px 10px; overflow:auto }
+#tree-projects section { border-left:var(--tree-border); padding:0 0 8px 7px }
+#tree-projects .tree-folder { display:grid; grid-template-columns:auto 1fr; gap:0 8px; text-align:left; font-weight:600; padding-left:7px }
+.tree-folder small { grid-column:2 }
+.tree-folder .ui-icon { width:16px; height:16px }
+#tree-projects .tree-child { padding-left:16px; font-size:13px }
+#tree-projects .tree-child:not([aria-current]) { color:var(--text-2) }
+#tree-projects .tree-actions { border-top:var(--tree-border); justify-content:center; color:var(--accent) }
+#tree-bar { padding:6px 12px; border-bottom:var(--tree-border); background:var(--bg-base); white-space:nowrap }
+#tree-title, .tree-panel-head strong { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+#tree-panel { display:flex; flex-direction:column; border-left:var(--tree-border) }
+.tree-panel-head { padding:6px 12px 6px 18px; min-height:49px; border-bottom:var(--tree-border) }
+.tree-panel-head h2 { margin:0; flex:1; font-size:16px }
+.tree-panel-head button, #tree-switcher form button { width:44px; justify-content:center; font-size:20px }
+#tree-scroll { flex:1; overflow:auto; min-height:0; overflow-wrap:anywhere; overscroll-behavior:contain }
+#tree-progress { padding:18px; border-bottom:var(--tree-border) }
+#tree-progress h2, #tree-workers h3 { font-size:16px; line-height:1.4; margin:0 0 8px }
+#tree-progress p, #tree-workers p { margin:4px 0; color:var(--text-3) }
+#tree-progress .continuation-badge { min-height:34px; padding:4px 10px; margin:8px 0; max-width:100% }
+#tree-workers { padding:16px 10px }
+#tree-workers :is(h3,p) { padding:0 8px }
+#tree-workers [data-tree="review"] { display:grid; color:var(--attn); margin:10px 0; border-top:var(--tree-border); padding-block:14px }
+#tree-workers [data-tree="grid"] { color:var(--accent) }
+.tree-active #desktop-terminal-container { padding:6px }
+.tree-active .sidebar-header { border-bottom:var(--tree-border); min-height:49px }
+.tree-active .sidebar-header button { color:var(--accent) }
+.tree-ui button:focus-visible { outline:2px solid var(--accent); outline-offset:-2px }
+#tree-requests, #tree-switcher { margin:auto; width:min(440px,94vw); max-height:80dvh; padding:0; border:var(--tree-border); border-radius:12px; overflow:auto }
+:is(#tree-switcher,#tree-requests)::backdrop { background:rgba(0,0,0,.65) }
+#tree-switcher form { display:flex; justify-content:end }
+#tree-questions { padding:10px }
+#tree-questions button { display:grid; grid-template-columns:1fr auto; gap:4px; padding:12px; margin:4px 0 }
+#tree-questions button span { grid-column:1/-1; color:var(--text-3) }
+@media (min-width:769px) {
+  .tree-active #terminal-view:has(#tree-panel:not([hidden])) { --tree-width:clamp(275px,24vw,400px); padding-right:var(--tree-width) }
+  #tree-panel { position:absolute; inset:0 0 0 auto; width:var(--tree-width) }
+}
+@media (min-width:769px) and (max-width:1099px) {
+  #tree-panel { max-width:38vw }
+  #tree-bar { gap:2px; padding:5px }
+}
+@media (max-width:768px) {
+  [data-page="tree"] #session-dashboard-controls { position:absolute; z-index:6; top:16px; right:10px; display:block; padding:0 }
+  [data-page="tree"] #dashboard-session-filter { display:none }
+  [data-page="tree"] .mobile-session-search > label { top:60px }
+  #tree-start { padding-bottom:env(safe-area-inset-bottom) }
+  #workspace #tree-start h2 { font-size:21px }
+  #tree-start nav svg { display:none }
+  #tree-start .ws-title button { padding:0 7px; font-size:13px }
+  #tree-start nav button { padding:4px; font-size:13px }
+  #tree-start h3, #tree-parents .tree-row button { padding:9px 10px; gap:6px }
+  #tree-progress .continuation-badge { min-height:44px }
+  .tree-active #tree-panel { min-height:0 }
+  .tree-active > header, .tree-active #kb-accessory { background:var(--bg-base) }
+  .tree-active #back-btn { color:var(--accent) }
+  #tree-start > div { padding:16px 10px }
+  #tree-bar { order:3; padding:2px 4px max(2px,env(safe-area-inset-bottom)); font-size:13px; justify-content:space-around; gap:0; border-top:var(--tree-border); border-bottom:0 }
+  #tree-title { position:absolute; width:1px; clip-path:inset(50%) }
+  #tree-panel { order:2; border:0; border-top:var(--tree-border); flex:0 0 min(34%,330px) }
+  .tree-ui button:not(.continuation-badge), #workspace .tree-return { min-height:44px; padding-inline:7px }
+  #tree-questions button { grid-template-columns:1fr }
+  .tree-panel-head { padding-block:0; min-height:44px }
+  .tree-list .tree-row button + button { width:44px }
+}

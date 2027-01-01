@@ -8,7 +8,7 @@ Open the printed local URL in a browser on the Wolfpack host. Use the verified T
 
 ## 2. start a new session
 
-Select **New session** on the machine where you want to work. In the Inbox, look for the `+` beside the machine name.
+Select **New session**, then choose **Machine**. The list shows projects on that machine. To switch machines, change the selection above the project search field.
 
 ## 3. choose a project
 
@@ -20,7 +20,7 @@ Choose one of the listed projects, or select **Open a folder** to use an existin
 
 ## 4. choose a session name and agent
 
-Retain or edit the proposed session name. Then choose an enabled installed agent. If no coding-agent CLI is available, choose **Shell**; setup enables it as the fallback.
+Check the machine and project above the session name. Retain or edit the proposed session name. Then choose an enabled installed agent. If no coding-agent CLI is available, choose **Shell**; setup enables it as the fallback.
 
 ## 5. run a harmless command or task
 
@@ -36,9 +36,24 @@ In a single terminal, scroll up to read earlier output. Select **↓ Latest** to
 
 ## 6. reopen the same session
 
-Return to the **Inbox**, find the session name you chose, and reopen the same session. The terminal is a broker-owned PTY, so it remains available across browser navigation, browser reconnection, and Wolfpack server upgrades and restarts while that PTY is still running.
+Return to **Workspaces**, find the session name you chose, and reopen the same session. The terminal is a broker-owned PTY, so it remains available across browser navigation, browser reconnection, and Wolfpack server upgrades and restarts while that PTY is still running.
 
 This persistence is bounded: the session does not survive when you explicitly stop or kill it. Do not assume it survives a host reboot or another unsupported host lifecycle event.
+
+## work in live terminals
+
+In **Workspaces**, select **+ New** beside a folder to start a session there without opening an existing terminal. The icons identify the agent for each parent and active worker. A green row means the parent or one of its workers is working. **Working:** lists active workers, even when the parent is idle. The status on the right describes the parent.
+
+Select a parent to open its live terminal. **Resume** offers the last parent you used if it still exists. Loading the page never opens it for you.
+
+- Select a project on the left to return to its last parent. On a phone, tap **Projects**.
+- Select **+ New** beside any project to start a session in that folder on that machine.
+- Use **×** beside a session to close it without opening its terminal. **Stop** in the toolbar ends the focused session. Both ask for confirmation. Check the session and machine before confirming. Linked workers may stop with their parent. The **×** on a grid pane only removes it from view.
+- **Working now** lists active sessions across projects and online machines. Select the heading to hide or show the list. The count stays visible. Select a parent or worker here to open only its live terminal.
+- On desktop, when viewing a parent, select a worker in the project sidebar or **Agents** to open both terminals in a grid. Typing goes to the worker. On a phone, selecting a worker switches to its terminal.
+- On desktop, use **+** beside a session to add it to the grid, or **−** to remove its pane without stopping the session. The project sidebar stays available in the grid.
+- **Open family grid** under **Agents** opens the entire family on desktop. New workers do not automatically open alongside a single terminal.
+- The details panel starts closed. **Plan** shows the selected session’s Plan or its parent’s Plan. Use **Inbox** to review requests.
 
 ## catch up in the Inbox
 
@@ -58,6 +73,21 @@ Subsessions follow the same rule. A family row counts its members by state, for 
 - Choose **Open** to go straight to the terminal and reply. On a phone, **Stop session** is in the review. **Next** shows another request in the review pane. In the terminal, it switches to the named session only when you select it.
 
 Choose **Recent changes** (the clock on a phone) for a timeline of the latest status and output times Wolfpack observed. It is not a complete event log. A gap between timestamps does not show how long an agent worked or waited.
+
+### projects and All sessions
+
+Select a request in search results to review it in its project without opening a terminal. A project is one exact folder on one machine. Subsessions stay with the project of the session that started them, also when they run in another worktree. The same folder name on two machines stays two projects.
+
+- **Overview** shows the open request first, then work in progress and results. If nothing needs you, it says so.
+- **Terminals** shows a read-only screen of the selected session. Pin up to three more to keep them beside it for this visit. These are snapshots, not live terminals. Turn off **Wrap** to see columns in their original spacing and scroll sideways. **Open terminal** and **Open as grid** attach to the real ones.
+- **Activity** lists the latest changes that Wolfpack observed in this project.
+- The Plan of the project is beside its review on a wide screen, and in a **Plan** tab on a smaller one.
+- Looking through projects, tabs and screens never marks an update as seen. Select a request or result in a list, or **Mark as seen** in its review, to do that.
+- On a phone, select **Projects** from the review to see requests, projects and up to five latest results. Open a project for more results. Use Back to return to your place.
+- In a terminal, tap or click the exposed terminal to close the session drawer, review or Full Plan and return focus. This does not answer a question or dismiss a confirmation. A green dot in the drawer means the session is working, not that it is selected.
+- Single-key shortcuts are off until you turn them on under **Shortcuts** on a desktop. They never act while you type.
+
+**All sessions** is the complete list by machine, with its filters and groups. Wolfpack remembers your choice on this device. **All projects** leads back. Search always uses the complete list.
 
 ## 7. optional: reopen from your phone
 

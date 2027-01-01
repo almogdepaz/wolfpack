@@ -1,7 +1,8 @@
 import { writeFile } from "node:fs/promises";
 import { collapseInitialSessionMenu, selectTerminalLayoutFromUi } from "./helpers.ts";
 import { mockLayoutWidget } from "./widget-fixture.ts";
-import { expect, test, type Page, type WebSocketRoute } from "@playwright/test";
+import { expect, type Page, type WebSocketRoute } from "@playwright/test";
+import { test } from "./all-sessions";
 import { openSessionFromUi, startTestServer, type TestServer } from "./helpers.ts";
 import { AGENT_STATUS_STATE } from "../../src/agent-status-contract.ts";
 

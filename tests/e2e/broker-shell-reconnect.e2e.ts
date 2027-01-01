@@ -18,7 +18,8 @@
  *  6. Assert conn-2 prefill (binary frames) contains the prompt path token and
  *     the captured WP_MARK value.
  */
-import { test, expect, type WebSocketRoute } from "@playwright/test";
+import { expect, type WebSocketRoute } from "@playwright/test";
+import { test } from "./all-sessions";
 import { mkdtempSync, mkdirSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";

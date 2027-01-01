@@ -1,4 +1,5 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
+import { test } from "./all-sessions";
 
 import { API_REQUEST_TIMEOUT_MS } from "../../public/fetch-timeout.ts";
 import { openProjectPickerFromUi, startTestServer, type TestServer } from "./helpers.ts";
@@ -246,11 +247,23 @@ test("accepts a pre-breadcrumb response from an older same-major host", async ({
 test("jumps to an absolute server path without client-side path composition", async ({ page }) => {
   const directoryRequests: Array<string | null> = [];
   await routeDirectoryTree(page, directoryRequests);
+  const initial = Promise.withResolvers<void>();
+  await page.route("**/api/directories", async route => {
+    await initial.promise;
+    await route.fallback();
+  });
   await openProjectPicker(page);
 
   await page.getByRole("button", { name: `Open folder on ${MACHINE_NAME}` }).click();
   const browser = folderBrowser(page);
-  await browser.getByLabel(`Path on ${MACHINE_NAME}`).fill(CHILD_DIRECTORY);
+  const path = browser.getByLabel(`Path on ${MACHINE_NAME}`);
+  try {
+    await path.fill(CHILD_DIRECTORY);
+  } finally {
+    initial.resolve();
+  }
+  await expect(browser.locator("#directory-browser-current")).toHaveText(BASE_DIRECTORY);
+  await expect(path).toHaveValue(CHILD_DIRECTORY);
   await browser.getByRole("button", { name: "Go to path" }).click();
 
   await expect(browser.locator("#directory-browser-current")).toHaveText(CHILD_DIRECTORY);

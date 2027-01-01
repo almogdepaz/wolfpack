@@ -15,10 +15,10 @@ describe("actual embedded browser asset budgets", () => {
       expect(gzipSync(bytes, { level: 9 }).byteLength).toBeLessThanOrEqual(gzip);
     });
   }
-  test("only the budgeted shell and Inbox stylesheets ship", () => {
+  test("only the budgeted shell, Inbox and workspace stylesheets ship", () => {
     const styles = [...assets.keys()].filter(file => file.endsWith(".css"));
-    expect(styles).toEqual(["inbox.css", "styles.css"]);
-    for (const file of [...styles, "inbox.bundle.js"]) {
+    expect(styles).toEqual(["inbox.css", "styles.css", "tree.css", "workspace.css"]);
+    for (const file of [...styles, "inbox.bundle.js", "workspace.bundle.js", "tree.bundle.js"]) {
       expect(BUNDLE_BUDGETS.some(([path]) => path === `public/${file}`)).toBeTrue();
     }
   });
@@ -34,9 +34,9 @@ describe("per-asset browser cache versions", () => {
     expect(new Set(Object.values(ASSET_VERSIONS)).size).toBeGreaterThan(2);
   });
 
-  test("the Inbox loads its own versioned module and stylesheet", () => {
+  test("the Inbox and Tree load versioned modules and stylesheets", () => {
     const html = assets.get("index.html")?.content;
-    for (const [file, attribute] of [["inbox.bundle.js", "content"], ["inbox.css", "href"]] as const) {
+    for (const [file, attribute] of [["inbox.bundle.js", "content"], ["inbox.css", "href"], ["tree.bundle.js", "content"], ["tree.css", "href"]] as const) {
       const version = ASSET_VERSIONS[file];
       expect(version).toMatch(/^[0-9a-f]{16}$/);
       expect(html).toContain(`${attribute}="/${file}?v=${version}"`);
@@ -62,7 +62,7 @@ describe("per-asset browser cache versions", () => {
     const serviceWorker = assets.get("sw.js")?.content;
     expect(typeof serviceWorker).toBe("string");
     expect(serviceWorker).toContain(ASSET_VERSION);
-    for (const file of ["styles.css", "app.bundle.js", "inbox.css", "inbox.bundle.js"]) {
+    for (const file of ["styles.css", "app.bundle.js", "inbox.css", "inbox.bundle.js", "tree.css", "tree.bundle.js"]) {
       expect(serviceWorker as string).toContain(`"/${file}?v=${ASSET_VERSIONS[file]}"`);
     }
   });

@@ -1,5 +1,6 @@
 import { writeFile } from 'node:fs/promises';
-import { expect, test, type Locator, type Page } from '@playwright/test';
+import { expect, type Locator, type Page } from '@playwright/test';
+import { chooseAllSessions, test } from './all-sessions';
 import { startTestServer, type TestServer } from './helpers';
 import { mockLayoutWidget } from './widget-fixture';
 import { dockPanel } from './workspace-drag-helpers';
@@ -777,6 +778,7 @@ test('touch contexts pin collapsed desktop tabs and retain the mobile Widgets sc
     const context = await browser.newContext({ hasTouch: true, isMobile: !desktop, viewport: desktop ? { width: 1440, height: 900 } : { width: 390, height: 844 } });
     try {
       const page = await context.newPage();
+      await chooseAllSessions(page);
       await openWidgetFixture(page, ['Widgets']);
       expect(await page.evaluate(() => matchMedia('(hover: none)').matches)).toBe(true);
       if (desktop) {

@@ -1,4 +1,5 @@
-import { test, expect, type Page } from '@playwright/test';
+import { expect, type Page } from '@playwright/test';
+import { test } from './all-sessions';
 import { startTestServer, terminalTail, type TestServer } from './helpers.ts';
 let server: TestServer;
 test.beforeAll(async () => { server = await startTestServer(); });

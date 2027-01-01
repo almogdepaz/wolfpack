@@ -217,7 +217,7 @@ header h1 {
   touch-action: pan-y; /* let browser handle vertical scroll, we handle horizontal */
 }
 /* Focusing the sliding picker must not scroll the whole workspace sideways. */
-#view-container:has(#agent-view.visible) { overflow: clip; }
+#view-container:has(#projects-view.visible, #agent-view.visible) { overflow: clip; }
 #view-container::after {
   content: '';
   position: absolute;
@@ -960,8 +960,11 @@ body.no-animations, body.no-animations * {
 }
 .project-picker-panel[hidden],
 .project-flow-panel[hidden] { display: none; }
+.session-destination { margin-bottom: 12px; overflow-wrap: anywhere; color: var(--text-2); }
 .project-search-field {
   display: grid;
+  grid-template-columns: auto minmax(0,1fr);
+  align-items: center;
   gap: 10px;
   padding: 16px 10px;
   background: var(--bg-surface);
@@ -972,7 +975,7 @@ body.no-animations, body.no-animations * {
   letter-spacing: 0;
   text-transform: none;
 }
-.project-search-field input,
+.project-field,
 .directory-browser-path-form input,
 .create-project-form input {
   width: 100%;
@@ -990,7 +993,7 @@ body.no-animations, body.no-animations * {
   caret-color: var(--accent);
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
-.project-search-field input:focus,
+.project-field:focus,
 .directory-browser-path-form input:focus,
 .create-project-form input:focus {
   border-color: var(--accent);
@@ -2188,13 +2191,6 @@ body:not(:has(#terminal-view.visible)) #workspace-restore,#workspace-restore[hid
   border-radius: 50%;
   flex-shrink: 0;
 }
-.drawer-item .dot.active {
-  background: var(--accent);
-  box-shadow: 0 0 6px var(--accent-dim);
-}
-.drawer-item .dot.inactive {
-  background: var(--text-faint);
-}
 .drawer-item-name {
   font-family: var(--font-mono);
   font-size: 13px;
@@ -2275,7 +2271,7 @@ body:not(:has(#terminal-view.visible)) #workspace-restore,#workspace-restore[hid
     font-size: 18px;
   }
   .project-search-field { gap: 6px; padding: 8px; }
-  .project-search-field input,
+  .project-field,
   .directory-browser-path-form input,
   .create-project-form input { font-size: 13px; }
   .settings-section label {
@@ -2839,7 +2835,7 @@ body:not(:has(#terminal-view.visible)) #workspace-restore,#workspace-restore[hid
   .app-dialog-field input,
   .session-name-input,
   .agent-add-input,
-  .project-search-field input,
+  .project-field,
   .directory-browser-path-form input,
   .create-project-form input { font-size: 16px; }
 }
@@ -2930,6 +2926,39 @@ body > header { height: 52px; min-height: 52px; }
 [data-widget-area=bottom][data-collapsed=true] [role=tab][aria-selected=true]{box-shadow:inset 0 2px var(--accent)}
 @media (prefers-reduced-motion:no-preference) { .st-need i { animation: dot-breathe 2.5s ease-in-out infinite; } }
 #mobile-tab-bar { display: none; }
+
+/* Shared read-only snapshots in the project review and pinned terminal views. */
+.ws-cell, #ws-pane .brief-preview:has(pre) {
+  min-width: 0; overflow: hidden; border: 1px solid var(--hairline-strong); border-radius: 12px; background: var(--surface-1);
+}
+#workspace #ws-pane .brief-preview:has(pre) { display: block; margin-top: 16px; }
+#ws-pane .brief-preview:has(pre) h3 { display: none; }
+.snapshot-bar { display: flex; align-items: center; gap: 8px; padding: 4px 12px; border-block: var(--line); }
+.snapshot-bar p { flex: 1; overflow-wrap: anywhere; }
+.ws-cell pre { max-height: 55dvh; }
+.snapshot-bar .snapshot-wrap { background: none; flex: none; min-height: 34px; padding: 0 9px; color: var(--accent); cursor: pointer; font: 500 13px var(--font-ui); border: 0; border-radius: 7px; }
+.snapshot-bar .snapshot-wrap[aria-pressed=true] { background: var(--accent-tint); }
+.snapshot-wrap:hover { outline: 1px solid var(--accent); }
+.ws-cell pre, #ws-pane .brief-preview pre {
+  margin: 0; padding: 16px; border: 0; border-radius: 0; overflow: auto; background: rgba(0,0,0,.35); color: var(--text-1);
+  font: 14px/1.6 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; touch-action: pan-x pan-y;
+}
+#workspace pre.original, #ws-pane pre.original { white-space: pre; overflow-wrap: normal; }
+#workspace pre:focus-visible { outline-offset: -3px; }
+.snapshot-bar + pre:not(.original) {
+  & .prompt { font: 600 16px/1.5 var(--font-ui); color: var(--text-1); }
+  & .prose { font: 15px/1.55 var(--font-ui); }
+  & .command, & span span { color: var(--accent); }
+  & span .check { color: var(--accent); }
+}
+@media (max-width: 768px) {
+  .snapshot-bar .snapshot-wrap, #workspace .ws-plan .continuation-badge { min-height: 44px; }
+  /* Fit the first snapshot and its actions below the strip, even with an install prompt. */
+  #ws-scroll:has(.ws-cells) { container-type: size; padding-bottom: 0; }
+  .ws-cell { display: flex; flex-direction: column; max-height: max(250px, 100cqh - 64px); }
+  .ws-cell > :not(pre) { flex: none; }
+  .ws-cell pre, #ws-pane .brief-preview pre { font-size: 13px; padding: 12px; }
+}
 .machine-group .card[hidden] { display: none; }
 .session-search-status:not(:empty) { padding: 16px; text-align: center; color: var(--text-2); font-size: 13px; }
 .session-chooser-controls[hidden] + .session-search-status { display: none; }

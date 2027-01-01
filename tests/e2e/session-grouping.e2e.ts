@@ -1,4 +1,5 @@
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
+import { test } from "./all-sessions";
 import AxeBuilder from "@axe-core/playwright";
 import { readFileSync } from "node:fs";
 import { collapseInitialSessionMenu, startTestServer, type TestServer } from "./helpers.ts";

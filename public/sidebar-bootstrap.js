@@ -1,4 +1,6 @@
 (() => {
+  // Before the first paint, so the other home view never flashes. The All sessions choice is remembered.
+  if (localStorage.getItem("wolfpack-home") !== "sessions") document.documentElement.dataset.home = "projects";
   if (window.innerWidth <= 768) return;
   const storedPinned = localStorage.getItem("wolfpack-sidebar-pinned");
   const pinned = storedPinned === null

@@ -114,7 +114,8 @@ export function showAppDialog(options: AppDialogOptions): Promise<AppDialogResul
       if (activeDialog === owner) activeDialog = null;
       releaseOwner();
       resolve(!options.signal?.aborted && dialog.returnValue === "confirm" ? submittedValues : null);
-      if (!options.signal?.aborted) focusReturn?.focus({ preventScroll: true });
+      // The native close event is queued; do not override a newer keyboard selection.
+      if (!options.signal?.aborted && document.activeElement === document.body) focusReturn?.focus({ preventScroll: true });
     };
 
     form.addEventListener("submit", onSubmit);

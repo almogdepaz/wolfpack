@@ -3289,6 +3289,7 @@ describe("POST /api/create", () => {
     const data = await res.json();
     expect(data.ok).toBe(true);
     expect(data.session).toBe("my-app");
+    expect(data.sessionId).toBe("mock:my-app");
     expect(mockBackend.lastCreateArgs?.agentKind).toBe("shell");
   });
 
@@ -3389,7 +3390,7 @@ describe("POST /api/create", () => {
     });
 
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ ok: true, session: "wolf-1-sub-agent" });
+    expect(await res.json()).toEqual({ ok: true, session: "wolf-1-sub-agent", sessionId: "mock:wolf-1-sub-agent" });
   });
 
   test("exposes structured parent identity on the created child", async () => {
@@ -3510,7 +3511,7 @@ describe("POST /api/create", () => {
     const res = await post("/api/create", { projectDir, cmd: "claude" });
 
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ ok: true, session: "browser_workspace" });
+    expect(await res.json()).toEqual({ ok: true, session: "browser_workspace", sessionId: "mock:browser_workspace" });
     expect(mockBackend.lastCreateArgs).toMatchObject({
       name: "browser_workspace",
       cwd: projectDir,
@@ -3545,7 +3546,7 @@ describe("POST /api/create", () => {
     });
 
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ ok: true, session: "fresh-override" });
+    expect(await res.json()).toEqual({ ok: true, session: "fresh-override", sessionId: "mock:fresh-override" });
     expect(mockBackend.lastCreateArgs?.cwd).toBe(join(TEST_DEV_DIR, "fresh-override"));
   });
 

@@ -7,7 +7,8 @@
  * All tests require the desktop viewport (>768px) because grid controls are
  * desktop-only.
  */
-import { test, expect, type Page, type WebSocketRoute } from "@playwright/test";
+import { expect, type Page, type WebSocketRoute } from "@playwright/test";
+import { test } from "./all-sessions";
 import { gridSessionNames, openSessionFromUi, openSettingsFromUi, startTestServer, terminalTail, toggleSessionGridFromUi, type TestServer } from "./helpers.ts";
 import { CLOSE_CODE_DISPLACED, CLOSE_CODE_PREFILL_TIMEOUT, WS_CLOSE_REASONS } from "../../src/ws-constants.ts";
 import { TAKE_CONTROL_FALLBACK_MS } from "../../public/take-control-coordinator.ts";

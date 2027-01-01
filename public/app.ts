@@ -11,7 +11,7 @@ import {
 } from "./app-state";
 
 import {
-  initGridDeps, acknowledgeGridSession,
+  initGridDeps, acknowledgeGridSession, activeGridTerminalSessions,
   isGridActive,
   hasPreservedGrid, clearPreservedGrid, retireGridSessionsForMachine,
   retirePreservedGridSessionsForMachine,
@@ -1074,6 +1074,7 @@ async function refreshTailnetPeers(): Promise<TailnetPeerRefreshResult> {
     if (retainedEntries) renderMachinesList();
     throw error;
   } finally {
+    if (isCurrentGeneration()) updateProjectMachineLabels();
     if (discoveryAbort === owner) discoveryAbort = null;
   }
 }
@@ -1238,7 +1239,7 @@ function fillTemplate(id: string, values: Readonly<Record<string, unknown>>): st
   return document.getElementById(id)!.innerHTML.replace(/\{(\w+)\}/g, (_match, key: string) => escAttr(values[key]));
 }
 
-async function importBundle<T>(name: "plan" | "inbox"): Promise<T> {
+async function importBundle<T>(name: "plan" | "inbox" | "workspace" | "tree"): Promise<T> {
   const src = document.querySelector<HTMLMetaElement>(`meta[name="wolfpack-${name}-src"]`)?.content;
   if (!src || !new RegExp(`^/${name}\\.bundle\\.js\\?v=[a-f0-9]{16}$`).test(src)) throw new Error(`Missing ${name} bundle`);
   return import(src);
@@ -1256,7 +1257,7 @@ document.addEventListener("click", async event => {
   if (!invoker || planOpen) return;
   event.stopPropagation();
   planOpen = true;
-  const surface = invoker.closest("#inbox-dialog, #inbox-detail, #inbox-plan, #session-list, #sidebar-session-list, #drawer-list");
+  const surface = invoker.closest("#inbox-dialog, #inbox-detail, #inbox-plan, #tree-progress, #workspace, #session-list, #sidebar-session-list, #drawer-list");
   const { machine, sessionId, continuationRecords } = invoker.dataset;
   // WebKit pointer clicks don't focus buttons. The terminal bar deliberately keeps terminal focus.
   const bar = surface?.id === "inbox-plan";
@@ -1301,7 +1302,8 @@ document.addEventListener("click", async event => {
   } finally {
     refreshOpenPlan = undefined;
     planOpen = false;
-    restore?.();
+    // A backdrop press already returned focus to the terminal.
+    if (!document.activeElement?.closest("#workspace-terminal-region")) restore?.();
   }
 });
 
@@ -1322,16 +1324,16 @@ function inspectSession(session: string, sessionId: string, machine: string | un
 
 function organizationMoveOptions(sourceId: string, machine: string, invoker: HTMLElement): OrganizationEditorOptions | null {
   const findGroup = () => sessionGroup(machine);
-  const findSource = () => findGroup()?.sessions.find(candidate => sessionIdentityId(candidate) === sourceId);
+  const findSource = () => onlineSession(machine, sourceId);
   const findRoot = () => { const source = findSource(); return source ? sessionGroupRoot(findGroup()!.sessions, source) : null; };
   const source = findSource();
   const session = findRoot();
   const sessionId = session && sessionIdentityId(session);
   const origin = resolveReadyMachineOrigin(machine);
-  if (!source || !SESSION_ORGANIZATION_ID.test(sourceId) || !sessionId || !SESSION_ORGANIZATION_ID.test(sessionId) || !isSessionOrganization(session?.organization) || !findGroup()?.online) return null;
+  if (!source || !SESSION_ORGANIZATION_ID.test(sourceId) || !sessionId || !SESSION_ORGANIZATION_ID.test(sessionId) || !isSessionOrganization(session?.organization)) return null;
   const isCurrent = () => {
     const root = findRoot();
-    return Boolean(findGroup()?.online && root && sessionIdentityId(root) === sessionId && isSessionOrganization(root.organization)
+    return Boolean(root && sessionIdentityId(root) === sessionId && isSessionOrganization(root.organization)
       && (!machine || resolveReadyMachineOrigin(machine) === origin && origin !== undefined));
   };
   const request = async (opts?: RequestInit): Promise<SessionOrganization> => {
@@ -1379,8 +1381,7 @@ function organizationHtml(session: DelegationSessionLike, machine: string): stri
 }
 
 function pinnedSessionInspectionTarget(session: string, machine: string): SessionInspectorTarget | null {
-  const group = sessionGroup(machine);
-  const selected = group?.sessions.find(candidate => candidate.name === session);
+  const selected = sessionGroup(machine)?.sessions.find(candidate => candidate.name === session);
   const sessionId = selected && sessionIdentityId(selected);
   return sessionId ? { session, sessionId, machine } : null;
 }
@@ -1417,9 +1418,10 @@ function teardownTerminalForViewChange(previousView: string, nextView: string): 
   // The pool serves terminal-to-terminal switches only.
   evictParkedSingleTerminals();
   if (state.activeDelegationRoot) {
-    destroyTerminal(nextView === "settings");
-    // Preserve the existing Settings return priority for a suspended manual grid.
-    if (nextView === "settings" && !hasPreservedGrid()) suspendDelegationGridTerminals();
+    const suspend = nextView === "settings" || isPickerView(nextView);
+    destroyTerminal(suspend);
+    // Keep the family and focus, not background terminal viewers.
+    if (suspend && !hasPreservedGrid()) suspendDelegationGridTerminals();
     else teardownDelegationWorkspace();
     if (isGridActive()) suspendGridMode();
   } else if (isGridActive()) {
@@ -1513,23 +1515,23 @@ function expandSessionDashboard(): void {
   setSidebarCollapsedImmediately(true);
 }
 
+function collapseSessionDashboard(): void {
+  if (!state.sessionsExpanded) return;
+  state.sessionsExpanded = false;
+  document.body.classList.remove("sessions-expanded");
+  document.getElementById("sidebar-expand-btn")?.classList.remove("active");
+  // Settle the terminal width before mounting Ghostty. Animating the pinned
+  // sidebar here makes the initial attach use an obsolete column count.
+  if (state.sidebarPinned) setSidebarCollapsedImmediately(false);
+}
+
 function applyDesktopViewNavigation(viewName: string): void {
   // With no focused workspace, Sessions is the full menu, not a sidebar beside a blank Main.
   if (viewName === "sessions" && !state.currentSession && !hasPreservedGrid()) {
     expandSessionDashboard();
   }
   // Exit expanded sessions mode when navigating away from sessions.
-  if (viewName !== "sessions" && state.sessionsExpanded) {
-    state.sessionsExpanded = false;
-    document.body.classList.remove("sessions-expanded");
-    const expandBtn = document.getElementById("sidebar-expand-btn");
-    if (expandBtn) expandBtn.classList.remove("active");
-    // Restore sidebar based on pin state.
-    if (state.sidebarPinned) {
-      const sidebar = document.getElementById("desktop-sidebar");
-      if (sidebar) { sidebar.classList.remove("collapsed"); state.sidebarCollapsed = false; }
-    }
-  }
+  if (viewName !== "sessions") collapseSessionDashboard();
   const settingsBackBtn = document.getElementById("settings-back-btn");
   if (settingsBackBtn) settingsBackBtn.style.display = viewName === "settings" ? "block" : "none";
   if (viewName === "settings") {
@@ -1571,10 +1573,7 @@ function applyMobileViewNavigation(viewName: string): void {
     gear.style.display = "";
     title.textContent = "Wolfpack";
   } else if (viewName === "projects") {
-    back.style.display = "block";
-    back.onclick = () => { returnFromProjectPicker(); };
     gear.style.display = "none";
-    title.textContent = "select project";
     syncProjectPickerMobileHeader();
   } else if (viewName === "agent") {
     back.style.display = "block";
@@ -1594,18 +1593,21 @@ function applyMobileViewNavigation(viewName: string): void {
     back.onclick = backToSessions;
     gear.style.display = "none";
     title.style.display = "none";
-    loadSessionSwitcher();
+    renderDrawerList();
     chip.style.display = "flex";
     headerCenter.style.transform = "";
-    const machineLabel = document.getElementById("header-machine-label");
-    if (getWorkspaceMachines().length > 0) {
-      const machineName = state.currentMachine
-        ? (getWorkspaceMachines().find(machine => machine.url === state.currentMachine)?.name || "remote")
-        : (state.selfName || "local");
-      machineLabel.textContent = machineName;
-      machineLabel.style.display = "block";
-    }
+    updateHeaderMachine();
   }
+}
+
+function updateHeaderMachine(): void {
+  const label = document.getElementById("header-machine-label");
+  const machines = getWorkspaceMachines();
+  if (!machines.length) { label.style.display = "none"; return; }
+  label.textContent = state.currentMachine
+    ? (machines.find(machine => machine.url === state.currentMachine)?.name || "remote")
+    : (state.selfName || "local");
+  label.style.display = "block";
 }
 
 // One history entry per Inbox → terminal visit, not per switch. Never replay a terminal on Forward.
@@ -1667,7 +1669,7 @@ function showView(name: string, skipAnimation?: boolean, refreshSessions = true)
 
 /** Only acknowledge the observed machine, UUID and transition, never a reused display name. */
 async function acknowledgeRuntimeState(sessionId: string, machine = ""): Promise<void> {
-  const session = sessionGroup(machine)?.sessions.find(candidate => sessionIdentityId(candidate) === sessionId);
+  const session = onlineSession(machine, sessionId);
   const transitionSequence = session?.runtimeState?.transitionSequence;
   if (!session?.runtimeState?.unseen || !Number.isInteger(transitionSequence) || transitionSequence < 1) return;
   try {
@@ -1889,7 +1891,7 @@ function renderSessionListFromState(): void {
 // Use one machine scope for the Inbox families and the remaining inventory.
 function sessionChooserHtml(surface: MachineGroupSurface, groups: typeof state.lastSessionGroups): string {
   const multiMachine = groups.some(group => group.machine.url);
-  const local = state.lastSessionGroups.find(group => group.machine.url === "");
+  const local = sessionGroup();
   const shown = multiMachine ? groups : local ? [local] : [];
   const inventory = shown.map((group, index) => renderMachineGroupHtml(group, multiMachine, surface, index)).join("");
   return surface === "main" ? renderAttentionHtml(shown) + inventory : inventory;
@@ -2452,7 +2454,7 @@ function reconcileMachineSessionGroups(): void {
   state.lastSessionGroups = state.lastSessionGroups.filter(group => !group.machine.url || byIdentity.has(group.machine.url));
   for (const peer of peers) {
     if (peer.status === "ready") continue;
-    const previous = state.lastSessionGroups.find(group => group.machine.url === peer.identity);
+    const previous = sessionGroup(peer.identity);
     const group = {
       machine: { url: peer.identity, name: peer.displayName, version: peer.version || "" },
       sessions: [], online: false, pending: false,
@@ -2522,7 +2524,7 @@ function refreshMachineSessions(machineIdentity: string, force = false): Promise
       if (!meta) return;
       const group = await fetchMachine(machineIdentity, meta, current, controller.signal);
       if (current()) {
-        const previous = state.lastSessionGroups.find(candidate => candidate.machine.url === machineIdentity);
+        const previous = sessionGroup(machineIdentity);
         const updated = { ...group, lastSuccessAt: group.online ? Date.now() : previous?.lastSuccessAt,
           staleSince: group.online ? undefined : previous?.staleSince ?? Date.now() };
         state.lastSessionGroups = [...state.lastSessionGroups.filter(candidate => candidate.machine.url !== machineIdentity), updated];
@@ -2555,7 +2557,7 @@ function loadSessions(force = false): Promise<void> {
   if (document.visibilityState !== "visible") return Promise.resolve();
   state.loadSessionsEpoch++;
   const machines = ["", ...getWorkspaceMachines().map(machine => machine.url)];
-  if (!state.lastSessionGroups.some(group => !group.machine.url)) {
+  if (!sessionGroup()) {
     state.lastSessionGroups.unshift({
       machine: { url: "", name: state.selfName || "this machine", version: state.selfVersion },
       sessions: [], online: false, pending: true,
@@ -2571,7 +2573,7 @@ function loadSessions(force = false): Promise<void> {
 
 function onlineSession(machine: string, id: string) {
   const group = sessionGroup(machine);
-  return group?.online && group.sessions.find(session => sessionIdentityId(session) === id);
+  return group?.online ? group.sessions.find(session => sessionIdentityId(session) === id) : undefined;
 }
 
 async function openSessionFromNotificationRoute(expectedLoadEpoch: number): Promise<void> {
@@ -2599,13 +2601,13 @@ async function openSessionFromNotificationRoute(expectedLoadEpoch: number): Prom
 async function retryMachine(machineIdentity: string, event?: Event): Promise<void> {
   event?.stopPropagation();
   try {
-    const previous = state.lastSessionGroups.find(candidate => candidate.machine.url === machineIdentity);
+    const previous = sessionGroup(machineIdentity);
     if (previous?.failure !== "auth" || (machineIdentity && !resolveReadyMachineOrigin(machineIdentity))) {
       await tailnetDiscoveryAutoRefresh.requestRefresh();
     }
     const origin = resolveReadyMachineOrigin(machineIdentity);
     if (machineIdentity && !origin) return;
-    const group = state.lastSessionGroups.find(candidate => candidate.machine.url === machineIdentity);
+    const group = sessionGroup(machineIdentity);
     if (group?.failure === "auth") {
       interactiveMachineAuth.get(machineIdentity)?.abort();
       const owner = new AbortController();
@@ -2677,8 +2679,7 @@ function setSidebarCollapsedImmediately(collapsed: boolean): void {
   const sidebar = document.getElementById("desktop-sidebar");
   if (!sidebar) return;
   sidebar.style.transition = "none";
-  if (collapsed) sidebar.classList.add("collapsed");
-  else sidebar.classList.remove("collapsed");
+  sidebar.classList.toggle("collapsed", collapsed);
   void sidebar.offsetHeight;
   sidebar.style.transition = "";
   state.sidebarCollapsed = collapsed;
@@ -2694,23 +2695,24 @@ function collapseAutoExpandedSidebarImmediately(): void {
   }
 }
 
-async function openSession(name, machineUrl) {
+function terminalMachineReady(machine: string): boolean {
+  if (!machine || resolveReadyMachineOrigin(machine)) return true;
+  singleTerminalPool.evictMachine(machine);
+  return false;
+}
+
+async function openSession(name, machineUrl, familyGrid = !document.documentElement.dataset.home, single = false) {
   const targetMachine = machineUrl || "";
-  if (targetMachine && !resolveReadyMachineOrigin(targetMachine)) {
-    singleTerminalPool.evictMachine(targetMachine);
-    await showMachineUnavailable();
-    return;
-  }
+  if (!terminalMachineReady(targetMachine)) return showMachineUnavailable();
   if (isDesktop()) {
     revealWorkspaceTerminals();
-    const delegation = delegationWorkspaceContext(name, targetMachine);
+    const delegation = familyGrid && delegationWorkspaceContext(name, targetMachine);
     if (delegation) {
       if (delegation.root.name === name) openDelegationGrid(name, targetMachine);
       else focusDelegationSession(name, targetMachine);
       return;
     }
   }
-  const inspectionTarget = pinnedSessionInspectionTarget(name, targetMachine);
   const trace = __wfTraceStart(name, targetMachine, { mode: "single" });
   __wfTraceEvent(trace, "openSession.start");
   if (state.activeDelegationRoot) {
@@ -2719,28 +2721,22 @@ async function openSession(name, machineUrl) {
   }
   if (state.currentView !== "terminal" && hasPreservedGrid()) clearPreservedGrid();
   // Exit expanded sessions mode when opening a session
-  if (state.sessionsExpanded) {
-    state.sessionsExpanded = false;
-    document.body.classList.remove("sessions-expanded");
-    const expandBtn = document.getElementById("sidebar-expand-btn");
-    if (expandBtn) expandBtn.classList.remove("active");
-    // Settle the terminal-width layout before mounting Ghostty. Animating the
-    // pinned sidebar here makes the initial attach use an obsolete column count.
-    if (state.sidebarPinned) setSidebarCollapsedImmediately(false);
-  }
+  collapseSessionDashboard();
   // On desktop with grid active, clicking a card focuses or exits grid
   if (isDesktop() && isGridActive()) {
-    const gridIdx = state.gridSessions.findIndex(gs => gs.session === name && (gs.machine || "") === (machineUrl || ""));
-    if (gridIdx !== -1) {
+    const target = pinnedSessionInspectionTarget(name, targetMachine);
+    const gridIdx = state.gridSessions.findIndex(gs => gs.session === name && (gs.machine || "") === targetMachine
+      && gs.sessionId === target?.sessionId);
+    if (!single && gridIdx !== -1) {
       setGridFocus(gridIdx);
       return;
     }
-    // Not in grid — exit grid mode and open normally
-    exitGridMode();
+    // Explicit single selection must not also attach the first pane during teardown.
+    exitGridMode(true);
   }
   // On desktop, if already in terminal view, do a session switch
   if (isDesktop() && state.currentView === "terminal" && state.currentSession) {
-    const switching = name !== state.currentSession || (machineUrl || "") !== state.currentMachine;
+    const switching = name !== state.currentSession || targetMachine !== state.currentMachine;
     if (switching && !singleTerminalPool.has(singleTerminalKey(name, targetMachine))) {
       hideTerminalCanvasForTeardown();
     }
@@ -2754,8 +2750,8 @@ async function openSession(name, machineUrl) {
     return;
   }
   destroyTerminal();
-  state.termTarget = inspectionTarget;
-  setState({ currentSession: name, currentMachine: machineUrl || "" });
+  state.termTarget = pinnedSessionInspectionTarget(name, targetMachine);
+  setState({ currentSession: name, currentMachine: targetMachine });
   document.dispatchEvent(new Event("wolfpack-extension-scope-change"));
   recordRecent(state.currentMachine, name);
   wpMetrics.reset();
@@ -2804,7 +2800,7 @@ function pickerMenuCards(view: "projects" | "agent"): HTMLElement[] {
 }
 
 function handlePickerKeyboardNavigation(event: KeyboardEvent): void {
-  if (!isDesktop() || event.altKey || event.ctrlKey || event.metaKey) return;
+  if (!isDesktop() || event.altKey || event.ctrlKey || event.metaKey || event.target === machinePicker) return;
   const view = state.currentView === "projects" || state.currentView === "agent"
     ? state.currentView
     : null;
@@ -2839,8 +2835,7 @@ function projectRecentStore(): Record<string, unknown> {
     : {};
 }
 
-function loadProjectRecents(): readonly string[] {
-  const stored = projectRecentStore();
+function loadProjectRecents(stored = projectRecentStore()): readonly string[] {
   const recents = stored[state.projectMachine || "local"];
   return Array.isArray(recents) ? recents.filter((project): project is string => typeof project === "string") : [];
 }
@@ -2848,19 +2843,18 @@ function loadProjectRecents(): readonly string[] {
 function recordProjectRecent(project: string): void {
   const stored = projectRecentStore();
   const machine = state.projectMachine || "local";
-  const current = Array.isArray(stored[machine])
-    ? (stored[machine] as unknown[]).filter((value): value is string => typeof value === "string")
-    : [];
-  stored[machine] = [project, ...current.filter((value) => value !== project)].slice(0, MAX_VISIBLE_PROJECTS);
+  stored[machine] = [project, ...loadProjectRecents(stored).filter(value => value !== project)].slice(0, MAX_VISIBLE_PROJECTS);
   try { localStorage.setItem(PROJECT_RECENTS_STORAGE_KEY, JSON.stringify(stored)); }
   catch { /* recent ranking remains optional when storage is unavailable */ }
 }
 
-function renderProjectNames(projects: readonly string[]): void {
+function renderProjectNames(): void {
+  if (!projectNames) return;
+  const projects = rankProjectNames(projectNames, newProjectNameInput.value, loadProjectRecents(), MAX_VISIBLE_PROJECTS);
   resetPickerKeyboardSelection();
   const list = document.getElementById("project-list");
   if (!projects.length) {
-    list.innerHTML = '<div class="empty">No matching projects</div>';
+    list.innerHTML = projectNames.length ? '<div class="empty">No matching projects</div>' : '<div class="empty">No projects found</div>';
     return;
   }
   list.innerHTML = projects.map(name => fillTemplate("picker-card", {
@@ -2874,7 +2868,7 @@ function returnFromProjectPicker(): void {
     return;
   }
   if (state.viewBeforePicker === "terminal") {
-    if (isDesktop() && hasPreservedGrid() && returnToTerminalView()) return;
+    if (isDesktop() && (state.activeDelegationRoot || hasPreservedGrid()) && returnToTerminalView()) return;
     if (state.currentSession) {
       void openSession(state.currentSession, state.currentMachine || undefined);
       return;
@@ -2883,8 +2877,7 @@ function returnFromProjectPicker(): void {
   showView(state.viewBeforePicker || "sessions");
 }
 
-async function showProjectPicker(machineUrl?: string): Promise<void> {
-  const machine = machineUrl || "";
+async function showProjectPicker(machine = ""): Promise<void> {
   state.projectMachine = machine;
   // A new picker replaces rather than nests the previous machine's form,
   // including when that form was suspended behind Settings.
@@ -2892,19 +2885,12 @@ async function showProjectPicker(machineUrl?: string): Promise<void> {
     setState({ viewBeforeSettings: state.viewBeforePicker });
   }
   if (!isPickerView(state.currentView)) setState({ viewBeforePicker: state.currentView });
-  showView("projects");
+  if (state.currentView !== "projects") showView("projects");
   resetPickerKeyboardSelection();
-  const projectNameInput = document.getElementById("new-project-name") as HTMLInputElement;
-  const directoryInput = document.getElementById("directory-browser-path") as HTMLInputElement;
-  const createProjectInput = document.getElementById("new-project-create-name") as HTMLInputElement;
-  state.selectedProjectDir = "";
-  state.newProjectParent = "";
-  projectNameInput.value = "";
-  directoryInput.value = "";
-  createProjectInput.value = "";
+  state.selectedProjectDir = state.newProjectParent = "";
+  newProjectNameInput.value = directoryPath.value = createProjectName.value = "";
   showProjectPickerPanel("projects");
-  updateProjectMachineLabels();
-  projectNameInput.focus({ preventScroll: true });
+  if (document.activeElement !== machinePicker) newProjectNameInput.focus({ preventScroll: true });
   const list = document.getElementById("project-list");
   projectNames = null;
   list.innerHTML = '<div class="empty">Loading...</div>';
@@ -2912,11 +2898,7 @@ async function showProjectPicker(machineUrl?: string): Promise<void> {
   await pickerLaunch.loadProjects(machine, {
     loaded: projects => {
       projectNames = projects;
-      if (!projectNames.length) {
-        list.innerHTML = '<div class="empty">No projects in ~/Dev</div>';
-        return;
-      }
-      renderProjectNames(rankProjectNames(projectNames, "", loadProjectRecents(), MAX_VISIBLE_PROJECTS));
+      renderProjectNames();
     },
     failed: () => { list.innerHTML = '<div class="empty">Failed to load projects</div>'; },
   });
@@ -2930,29 +2912,33 @@ let directoryBrowserPurpose: DirectoryBrowserPurpose = "open";
 let directoryBrowserSelection: DirectoryBrowseResponse | null = null;
 let directoryBrowserFocusReturn: HTMLElement | null = null;
 
-function projectMachineName(): string {
-  if (!state.projectMachine) return state.selfName || "this machine";
-  return getWorkspaceMachines().find(machine => machine.url === state.projectMachine)?.name || "remote machine";
-}
+const machinePicker = document.getElementById("project-machine") as HTMLSelectElement;
+const directoryPath = document.getElementById("directory-browser-path") as HTMLInputElement;
+const directoryList = document.getElementById("directory-browser-list");
+const directoryCurrent = document.getElementById("directory-browser-current");
+const directorySelect = document.getElementById("directory-browser-select") as HTMLButtonElement;
+const directoryError = document.getElementById("directory-browser-error");
+const createProjectName = document.getElementById("new-project-create-name") as HTMLInputElement;
 
 function updateProjectMachineLabels(): void {
-  const machineName = projectMachineName();
-  document.querySelectorAll<HTMLElement>(".project-machine-name")
-    .forEach(element => { element.textContent = machineName; });
-  document.getElementById("open-folder-action")
-    ?.setAttribute("aria-label", `Open folder on ${machineName}`);
-  document.getElementById("create-project-action")
-    ?.setAttribute("aria-label", `Create project on ${machineName}`);
-  const pathMachine = document.getElementById("directory-browser-path-machine");
-  if (pathMachine) pathMachine.textContent = machineName;
-  const directoryTitle = document.getElementById("directory-browser-title");
-  if (directoryTitle) {
-    directoryTitle.textContent = directoryBrowserPurpose === "open"
-      ? `Choose folder on ${machineName}`
-      : `Choose a parent folder on ${machineName}`;
+  const machine = state.projectMachine;
+  const choices = [{ url: "", name: state.selfName || "this machine" }, ...getWorkspaceMachines()];
+  const options = choices.map(({ url, name }) => {
+    const origin = url && choices.some(other => other.url !== url && other.name === name) && resolveReadyMachineOrigin(url);
+    return new Option(origin ? name + " · " + new URL(origin).hostname : name, url);
+  });
+  // A lost selection must never silently become local.
+  if (machine && !resolveReadyMachineOrigin(machine)) options.push(new Option("Machine unavailable", machine));
+  if (machinePicker.length !== options.length || options.some((option, i) => !option.isEqualNode(machinePicker.options[i]))) {
+    machinePicker.replaceChildren(...options);
   }
-  const createTitle = document.getElementById("create-project-title");
-  if (createTitle) createTitle.textContent = `Create project on ${machineName}`;
+  machinePicker.value = machine;
+  const machineName = machinePicker.selectedOptions[0].textContent;
+  document.querySelectorAll(".project-machine-name").forEach(element => { element.textContent = machineName; });
+  document.getElementById("open-folder-action").setAttribute("aria-label", `Open folder on ${machineName}`);
+  document.getElementById("create-project-action").setAttribute("aria-label", `Create project on ${machineName}`);
+  document.getElementById("directory-browser-title").textContent =
+    `Choose ${directoryBrowserPurpose === "open" ? "" : "a parent "}folder on ${machineName}`;
 }
 
 function showProjectPickerPanel(panel: ProjectPickerPanel, focusTarget?: HTMLElement | null): void {
@@ -2979,16 +2965,18 @@ function syncProjectPickerMobileHeader(): void {
   back.style.display = "block";
   if (projectPickerPanel === "projects") {
     back.textContent = "← Back";
-    back.onclick = () => { returnFromProjectPicker(); };
+    back.onclick = returnFromProjectPicker;
     title.style.display = "";
-    title.textContent = "select project";
+    title.textContent = "New session";
     return;
   }
   back.textContent = "← Projects";
   title.style.display = "none";
-  back.onclick = projectPickerPanel === "directory"
-    ? () => { returnFromDirectoryBrowser(); }
-    : () => { showProjectPickerPanel("projects", document.getElementById("create-project-action")); };
+  back.onclick = projectPickerPanel === "directory" ? returnFromDirectoryBrowser : returnFromCreateProject;
+}
+
+function returnFromCreateProject(): void {
+  showProjectPickerPanel("projects", document.getElementById("create-project-action"));
 }
 
 function showCreateProjectPanel(focusTarget?: HTMLElement | null): void {
@@ -2999,7 +2987,7 @@ function showCreateProjectPanel(focusTarget?: HTMLElement | null): void {
 }
 
 function updateCreateProjectPreview(): void {
-  const name = (document.getElementById("new-project-create-name") as HTMLInputElement).value.trim();
+  const name = createProjectName.value.trim();
   const preview = document.getElementById("directory-create-preview");
   if (!preview) return;
   preview.textContent = name
@@ -3034,51 +3022,44 @@ function currentDirectoryName(selection: DirectoryBrowseResponse): string {
 
 function setDirectoryBrowserSelection(selection: DirectoryBrowseResponse | null): void {
   directoryBrowserSelection = selection;
-  const current = document.getElementById("directory-browser-current");
   const breadcrumbs = document.getElementById("directory-browser-breadcrumbs");
-  const list = document.getElementById("directory-browser-list");
-  const select = document.getElementById("directory-browser-select") as HTMLButtonElement;
   const selectionLabel = document.getElementById("directory-browser-selection-label");
-  const pathInput = document.getElementById("directory-browser-path") as HTMLInputElement;
-  current.textContent = selection?.current ?? "";
+  directoryCurrent.textContent = selectionLabel.textContent = selection?.current ?? "";
   breadcrumbs.replaceChildren();
-  list.replaceChildren();
-  select.disabled = !selection;
-  selectionLabel.textContent = selection?.current ?? "";
+  directoryList.replaceChildren();
+  directorySelect.disabled = !selection;
   if (!selection) return;
 
-  pathInput.value = selection.current;
   const directoryName = currentDirectoryName(selection);
-  select.textContent = directoryBrowserPurpose === "open" ? `Open “${directoryName}”` : "Use this folder";
-  select.setAttribute(
+  directorySelect.textContent = directoryBrowserPurpose === "open" ? `Open “${directoryName}”` : "Use this folder";
+  directorySelect.setAttribute(
     "aria-label",
     directoryBrowserPurpose === "open"
       ? `Open ${directoryName} folder`
       : `Use ${directoryName} as parent`,
   );
 
-  for (const breadcrumb of directoryBrowseBreadcrumbs(selection)) {
+  function folderButton(entry: DirectoryBrowseEntry): HTMLButtonElement {
     const button = document.createElement("button");
     button.type = "button";
+    button.onclick = event => { void loadDirectoryBrowser(entry.path, event.detail === 0); };
+    return button;
+  }
+
+  for (const breadcrumb of directoryBrowseBreadcrumbs(selection)) {
+    const button = folderButton(breadcrumb);
     button.textContent = breadcrumb.name;
     button.disabled = breadcrumb.path === selection.current;
     if (button.disabled) button.setAttribute("aria-current", "location");
-    button.addEventListener("click", (event) => {
-      void loadDirectoryBrowser(breadcrumb.path, event.detail === 0);
-    });
     breadcrumbs.append(button);
   }
 
   if (!selection.directories.length) {
-    const empty = document.createElement("div");
-    empty.className = "empty";
-    empty.textContent = "No child folders";
-    list.append(empty);
+    directoryList.innerHTML = '<div class="empty">No child folders</div>';
     return;
   }
   for (const directory of selection.directories) {
-    const button = document.createElement("button");
-    button.type = "button";
+    const button = folderButton(directory);
     button.className = "directory-browser-entry";
     button.setAttribute("aria-label", `Open ${directory.name}`);
     const icon = document.createElement("span");
@@ -3088,10 +3069,7 @@ function setDirectoryBrowserSelection(selection: DirectoryBrowseResponse | null)
     const name = document.createElement("span");
     name.textContent = directory.name;
     button.append(icon, name);
-    button.addEventListener("click", (event) => {
-      void loadDirectoryBrowser(directory.path, event.detail === 0);
-    });
-    list.append(button);
+    directoryList.append(button);
   }
 }
 
@@ -3103,7 +3081,7 @@ function directoryBrowseErrorCode(error: unknown): string | undefined {
 }
 
 function directoryBrowseErrorMessage(error: unknown): string {
-  const machineName = projectMachineName();
+  const machineName = machinePicker.selectedOptions[0].textContent;
   if (isRequestTimeout(error)) {
     return `The folder request timed out on ${machineName}. Wolfpack may be waiting for macOS folder authorization on that machine. Approve or deny the host prompt, or choose another folder.`;
   }
@@ -3113,26 +3091,25 @@ function directoryBrowseErrorMessage(error: unknown): string {
 
 async function loadDirectoryBrowser(path?: string, preserveKeyboardFocus = false): Promise<void> {
   const previousSelection = directoryBrowserSelection;
-  const list = document.getElementById("directory-browser-list");
-  const error = document.getElementById("directory-browser-error");
-  const select = document.getElementById("directory-browser-select") as HTMLButtonElement;
-  error.textContent = "";
-  select.disabled = true;
+  const originalPath = directoryPath.value;
+  const list = directoryList;
+  directoryError.textContent = "";
+  directorySelect.disabled = true;
   list.textContent = "Loading folders…";
   list.setAttribute("aria-busy", "true");
   if (preserveKeyboardFocus) list.focus({ preventScroll: true });
   await pickerLaunch.loadDirectory(state.projectMachine, path, {
     loaded: response => {
       if (!isDirectoryBrowseResponse(response)) throw new Error("invalid directory response");
+      // The user can type a different path while the first folder is still loading.
+      if (directoryPath.value === originalPath) directoryPath.value = response.current;
       setDirectoryBrowserSelection(response);
-      if (preserveKeyboardFocus) {
-        document.getElementById("directory-browser-current")?.focus({ preventScroll: true });
-      }
+      if (preserveKeyboardFocus) directoryCurrent.focus({ preventScroll: true });
     },
     failed: loadError => {
       setDirectoryBrowserSelection(previousSelection);
-      error.textContent = directoryBrowseErrorMessage(loadError);
-      if (preserveKeyboardFocus) error.focus({ preventScroll: true });
+      directoryError.textContent = directoryBrowseErrorMessage(loadError);
+      if (preserveKeyboardFocus) directoryError.focus({ preventScroll: true });
     },
     settled: () => { list.removeAttribute("aria-busy"); },
   });
@@ -3142,7 +3119,7 @@ function openDirectoryBrowser(trigger: HTMLElement, purpose: DirectoryBrowserPur
   directoryBrowserPurpose = purpose;
   directoryBrowserFocusReturn = trigger;
   setDirectoryBrowserSelection(null);
-  document.getElementById("directory-browser-error").textContent = "";
+  directoryError.textContent = "";
   showProjectPickerPanel("directory");
   const startPath = purpose === "create-parent" && state.newProjectParent
     ? state.newProjectParent
@@ -3168,7 +3145,7 @@ function selectBrowsedDirectory(): void {
     state.newProjectParent = directoryBrowserSelection.current;
     state.isNewProject = false;
     directoryBrowserFocusReturn = null;
-    showCreateProjectPanel(document.getElementById("new-project-create-name"));
+    showCreateProjectPanel(createProjectName);
     return;
   }
   state.selectedProject = directoryBrowserSelection.current;
@@ -3198,8 +3175,7 @@ function selectProject(project: string): void {
 }
 
 function selectNewProject(): void {
-  const input = document.getElementById("new-project-create-name") as HTMLInputElement;
-  const name = input.value.trim();
+  const name = createProjectName.value.trim();
   if (!name) return;
   recordProjectRecent(name);
   state.selectedProject = name;
@@ -3208,6 +3184,9 @@ function selectNewProject(): void {
   showAgentPicker();
 }
 
+const nameInput = document.getElementById("session-name-input") as HTMLInputElement;
+const nameError = document.getElementById("session-name-error");
+const createError = document.getElementById("agent-create-error");
 const autonomousInput = document.getElementById("session-autonomous") as HTMLInputElement;
 let pickerHasAutonomyDefault = false;
 function updateAutonomousCommands() {
@@ -3219,6 +3198,7 @@ function updateAutonomousCommands() {
 autonomousInput.addEventListener("change", updateAutonomousCommands);
 
 async function showAgentPicker(): Promise<void> {
+  document.getElementById("session-project").textContent = state.selectedProject;
   showView("agent");
   resetPickerKeyboardSelection();
   const autonomousOption = document.getElementById("autonomous-option");
@@ -3226,10 +3206,7 @@ async function showAgentPicker(): Promise<void> {
   autonomousOption.hidden = true;
   const el = document.getElementById("agent-list");
   el.innerHTML = '<div class="empty">Loading...</div>';
-  const nameInput = document.getElementById("session-name-input") as HTMLInputElement;
-  const nameError = document.getElementById("session-name-error");
-  const createError = document.getElementById("agent-create-error");
-  nameInput.value = "";
+  nameInput.value = nameError.textContent = "";
   createError.textContent = "";
   createError.classList.remove("visible");
   nameInput.classList.remove("invalid");
@@ -3249,21 +3226,16 @@ async function showAgentPicker(): Promise<void> {
 }
 
 // Session name input validation
-(function() {
-  const input = document.getElementById("session-name-input") as HTMLInputElement;
-  const error = document.getElementById("session-name-error");
-  input.addEventListener("input", () => {
-    const val = input.value.trim();
-    if (val && !/^[a-zA-Z0-9_-]+$/.test(val)) {
-      input.classList.add("invalid");
-      error.textContent = "letters, numbers, hyphens, underscores only";
-      error.classList.add("visible");
-    } else {
-      input.classList.remove("invalid");
-      error.classList.remove("visible");
-    }
-  });
-})();
+function invalidSessionName(name: string): boolean {
+  return !!name && !/^[a-zA-Z0-9_-]+$/.test(name);
+}
+
+nameInput.addEventListener("input", () => {
+  const invalid = invalidSessionName(nameInput.value.trim());
+  nameError.textContent = invalid ? "letters, numbers, hyphens, underscores only" : "";
+  nameInput.classList.toggle("invalid", invalid);
+  nameError.classList.toggle("visible", invalid);
+});
 
 // ── Agents settings panel ──
 //
@@ -3537,26 +3509,25 @@ async function createSessionWithAgent(cmd: string) {
   if (autonomousInput.checked && !supportsAutonomy(cmd)) return;
   // Pin an explicit off even if the host default changes before Start. Older hosts only accept opt-in.
   const autonomous = autonomousInput.checked || (pickerHasAutonomyDefault && supportsAutonomy(cmd) ? false : undefined);
-  const nameInput = document.getElementById("session-name-input") as HTMLInputElement;
-  const sessionName = (nameInput.value || "").trim();
-  if (sessionName && !/^[a-zA-Z0-9_-]+$/.test(sessionName)) return;
+  const sessionName = nameInput.value.trim();
+  if (invalidSessionName(sessionName)) return;
   const selection = selectedPickerProject();
   const { machine, project } = selection;
-  const createError = document.getElementById("agent-create-error");
   createError.textContent = "";
   createError.classList.remove("visible");
   await pickerLaunch.createSession({ ...selection, autonomous }, cmd, sessionName, {
-    created: session => {
+    created: (session, sessionId) => {
+      if (state.activeDelegationRoot) teardownDelegationWorkspace();
       showTerminalLoading(sessionName || project);
       setState({ currentSession: session, currentMachine: machine });
       // Refresh session list in background so it doesn't block terminal init
-      loadSessions(true).then(() => { loadSessionSwitcher(); renderSidebar(); });
+      loadSessions(true).then(() => { renderDrawerList(); renderSidebar(); });
       if (isGridActive()) {
         // Grid is active — add new session to grid instead of single-terminal
         addToGrid(session, machine);
       } else {
         destroyTerminal();
-        initTerminal();
+        void initTerminal(undefined, sessionId ? { session, machine, sessionId } : null);
       }
     },
     failed: error => {
@@ -3588,6 +3559,7 @@ type TerminalTakeControlState = { displaced: boolean; autoTakeControl: boolean }
 
 interface SingleTerminalEntry {
   readonly key: TerminalPoolKey;
+  readonly sessionId?: string;
   readonly element: HTMLElement;
   readonly slowLoad: TerminalSlowLoadIndicator;
   readonly liveGate: TerminalLiveGate;
@@ -3826,6 +3798,8 @@ function handleTerminalSubSessionOpened(parentSession: string, session: string):
   if (state.currentSession !== parentSession) return;
   if (state.gridSessions.length > 0) return;
   if (session === parentSession) return;
+  // Tree observes a new worker through the session projection, not another PTY.
+  if (document.documentElement.dataset.home) { invalidateMachineSessions(state.currentMachine); return; }
   addToGrid(session, state.currentMachine || "");
 }
 
@@ -4079,6 +4053,8 @@ async function initTerminal(
   const key = singleTerminalKey(state.currentSession, state.currentMachine);
   // Also releases a stale visible entry (grid paths clear
   // state.terminalController without the pool) before the hit lookup.
+  // A replacement may reuse the display name while the previous viewer is parked.
+  if (singleTerminalPool.get(key)?.sessionId !== state.termTarget?.sessionId) singleTerminalPool.evict(key);
   if (showPooledTerminal(key)) return;
   const isMobile = !isDesktop();
   const container = document.getElementById(SINGLE_TERMINAL_SHELL_ID);
@@ -4088,7 +4064,7 @@ async function initTerminal(
 
   const { entry } = singleTerminalPool.open(key, () => {
     const created: SingleTerminalEntry = {
-      key,
+      key, sessionId: inspectionTarget?.sessionId,
       element: container,
       slowLoad,
       liveGate: createTerminalLiveGate({
@@ -4355,19 +4331,19 @@ function sessionChooserUi(session, machine: string) {
     : ui;
 }
 
-async function killSession(name, e, machineUrl) {
+async function killSession(name, e, machineUrl, context = "") {
   e.stopPropagation();
   const machine = machineUrl || "";
-  const selected = state.lastSessionGroups.find(group => group.machine.url === machine)?.sessions.find(session => session.name === name);
+  const selected = sessionGroup(machine)?.sessions.find(session => session.name === name);
   const pinnedId = selected ? sessionIdentityId(selected) : null;
   const delegationReturnTarget = name === state.focusedDelegationSession && state.activeDelegationRoot
     ? { session: state.activeDelegationRoot, machine: state.delegationMachine || "" }
     : null;
-  const session = state.lastSessionGroups.find(group => (group.machine.url || "") === (machineUrl || ""))?.sessions.find(session => session.name === name);
-  const action = session && sessionTier(session) === "fail" ? "Close" : "Stop";
+  const action = selected && sessionTier(selected) === "fail" ? "Close" : "Stop";
   const confirmed = await showAppDialog({
     title: `${action} session`,
-    message: `${action} session "${name}"?`,
+    message: `${action} session "${name}"?${context}`,
+    focusCancel: !!context,
     confirmLabel: `${action} session`,
     destructive: true,
   });
@@ -4427,6 +4403,11 @@ async function killSession(name, e, machineUrl) {
 
 // ── Session drawer ──
 
+const drawer = document.getElementById("session-drawer");
+const backdrop = document.getElementById("drawer-backdrop");
+const chip = document.getElementById("session-chip");
+let lastDrawerHtml = "";
+
 function renderDrawerList() {
   const groups = state.lastSessionGroups;
   const list = document.getElementById("drawer-list");
@@ -4440,13 +4421,15 @@ function renderDrawerList() {
     html += `<div class="sidebar-empty">No active sessions</div>`;
   }
 
+  const chipLabel = document.getElementById("chip-label");
+  if (chipLabel) chipLabel.textContent = state.currentSession || "";
+  // Compare the source, not normalized DOM markup. Keep live touch and focus targets on a no-op refresh.
+  if (lastDrawerHtml === html) return;
   const restoreOrganizationFocus = list.contains(document.activeElement) ? captureSessionActionFocus(document.activeElement) : undefined;
   const focused = list.contains(document.activeElement) && document.activeElement instanceof HTMLElement
     ? Object.entries(document.activeElement.dataset) : null;
-  const chipLabel = document.getElementById("chip-label");
-  if (chipLabel) chipLabel.textContent = state.currentSession || "";
-  if (list.innerHTML === html) return;
   list.innerHTML = html;
+  lastDrawerHtml = html;
   if (restoreOrganizationFocus) restoreOrganizationFocus();
   else if (focused) {
     const target = [...list.querySelectorAll<HTMLElement>("button")].find(item =>
@@ -4463,6 +4446,7 @@ function renderDrawerList() {
 
 function drawerItemHtml(row: DelegationSessionRow<DelegationSessionLike>, machineUrl: string) {
   const session = row.session;
+  const ui = sessionChooserUi(session, machineUrl);
   const val = machineUrl ? machineUrl + "|" + session.name : session.name;
   const isCurrent = session.name === state.currentSession && machineUrl === state.currentMachine;
   const hierarchyClass = row.role === "child"
@@ -4472,16 +4456,12 @@ function drawerItemHtml(row: DelegationSessionRow<DelegationSessionLike>, machin
       : row.childSummary ? " drawer-parent-item" : "";
   return `<div class="drawer-item-row" role="listitem">
     <button type="button" class="drawer-item${hierarchyClass}${isCurrent ? " current" : ""}" data-val="${escAttr(val)}"${isCurrent ? ' aria-current="page"' : ""}>
-      <span class="dot ${isCurrent ? "active" : "inactive"}" title="${isCurrent ? "current session" : "other session"}"></span>
-      ${harnessIconHtml(session.identity?.agentKind)}<span class="drawer-item-name">${esc(session.name)}${stoppingSessions.has(stoppingSessionKey(machineUrl, sessionIdentityId(session))) ? " · Stopping…" : ""}</span>
+      <span class="dot ${ui.dot}" title="${ui.title}"></span>
+      ${harnessIconHtml(session.identity?.agentKind)}<span class="drawer-item-name">${esc(session.name)}${ui.badge === "stopping" ? " · Stopping…" : ""}</span>
     </button>
     ${sidebarDelegationToggleHtml(row)}
     ${organizationHtml(session, machineUrl)}
   </div>`;
-}
-
-function loadSessionSwitcher() {
-  renderDrawerList();
 }
 
 var lastToggleT = 0;
@@ -4494,27 +4474,27 @@ function toggleDrawer() {
   else openDrawer();
 }
 
-function openDrawer() {
+function openDrawer(dragDuration?: number) {
   if (isDesktop()) return; // sidebar handles session switching on desktop
   if (state.drawerOpen) return;
   state.drawerOpen = true;
   renderDrawerList();
   syncSessionRefreshTimer(true);
-  const drawer = document.getElementById("session-drawer");
-  const backdrop = document.getElementById("drawer-backdrop");
-  const chip = document.getElementById("session-chip");
-  // remove transition for instant position, then add for animation
-  drawer.classList.remove("animating");
   drawer.removeAttribute("inert");
   drawer.setAttribute("aria-hidden", "false");
-  drawer.style.transform = "translate3d(0, -100%, 0)";
-  backdrop.classList.add("visible");
-  backdrop.style.opacity = "0";
-  drawer.offsetHeight; // force reflow
-  drawer.classList.add("animating");
-  drawer.classList.add("open");
+  if (dragDuration === undefined) {
+    drawer.classList.remove("animating");
+    drawer.style.transform = "translate3d(0, -100%, 0)";
+    backdrop.classList.add("visible");
+    backdrop.style.opacity = "0";
+    drawer.offsetHeight; // force reflow
+  }
+  // A drag already positioned both elements. Finish from there, even after a full pull.
+  drawer.style.pointerEvents = "";
+  drawer.style.transitionDuration = dragDuration === undefined ? "" : `${dragDuration}s`;
+  drawer.classList.add("animating", "open");
   drawer.style.transform = "";
-  backdrop.style.transition = "opacity 0.25s ease";
+  backdrop.style.transition = `opacity ${dragDuration ?? 0.25}s ease`;
   backdrop.style.opacity = "1";
   chip.classList.add("open");
   chip.setAttribute("aria-expanded", "true");
@@ -4525,15 +4505,16 @@ function openDrawer() {
 function closeDrawer(instant?: boolean): void {
   if (!state.drawerOpen) return;
   state.drawerOpen = false;
+  drawer.style.transitionDuration = "";
   syncSessionRefreshTimer();
-  const drawer = document.getElementById("session-drawer");
-  const backdrop = document.getElementById("drawer-backdrop");
-  const chip = document.getElementById("session-chip");
   chip.classList.remove("open");
   chip.setAttribute("aria-expanded", "false");
   drawer.setAttribute("aria-hidden", "true");
   drawer.setAttribute("inert", "");
   const cleanup = () => {
+    // A full swipe can finish without transitionend. Never clean up a subsequent open.
+    drawer.removeEventListener("transitionend", cleanup);
+    if (state.drawerOpen) return;
     backdrop.classList.remove("visible");
     backdrop.style.opacity = "";
     backdrop.style.transition = "";
@@ -4550,15 +4531,13 @@ function closeDrawer(instant?: boolean): void {
   drawer.style.transform = "translate3d(0, -100%, 0)";
   backdrop.style.transition = "opacity 0.25s ease";
   backdrop.style.opacity = "0";
-  drawer.addEventListener("transitionend", cleanup, { once: true });
+  drawer.addEventListener("transitionend", cleanup);
   setTimeout(cleanup, 300);
 }
 
 // Drag gesture for drawer — header (open) + drawer itself (close)
 (function initDrawerDrag() {
   const hdr = document.querySelector("header");
-  const drawer = document.getElementById("session-drawer");
-  const backdrop = document.getElementById("drawer-backdrop");
   const TAP_SLOP_PX = 15;
   let startY = 0, startX = 0, startTime = 0, dragging = false, maxDrag = 0;
   let touchTarget = null;
@@ -4615,8 +4594,7 @@ function closeDrawer(instant?: boolean): void {
           disclosure.click();
           return;
         }
-        const chip = document.getElementById("session-chip");
-        if (chip && chip.contains(touchTarget)) { toggleDrawer(); return; }
+        if (chip.contains(touchTarget)) { toggleDrawer(); return; }
         const item = touchTarget.closest(".drawer-item");
         if (item && state.drawerOpen) { item.click(); return; }
       }
@@ -4633,19 +4611,7 @@ function closeDrawer(instant?: boolean): void {
       if (dy > threshold || (velocity > 300 && dy > 10)) {
         const baseDur = 0.22;
         const speedFactor = Math.min(velocity / 1500, 1);
-        const dur = Math.max(0.1, baseDur * (1 - speedFactor * 0.6));
-        drawer.style.transition = `transform ${dur.toFixed(2)}s cubic-bezier(0.2, 0.9, 0.3, 1)`;
-        drawer.style.transform = "translate3d(0, 0, 0)";
-        backdrop.style.transition = `opacity ${dur.toFixed(2)}s ease`;
-        backdrop.style.opacity = "1";
-        state.drawerOpen = true;
-        document.getElementById("session-chip").classList.add("open");
-        haptic(5);
-        drawer.addEventListener("transitionend", () => {
-          drawer.style.transition = "";
-          drawer.style.pointerEvents = "";
-          drawer.classList.add("open");
-        }, { once: true });
+        openDrawer(Math.max(0.1, baseDur * (1 - speedFactor * 0.6)));
       } else {
         drawer.style.transition = "transform 0.2s cubic-bezier(0.2, 0.9, 0.3, 1)";
         drawer.style.transform = "translate3d(0, -100%, 0)";
@@ -4683,36 +4649,25 @@ function closeDrawer(instant?: boolean): void {
 })();
 
 async function switchSession(val) {
-  let name, machineUrl;
-  // Values with | are remote: "url|sessionName"
+  // Values with | are remote: "url|sessionName". Local names start at index zero.
   const pipeIdx = val.indexOf("|");
-  if (pipeIdx !== -1) {
-    machineUrl = val.substring(0, pipeIdx);
-    name = val.substring(pipeIdx + 1);
-  } else {
-    machineUrl = "";
-    name = val;
-  }
-  if (machineUrl && !resolveReadyMachineOrigin(machineUrl)) {
-    singleTerminalPool.evictMachine(machineUrl);
-    await showMachineUnavailable();
-    return;
-  }
-  if (name === state.currentSession && machineUrl === state.currentMachine) {
-    // The mounted controller owns its exact target through reconnect/conflict.
+  const machineUrl = pipeIdx < 0 ? "" : val.slice(0, pipeIdx);
+  const name = val.slice(pipeIdx + 1);
+  if (!terminalMachineReady(machineUrl)) return showMachineUnavailable();
+  const inspectionTarget = pinnedSessionInspectionTarget(name, machineUrl);
+  const current = state.termTarget;
+  // Reconnect a known lifetime, but an explicitly selected replacement needs a fresh viewer.
+  if (name === state.currentSession && machineUrl === state.currentMachine
+    && (!inspectionTarget || inspectionTarget.sessionId === current?.sessionId)) {
     if (state.terminalController) {
       if (!state.terminalController.isConnected) connectDesktopWs();
     } else if (state.currentView === "terminal") {
-      const currentTarget = state.termTarget;
-      state.termTarget = currentTarget?.session === name && currentTarget.machine === machineUrl
-        ? currentTarget
-        : pinnedSessionInspectionTarget(name, machineUrl);
+      if (current?.session !== name || current.machine !== machineUrl) state.termTarget = inspectionTarget;
       document.dispatchEvent(new Event("wolfpack-extension-scope-change"));
       void initTerminal();
     }
     return;
   }
-  const inspectionTarget = pinnedSessionInspectionTarget(name, machineUrl);
   // A pooled target is shown in this task: nothing is torn down or mounted,
   // so there is no blocking work to paint a loading frame ahead of.
   if (isGridActive() || !singleTerminalPool.has(singleTerminalKey(name, machineUrl))) {
@@ -4729,16 +4684,8 @@ async function switchSession(val) {
   document.dispatchEvent(new Event("wolfpack-extension-scope-change"));
   recordRecent(machineUrl, name);
   restoreDraft();
-  loadSessionSwitcher();
-  // Update machine label in header (showView sets it, but drawer bypasses showView)
-  const hml = document.getElementById("header-machine-label");
-  if (getWorkspaceMachines().length > 0) {
-    const mName = machineUrl
-      ? (getWorkspaceMachines().find(m => m.url === machineUrl)?.name || "remote")
-      : (state.selfName || "local");
-    hml.textContent = mName;
-    hml.style.display = "block";
-  }
+  renderDrawerList();
+  updateHeaderMachine();
   void initTerminal(TERMINAL_PREFILL_MODE.FULL);
   renderSidebar();
 }
@@ -4801,11 +4748,6 @@ function checkStateTransitions(groups) {
 // Recover terminal stream on foreground; manage session refresh
 var _hiddenAt = 0;
 const DESKTOP_STALE_THRESHOLD_MS = 60_000;
-
-function activeGridTerminalSessions(): typeof state.gridSessions | null {
-  if (state.activeDelegationRoot && !state.focusedDelegationSession) return state.delegationGridSessions;
-  return isGridActive() ? state.gridSessions : null;
-}
 
 let terminalVisibilityEpoch = 0;
 const mobileForegroundEnvironment = {
@@ -5171,7 +5113,7 @@ function backToSessions() {
 
 // Escape to back out of project/agent picker views
 document.addEventListener("keydown", (e) => {
-  if (e.key !== "Escape") return;
+  if (e.key !== "Escape" || e.defaultPrevented || document.querySelector("dialog[open]")) return;
   if (state.currentView === "projects" && projectPickerPanel === "directory") {
     e.preventDefault();
     returnFromDirectoryBrowser();
@@ -5179,7 +5121,7 @@ document.addEventListener("keydown", (e) => {
   }
   if (state.currentView === "projects" && projectPickerPanel === "create") {
     e.preventDefault();
-    showProjectPickerPanel("projects", document.getElementById("create-project-action"));
+    returnFromCreateProject();
     return;
   }
   if (state.currentView === "terminal" && state.focusedDelegationSession) {
@@ -5199,11 +5141,14 @@ interface SessionNavigationTarget {
 }
 
 function renderedSessionNavigationTargets(): SessionNavigationTarget[] {
-  const root = document.querySelector(dashboardOwnsSessionKeys() ? "#session-list" : "#sidebar-session-list");
-  if (!root) return [];
-  return Array.from(root.querySelectorAll<HTMLElement>('[data-action="open-session"]')).flatMap((control) => {
-    const name = control.dataset.session;
-    return name && !control.closest("[hidden]") ? [{ name, machineUrl: control.dataset.machine ?? "" }] : [];
+  // Expanded projects list their sessions; collapsed projects expose their remembered parent.
+  const tree = document.body.classList.contains("tree-active");
+  const root = tree ? "#tree-projects" : dashboardOwnsSessionKeys() ? "#session-list" : "#sidebar-session-list";
+  const selector = tree ? ":is([data-tree=worker],[data-tree=pair],[data-tree=parent]:not(section:has(.tree-row) .tree-folder))" : "[data-action=open-session]";
+  return Array.from(document.querySelectorAll<HTMLElement>(root + " " + selector)).flatMap(control => {
+    const { machine = "", session, id } = control.dataset;
+    const name = tree && id ? onlineSession(machine, id)?.name : session;
+    return name && !control.closest("[hidden]") ? [{ name, machineUrl: machine }] : [];
   });
 }
 
@@ -5251,23 +5196,17 @@ document.addEventListener("keydown", (e) => {
 
   // Cmd+ArrowUp / Cmd+ArrowDown — previous/next rendered session card.
   if (cardNavigationShortcut && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+    // Projects has its own selection, not the hidden dashboard order.
+    if (state.currentView === "sessions" && !document.getElementById("session-list").getClientRects().length) return;
     e.preventDefault();
     e.stopPropagation();
-    const renderedTargets = renderedSessionNavigationTargets();
-    const targets = renderedTargets.length > 0
-      ? renderedTargets
-      : state.sessionCardView !== SESSION_CARD_VIEW.ALL || sessionSearchActive()
-        ? []
-        : state.allSessions.map(session => ({ name: session.name, machineUrl: session.machineUrl || "" }));
-    if (targets.length === 0) return;
-    let currentIndex = targets.findIndex(target =>
-      target.name === state.currentSession && target.machineUrl === state.currentMachine);
-    if (currentIndex === -1) currentIndex = e.key === "ArrowDown" ? -1 : targets.length;
-    const nextIndex = e.key === "ArrowDown"
-      ? (currentIndex + 1) % targets.length
-      : (currentIndex - 1 + targets.length) % targets.length;
-    const target = targets[nextIndex];
-    if (target) void openSession(target.name, target.machineUrl || undefined);
+    let targets = renderedSessionNavigationTargets();
+    if (!targets.length && state.sessionCardView === SESSION_CARD_VIEW.ALL && !sessionSearchActive()) targets = state.allSessions;
+    if (!targets.length) return;
+    const index = targets.findIndex(target =>
+      target.name === state.currentSession && (target.machineUrl || "") === state.currentMachine);
+    const target = e.key === "ArrowDown" ? targets[(index + 1) % targets.length] : targets.at(index > 0 ? index - 1 : -1);
+    if (target) void openSession(target.name, target.machineUrl);
     return;
   }
 
@@ -5295,30 +5234,19 @@ document.addEventListener("keydown", (e) => {
 }, true);
 
 const newProjectNameInput = document.getElementById("new-project-name") as HTMLInputElement;
-newProjectNameInput.addEventListener("input", () => {
-  if (projectNames === null) return;
-  renderProjectNames(rankProjectNames(
-    projectNames,
-    newProjectNameInput.value,
-    loadProjectRecents(),
-    MAX_VISIBLE_PROJECTS,
-  ));
-});
+machinePicker.onchange = () => { void showProjectPicker(machinePicker.value); };
+newProjectNameInput.addEventListener("input", renderProjectNames);
 newProjectNameInput.addEventListener("keydown", (event) => {
   if (event.key !== "Enter") return;
   if (state.currentView !== "projects") return;
   if (keyboardMenuSelection?.view === "projects") return;
   event.preventDefault();
-  if (projectNames === null) return;
-  const match = rankProjectNames(projectNames, newProjectNameInput.value, loadProjectRecents(), MAX_VISIBLE_PROJECTS)[0];
-  if (match) selectProject(match);
+  pickerMenuCards("projects")[0]?.click();
 });
 
-document.getElementById("new-project-create-name")?.addEventListener("input", () => {
-  updateCreateProjectPreview();
-});
+createProjectName.addEventListener("input", updateCreateProjectPreview);
 
-document.getElementById("new-project-create-name")?.addEventListener("keydown", (event) => {
+createProjectName.addEventListener("keydown", (event) => {
   if (event.key !== "Enter" || state.currentView !== "projects") return;
   event.preventDefault();
   selectNewProject();
@@ -5527,7 +5455,7 @@ function renderMachinesList(): void {
   }
   el.innerHTML = machines.map((machine) => {
     const dot = machine.ready ? "green" : "red";
-    const group = state.lastSessionGroups.find(candidate => candidate.machine.url === machine.url);
+    const group = sessionGroup(machine.url);
     const service = group?.pending ? "connecting" : group?.online ? "available" : group ? machineFailureLabel(group.failure || "unknown") : "not checked";
     const status = machine.ready ? `Handshake verified; sessions: ${service}` : machine.diagnostic || "offline";
     return fillTemplate("machine-item", { dot, status, name: machine.name, url: machine.url, health: group ? ` · ${machineHealthDetail(group)}` : "" });
@@ -5805,7 +5733,7 @@ interface SessionOrderContext {
 }
 
 function sessionOrderContext(machineUrl: string): SessionOrderContext | null {
-  const group = state.lastSessionGroups.find(candidate => (candidate.machine.url || "") === machineUrl);
+  const group = sessionGroup(machineUrl);
   if (!group) return null;
   const rows = sessionOrderRows(group.sessions, machineUrl);
   const order = rows.flatMap(row => {
@@ -5823,7 +5751,7 @@ function sessionOrderSiblingScope(
   if (!movingRow) return [];
   const priorities = sessionTriagePriorities(context.rows);
   const movingTier = sessionTier(priorities.get(movingRow)!);
-  const inventory = state.lastSessionGroups.find(group => (group.machine.url || "") === moving.machineUrl)?.sessions ?? [];
+  const inventory = sessionGroup(moving.machineUrl)?.sessions ?? [];
   const groupRows = projectSessionGroups(inventory, context.rows).find(group => group.rows.includes(movingRow))?.rows ?? [];
   return groupRows.flatMap(row => {
     const identity = sessionOrderIdentity(row.session, moving.machineUrl);
@@ -6203,7 +6131,7 @@ function bindHtmlEventListeners(): void {
       if (!options) return null;
       return target => {
         const destination = target.dataset.group || null;
-        const inventory = state.lastSessionGroups.find(group => (group.machine.url || "") === moving.machineUrl)?.sessions ?? [];
+        const inventory = sessionGroup(moving.machineUrl)?.sessions ?? [];
         if (!options.isCurrent() || !target.isConnected || target.dataset.machine !== moving.machineUrl || target.dataset.groupKind !== "group"
           || options.initial.group === destination || !projectSessionGroups(inventory, projectDelegationSessions(inventory)).some(group => group.kind === "group" && group.label === destination)) return;
         showOrganizationEditor({ ...options, destination });
@@ -6226,7 +6154,7 @@ function bindHtmlEventListeners(): void {
   });
 
   // Drawer / overlays
-  on("drawer-backdrop", "click", () => closeDrawer());
+  backdrop.addEventListener("click", () => closeDrawer());
 
   // Expanded toolbar
   on("expanded-settings-btn", "click", () => showSettings());
@@ -6234,31 +6162,24 @@ function bindHtmlEventListeners(): void {
 
   // Project picker
   document.addEventListener("keydown", handlePickerKeyboardNavigation);
-  const pickerCancel = document.querySelector("#projects-view .picker-cancel-btn");
-  if (pickerCancel) pickerCancel.addEventListener("click", () => { returnFromProjectPicker(); });
-  on("new-project-create", "click", () => selectNewProject());
+  document.querySelector("#projects-view .picker-cancel-btn")?.addEventListener("click", returnFromProjectPicker);
+  on("new-project-create", "click", selectNewProject);
   const openFolderAction = document.getElementById("open-folder-action");
   openFolderAction?.addEventListener("click", () => openDirectoryBrowser(openFolderAction, "open"));
-  const createProjectAction = document.getElementById("create-project-action");
-  createProjectAction?.addEventListener("click", () => {
-    showCreateProjectPanel(document.getElementById("new-project-create-name"));
-  });
-  on("directory-browser-back", "click", () => returnFromDirectoryBrowser());
-  on("create-project-back", "click", () => {
-    showProjectPickerPanel("projects", createProjectAction);
-  });
+  on("create-project-action", "click", () => showCreateProjectPanel(createProjectName));
+  on("directory-browser-back", "click", returnFromDirectoryBrowser);
+  on("create-project-back", "click", returnFromCreateProject);
   const changeParent = document.getElementById("directory-create-change-parent");
   changeParent?.addEventListener("click", () => openDirectoryBrowser(changeParent, "create-parent"));
-  on("directory-browser-select", "click", () => selectBrowsedDirectory());
+  on("directory-browser-select", "click", selectBrowsedDirectory);
   document.getElementById("directory-browser-path-form")?.addEventListener("submit", (event) => {
     event.preventDefault();
-    const input = document.getElementById("directory-browser-path") as HTMLInputElement;
-    const path = input.value;
+    const path = directoryPath.value;
     if (!path.trim()) {
-      input.focus({ preventScroll: true });
+      directoryPath.focus({ preventScroll: true });
       return;
     }
-    void loadDirectoryBrowser(path, document.activeElement === input);
+    void loadDirectoryBrowser(path, document.activeElement === directoryPath);
   });
 
   // Agent picker (read-only — add/remove/toggle moved to Settings)
@@ -6328,7 +6249,7 @@ initGridDeps({
     destroyTerminal();
     evictParkedSingleTerminals();
   },
-  backToSessions, renderSidebar,
+  backToSessions, renderSidebar, collapseAutoExpandedSidebarImmediately,
   createPtyTerminalController, createConflictOverlay,
   sessionIdFor: (session, machine) => pinnedSessionInspectionTarget(session, machine)?.sessionId ?? null,
   termTarget: () => state.termTarget,
@@ -6376,24 +6297,27 @@ importBundle<typeof import("./inbox")>("inbox").then(module => {
   inbox = module.createInbox({
     badge: continuationBadgeHtml,
     api, compareSessionAttention, fetchApi, importBundle, killSession, refreshMachineSessions,
-    sessionAttention, sessionRequest, sessionRuntimeState, sessionRuntimeUi, showAppDialog,
+    harnessIconHtml, sessionAttention, sessionRequest, sessionRuntimeState, sessionRuntimeUi, showAppDialog,
     groups: () => state.lastSessionGroups,
+    grid: activeGridTerminalSessions,
     current: () => {
       if (state.currentView !== "terminal") return null;
       const panes = activeGridTerminalSessions();
-      const target = panes ? panes[panes === state.gridSessions ? state.gridFocusIndex : state.delegationGridFocusIndex] : state.termTarget;
+      const target = panes ? focusedPane(panes) : state.termTarget;
       return target?.sessionId ? { machine: target.machine || "", sessionId: target.sessionId } : null;
     },
     // Previews update in the background. Only explicit inspection may prompt for credentials.
     snapshot: (id, machine, signal) => requestSnapshot(id, machine, signal, false),
     inspect: (target, invoker) => sessionInspector.open(target, invoker),
     open: openSession,
+    toggleGrid,
     acknowledge: acknowledgeRuntimeState,
     refresh: loadSessions,
   });
 }).catch(error => {
   console.error("Could not load the Inbox", error);
   inbox = null; // Ordinary terminal actions remain available if the enhancement failed.
+  delete document.documentElement.dataset.home;
 }).finally(renderSessionListFromState);
 
 /** Explicit terminal navigation must also select its dock tab; geometry alone cannot reveal it. */
@@ -6405,15 +6329,16 @@ function revealWorkspaceTerminals(): void {
   if (document.getElementById("workspace-terminal-region")?.hidden || (saved && saved !== TERMINALS_PANEL)) extensionHost?.select(TERMINALS_PANEL);
 }
 
+function focusedPane(panes: typeof state.gridSessions) {
+  return panes[panes === state.gridSessions ? state.gridFocusIndex : state.delegationGridFocusIndex];
+}
+
 function selectedExtensionScope(): { readonly sessionId: string | null; readonly unavailable?: string } | null {
-  const delegationGrid = state.activeDelegationRoot && !state.focusedDelegationSession;
-  const manualGrid = !delegationGrid && isGridActive();
-  const grid = delegationGrid
-    ? state.delegationGridSessions[state.delegationGridFocusIndex]
-    : manualGrid ? state.gridSessions[state.gridFocusIndex] : undefined;
+  const panes = activeGridTerminalSessions();
+  const grid = panes && focusedPane(panes);
   return resolveWorkspaceExtensionScope({
     workspaceActive: state.currentView === "terminal",
-    activeSurface: delegationGrid ? "delegation-grid" : manualGrid ? "manual-grid" : "single",
+    activeSurface: !panes ? "single" : panes === state.gridSessions ? "manual-grid" : "delegation-grid",
     selectedGridPane: grid ? { sessionId: grid.sessionId, machine: grid.machine || "" } : undefined,
     singleTerminal: state.termTarget,
   }, LOCAL_MACHINE_IDENTITY);

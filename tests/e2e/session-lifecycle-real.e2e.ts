@@ -1,4 +1,5 @@
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
+import { test } from "./all-sessions";
 import { startTestServer } from "./helpers.ts";
 
 for (const lifecycleEvents of [false, true]) {
