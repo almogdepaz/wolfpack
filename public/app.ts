@@ -105,7 +105,6 @@ import { resumeMobileTerminal } from "../src/mobile-foreground";
 import { AGENT_KIND, supportsAutonomy } from "../src/agent-kind";
 import {
   FIRST_SESSION_GUIDE_URL,
-  PHONE_PWA_NOTIFICATIONS_GUIDE_URL,
   SECURITY_AND_TRUST_URL,
   SESSION_CONTROL_CREATE_URL,
 } from "../src/documentation-links";
@@ -1177,7 +1176,6 @@ interface InstalledProviderReadiness {
   readonly command: string;
   readonly status: "installed";
   readonly executablePath: string;
-  readonly version: string | null;
   readonly authStatus: "unknown";
   readonly loginCommand: string;
 }
@@ -1425,9 +1423,8 @@ function teardownTerminalForViewChange(previousView: string, nextView: string): 
   } else if (isGridActive()) {
     suspendGridMode();
   } else {
-    // Full-menu expansion suspends the viewer but can return to this exact session.
-    // Retain its UUID as for Settings; never reconstruct widget scope from a name.
-    destroyTerminal(nextView === "settings" || (nextView === "sessions" && state.sessionsExpanded));
+    // A suspended viewer must return to its UUID, not a replacement with the same name.
+    destroyTerminal(nextView === "settings" || isPickerView(nextView) || (nextView === "sessions" && state.sessionsExpanded));
   }
 }
 
@@ -1640,6 +1637,8 @@ function showView(name: string, skipAnimation?: boolean, refreshSessions = true)
   teardownTerminalForViewChange(previousView, viewName);
   pickerLaunch.updateLifetime(previousView, viewName);
   setState({ currentView: viewName });
+  // Desktop and mobile: a session may have gained or lost ChatGPT model access since Settings last showed it.
+  if (viewName === "settings") document.dispatchEvent(new Event("settings-open"));
   document.dispatchEvent(new Event("wolfpack-extension-scope-change"));
   applyViewVisibility(previousElement, nextElement, animate, goingForward);
   if (viewName === "sessions" && inboxReturn) {
@@ -2052,6 +2051,10 @@ function zeroSessionOnboardingHtml(machineUrl: string): string {
   return card.outerHTML;
 }
 
+function restrictedLabel(session: DelegationSessionLike): string {
+  return session.identity?.restricted ? '<span class="machine-chip">Restricted</span>' : "";
+}
+
 function renderDashboardSessionCardHtml(
   row: ChooserRow,
   machineUrl: string,
@@ -2077,7 +2080,7 @@ function renderDashboardSessionCardHtml(
     ${harnessIconHtml(s.identity?.agentKind)}
     <div class="card-info${ask ? " card-ask" : ""}">
       ${ask ? `<div class="card-kind">${ask.label}</div>${ask.text ? `<div class="card-request">${esc(ask.text)}</div>` : '<div class="card-kind card-snapshot">No prompt reported. Last screen line:</div>'}` : ""}
-      <div class="card-name"><span class="card-name-text">${esc(s.name)}</span>${chip}${sidebarDelegationToggleHtml(row, true)}</div>
+      <div class="card-name"><span class="card-name-text">${esc(s.name)}</span>${restrictedLabel(s)}${chip}${sidebarDelegationToggleHtml(row, true)}</div>
       ${pinned ? "" : delegationParentMissingHtml(row)}
       <div class="card-preview"></div>
       <div class="card-meta"><span class="status st-${tier}" title="${escAttr(ui.title)}">${sessionStatusContent(ui.label)}</span>${continuationBadgeHtml(s.continuation, machineUrl, sessionIdentityId(s) ?? s.name)}${activityHtml(s)}</div>
@@ -2875,6 +2878,8 @@ function returnFromProjectPicker(): void {
   }
   if (state.viewBeforePicker === "terminal") {
     if (isDesktop() && hasPreservedGrid() && returnToTerminalView()) return;
+    const { termTarget } = state;
+    if (termTarget?.session === state.currentSession && termTarget.machine === state.currentMachine && returnToTerminalView()) return;
     if (state.currentSession) {
       void openSession(state.currentSession, state.currentMachine || undefined);
       return;
@@ -3218,6 +3223,14 @@ function updateAutonomousCommands() {
 }
 autonomousInput.addEventListener("change", updateAutonomousCommands);
 
+// Sent by copy-card.ts when the owner comes back from the isolated copies page.
+document.addEventListener("restore-picker", (event: Event) => {
+  const { detail } = event as CustomEvent;
+  void showProjectPicker(detail.projectMachine);
+  Object.assign(state, detail);
+  void showAgentPicker();
+});
+
 async function showAgentPicker(): Promise<void> {
   showView("agent");
   resetPickerKeyboardSelection();
@@ -3225,6 +3238,8 @@ async function showAgentPicker(): Promise<void> {
   autonomousInput.checked = false;
   autonomousOption.hidden = true;
   const el = document.getElementById("agent-list");
+  // For copy-card.ts, a script of its own.
+  Object.assign(el.dataset, selectedPickerProject());
   el.innerHTML = '<div class="empty">Loading...</div>';
   const nameInput = document.getElementById("session-name-input") as HTMLInputElement;
   const nameError = document.getElementById("session-name-error");
@@ -3359,27 +3374,6 @@ async function saveTaskWorkerExtensionPolicySettings(): Promise<void> {
   }
 }
 
-const autonomyDefault = document.getElementById("autonomous-default") as HTMLInputElement;
-const autonomyStatus = document.getElementById("autonomous-default-status");
-let autonomyRevision = 0;
-let savingAutonomy = false;
-autonomyDefault.addEventListener("change", async () => {
-  const enabled = autonomyDefault.checked;
-  savingAutonomy = autonomyDefault.disabled = true;
-  autonomyRevision++;
-  autonomyStatus.textContent = "Saving…";
-  try {
-    const saved = await updateAgentSettings({ autonomousDefault: enabled });
-    if (saved.settings?.autonomousDefault !== enabled) throw new Error("Unconfirmed autonomy setting");
-    autonomyStatus.textContent = "Saved for new sessions.";
-  } catch {
-    autonomyDefault.checked = !enabled;
-    autonomyStatus.textContent = "Could not save autonomous follow-through.";
-  } finally {
-    savingAutonomy = autonomyDefault.disabled = false;
-  }
-});
-
 async function loadAgentsSettings(): Promise<void> {
   const list = document.getElementById("agents-list");
   if (!list) return;
@@ -3388,17 +3382,7 @@ async function loadAgentsSettings(): Promise<void> {
   providerReadinessCache = [];
   void loadProviderReadiness();
   try {
-    const revision = ++autonomyRevision;
-    const loadingDefault = !savingAutonomy;
-    if (loadingDefault) autonomyDefault.disabled = true;
-    const data = await api<SettingsResponse>("/settings");
-    if (loadingDefault && revision === autonomyRevision) {
-      const enabled = data.settings?.autonomousDefault;
-      autonomyDefault.checked = enabled === true;
-      autonomyDefault.disabled = typeof enabled !== "boolean";
-      autonomyStatus.textContent = autonomyDefault.disabled ? "Unavailable on this server." : "";
-    }
-    applySettingsResponse(data);
+    applySettingsResponse(await api<SettingsResponse>("/settings"));
   } catch (e) {
     list.innerHTML = `<div class="empty">Failed to load: ${esc(errorMessage(e))}</div>`;
   }
@@ -3453,8 +3437,7 @@ function renderProviderReadiness(
   list.innerHTML = fillTemplate("provider-shell", add(AGENT_KIND.SHELL.id, "Shell", shellAdded)) + providers.map(provider => {
     const { id, displayName: name } = provider;
     if (provider.status === "missing") return fillTemplate("provider-missing", { id, name, install: provider.installGuidance });
-    return fillTemplate("provider-installed", { id, ...add(provider.command, name, configured.has(provider.command)),
-      version: provider.version || "version unavailable", path: provider.executablePath, login: provider.loginCommand });
+    return fillTemplate("provider-installed", { id, ...add(provider.command, name, configured.has(provider.command)), path: provider.executablePath, login: provider.loginCommand });
   }).join("");
 }
 
@@ -3546,17 +3529,17 @@ async function createSessionWithAgent(cmd: string) {
   createError.textContent = "";
   createError.classList.remove("visible");
   await pickerLaunch.createSession({ ...selection, autonomous }, cmd, sessionName, {
-    created: session => {
+    created: (session, sessionId) => {
       showTerminalLoading(sessionName || project);
       setState({ currentSession: session, currentMachine: machine });
       // Refresh session list in background so it doesn't block terminal init
       loadSessions(true).then(() => { loadSessionSwitcher(); renderSidebar(); });
       if (isGridActive()) {
         // Grid is active — add new session to grid instead of single-terminal
-        addToGrid(session, machine);
+        addToGrid(session, machine, sessionId);
       } else {
         destroyTerminal();
-        initTerminal();
+        initTerminal(undefined, sessionId ? { session, machine, sessionId } : null);
       }
     },
     failed: error => {
@@ -3588,6 +3571,7 @@ type TerminalTakeControlState = { displaced: boolean; autoTakeControl: boolean }
 
 interface SingleTerminalEntry {
   readonly key: TerminalPoolKey;
+  readonly sessionId?: string;
   readonly element: HTMLElement;
   readonly slowLoad: TerminalSlowLoadIndicator;
   readonly liveGate: TerminalLiveGate;
@@ -3945,6 +3929,7 @@ function createTerminalBootstrapController(
   let acknowledgementAttempted = false;
   return createPtyTerminalController({
     session,
+    sessionId: entry.sessionId,
     machine,
     scrollback: DESKTOP_TERMINAL_SCROLLBACK,
     prefillMode,
@@ -4077,6 +4062,8 @@ async function initTerminal(
   if (state.terminalController) return;
   if (inspectionTargetOverride !== undefined) state.termTarget = inspectionTargetOverride;
   const key = singleTerminalKey(state.currentSession, state.currentMachine);
+  const pooled = singleTerminalPool.get(key);
+  if (pooled && state.termTarget && pooled.sessionId !== state.termTarget.sessionId) singleTerminalPool.evictEntry(pooled);
   // Also releases a stale visible entry (grid paths clear
   // state.terminalController without the pool) before the hit lookup.
   if (showPooledTerminal(key)) return;
@@ -4089,6 +4076,7 @@ async function initTerminal(
   const { entry } = singleTerminalPool.open(key, () => {
     const created: SingleTerminalEntry = {
       key,
+      sessionId: inspectionTarget?.sessionId,
       element: container,
       slowLoad,
       liveGate: createTerminalLiveGate({
@@ -4444,7 +4432,11 @@ function renderDrawerList() {
   const focused = list.contains(document.activeElement) && document.activeElement instanceof HTMLElement
     ? Object.entries(document.activeElement.dataset) : null;
   const chipLabel = document.getElementById("chip-label");
-  if (chipLabel) chipLabel.textContent = state.currentSession || "";
+  if (chipLabel) {
+    const target = state.termTarget;
+    const current = target && onlineSession(target.machine, target.sessionId);
+    chipLabel.textContent = (state.currentSession || "") + (current?.identity?.restricted ? " · Restricted" : "");
+  }
   if (list.innerHTML === html) return;
   list.innerHTML = html;
   if (restoreOrganizationFocus) restoreOrganizationFocus();
@@ -4473,7 +4465,7 @@ function drawerItemHtml(row: DelegationSessionRow<DelegationSessionLike>, machin
   return `<div class="drawer-item-row" role="listitem">
     <button type="button" class="drawer-item${hierarchyClass}${isCurrent ? " current" : ""}" data-val="${escAttr(val)}"${isCurrent ? ' aria-current="page"' : ""}>
       <span class="dot ${isCurrent ? "active" : "inactive"}" title="${isCurrent ? "current session" : "other session"}"></span>
-      ${harnessIconHtml(session.identity?.agentKind)}<span class="drawer-item-name">${esc(session.name)}${stoppingSessions.has(stoppingSessionKey(machineUrl, sessionIdentityId(session))) ? " · Stopping…" : ""}</span>
+      ${harnessIconHtml(session.identity?.agentKind)}${restrictedLabel(session)}<span class="drawer-item-name">${esc(session.name)}${stoppingSessions.has(stoppingSessionKey(machineUrl, sessionIdentityId(session))) ? " · Stopping…" : ""}</span>
     </button>
     ${sidebarDelegationToggleHtml(row)}
     ${organizationHtml(session, machineUrl)}
@@ -5327,6 +5319,8 @@ document.getElementById("new-project-create-name")?.addEventListener("keydown", 
 // ── Settings ──
 
 const SETTINGS_SECTION_IDS = new Set([
+  "settings-chatgpt",
+  "settings-copies",
   "settings-effects",
   "settings-terminal",
   "settings-extensions",
@@ -5789,7 +5783,7 @@ function sidebarCardHtml(row: DelegationSessionRow<DelegationSessionLike>, machi
     <button type="button" class="card-open" data-action="open-session" data-session="${escAttr(s.name)}" data-machine="${machineUrlAttr}" aria-label="Open ${escAttr(s.name)}"${isActive ? ' aria-current="page"' : ''}${ordering.openAttributes}></button>
     <div class="dot ${ui.dot}" title="${ui.title}"></div>
     <div class="card-info">
-      <div class="card-name"><span class="card-name-text">${esc(s.name)}</span>${harnessIconHtml(s.identity?.agentKind)}${sidebarDelegationToggleHtml(row)}</div>
+      <div class="card-name"><span class="card-name-text">${esc(s.name)}</span>${restrictedLabel(s)}${harnessIconHtml(s.identity?.agentKind)}${sidebarDelegationToggleHtml(row)}</div>
       <div class="card-status"><span class="triage-badge ${ui.badge}">${ui.label}</span>${continuationBadgeHtml(s.continuation, machineUrl, sessionIdentityId(s) ?? s.name)}</div>
       ${delegationParentMissingHtml(row)}
       <div class="card-preview"></div>
@@ -6158,12 +6152,6 @@ function initSidebar() {
 
 function bindHtmlEventListeners(): void {
   const $ = (id: string) => document.getElementById(id);
-  const phonePwaNotificationsGuideLink = $(
-    "phone-pwa-notifications-guide-link",
-  ) as HTMLAnchorElement | null;
-  if (phonePwaNotificationsGuideLink) {
-    phonePwaNotificationsGuideLink.href = PHONE_PWA_NOTIFICATIONS_GUIDE_URL;
-  }
   const on = (id: string, event: string, fn: EventListener) => {
     const el = $(id);
     if (el) el.addEventListener(event, fn);
@@ -6181,7 +6169,7 @@ function bindHtmlEventListeners(): void {
     retryMachine,
     selectProject,
     agentRemove: command => { void removeAgent(command); },
-    createAgentSession: command => { void createSessionWithAgent(command); },
+    createAgentSession: createSessionWithAgent,
     agentToggle: (command, enabled) => { void toggleAgentEnabled(command, enabled); },
     toggleGrid: (session, machine, event) => {
       const adding = !isSessionInGrid(session, machine);
@@ -6234,8 +6222,7 @@ function bindHtmlEventListeners(): void {
 
   // Project picker
   document.addEventListener("keydown", handlePickerKeyboardNavigation);
-  const pickerCancel = document.querySelector("#projects-view .picker-cancel-btn");
-  if (pickerCancel) pickerCancel.addEventListener("click", () => { returnFromProjectPicker(); });
+  document.querySelector("#projects-view .picker-cancel-btn")?.addEventListener("click", () => { returnFromProjectPicker(); });
   on("new-project-create", "click", () => selectNewProject());
   const openFolderAction = document.getElementById("open-folder-action");
   openFolderAction?.addEventListener("click", () => openDirectoryBrowser(openFolderAction, "open"));
@@ -6262,23 +6249,19 @@ function bindHtmlEventListeners(): void {
   });
 
   // Agent picker (read-only — add/remove/toggle moved to Settings)
-  const agentBackBtn = document.querySelector("#agent-view .picker-cancel-btn");
-  if (agentBackBtn) agentBackBtn.addEventListener("click", () => showView("projects"));
+  document.querySelector("#agent-view .picker-cancel-btn")?.addEventListener("click", () => showView("projects"));
 
   // Settings
   on("settings-back-btn", "click", () => returnFromSettingsWithFocus());
-  const discoverBtn = document.querySelector(".discover-btn");
-  if (discoverBtn) discoverBtn.addEventListener("click", () => discoverMachines());
+  document.querySelector(".discover-btn")?.addEventListener("click", () => discoverMachines());
   on("mobile-discover", "click", () => discoverMachines(document.getElementById("mobile-discover-status")));
 
   // Settings toggles
-  on("setting-animations", "change", function(this: HTMLInputElement) { toggleSetting("animations", this.checked); });
-  on("setting-haptics", "change", function(this: HTMLInputElement) { toggleSetting("haptics", this.checked); });
-  on("setting-notifications", "change", function(this: HTMLInputElement) { toggleSetting("notifications", this.checked); });
+  for (const name of ["animations", "haptics", "notifications", "enterSends", "holdToSend"] as const) {
+    on(`setting-${name}`, "change", function(this: HTMLInputElement) { toggleSetting(name, this.checked); });
+  }
   on("setting-quiet-alert-mode", "change", saveQuietAlertSettings);
   on("setting-quiet-alert-duration", "change", saveQuietAlertSettings);
-  on("setting-enterSends", "change", function(this: HTMLInputElement) { toggleSetting("enterSends", this.checked); });
-  on("setting-holdToSend", "change", function(this: HTMLInputElement) { toggleSetting("holdToSend", this.checked); });
   on("setting-debugPanel", "change", function(this: HTMLInputElement) { toggleSetting("debugPanel", this.checked); toggleDebugPanel(); });
   on("setting-extensionSafeMode", "change", function(this: HTMLInputElement) {
     toggleSetting("extensionSafeMode", this.checked);
@@ -6286,18 +6269,11 @@ function bindHtmlEventListeners(): void {
     document.dispatchEvent(new Event("wolfpack-extension-scope-change"));
   });
 
-  // Term font size buttons
-  document.querySelectorAll(".term-size-btn").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const size = (btn as HTMLElement).dataset.size;
+  // Terminal font size and family buttons
+  document.querySelectorAll<HTMLElement>(".term-size-btn, .term-font-btn").forEach(button => {
+    button.addEventListener("click", () => {
+      const { size, font } = button.dataset;
       if (size) toggleSetting("termFontSize", size);
-    });
-  });
-
-  // Term font family buttons
-  document.querySelectorAll(".term-font-btn").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const font = (btn as HTMLElement).dataset.font;
       if (font) toggleSetting("termFont", font);
     });
   });
@@ -6314,8 +6290,7 @@ function bindHtmlEventListeners(): void {
   });
 
   // Debug reset
-  const debugResetBtn = document.querySelector(".debug-reset-btn");
-  if (debugResetBtn) debugResetBtn.addEventListener("click", () => { wpMetrics.reset(); renderDebugPanel(); });
+  document.querySelector(".debug-reset-btn")?.addEventListener("click", () => { wpMetrics.reset(); renderDebugPanel(); });
 
 }
 

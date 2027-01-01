@@ -103,7 +103,7 @@ for (const file of files) {
   if (isText(ext)) {
     const source = readFileSync(filePath, "utf-8");
     let content = source;
-    if (file === "index.html") {
+    if (file === "index.html" || file === "copies.html") {
       content = versionIndexAssetUrls(source).replaceAll(ASSET_VERSION_MARKER, assetVersion);
     } else if (file === "sw.js") {
       content = versionServiceWorkerAssetUrls(source).replaceAll(ASSET_VERSION_MARKER, assetVersion);

@@ -133,7 +133,8 @@ async function readParentState(
   if (expectedParentId !== undefined && identity.wolfpackSessionId !== expectedParentId) {
     throw new SessionOpenError(SESSION_OPEN_ERROR.PARENT_SESSION_CHANGED);
   }
-  if (!isOpenableHarness(identity.agentKind)) {
+  // There is no restricted child launch path. Never inherit Pi onto the host.
+  if (identity.restricted || !isOpenableHarness(identity.agentKind)) {
     throw new SessionOpenError(SESSION_OPEN_ERROR.UNSUPPORTED_HARNESS);
   }
   return { names, identity, harness: identity.agentKind };

@@ -39,6 +39,7 @@
     <link rel="stylesheet" href="/styles.css?v=__WOLFPACK_ASSET_VERSION__" />
     <link rel="stylesheet" href="/inbox.css?v=__WOLFPACK_ASSET_VERSION__" />
     <meta name="wolfpack-inbox-src" content="/inbox.bundle.js?v=__WOLFPACK_ASSET_VERSION__" />
+    <meta name="wolfpack-copy-panel-src" content="/copy-panel.bundle.js?v=__WOLFPACK_ASSET_VERSION__" />
     <meta name="wolfpack-plan-src" content="/plan.bundle.js?v=__WOLFPACK_ASSET_VERSION__" />
     <meta name="wolfpack-wasm-src" content="/ghostty-vt.wasm?v=__WOLFPACK_ASSET_VERSION__" />
     <meta name="wolfpack-ghostty-src" content="/ghostty-web.bundle.js?v=__WOLFPACK_ASSET_VERSION__" />
@@ -58,6 +59,7 @@
       </div>
       <div class="header-right">
         <button id="inbox-mobile" type="button" aria-label="Review this session and the next request" title="Review" hidden><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 13 6 5h12l2 8v6H4zM4 13h5l1 2h4l1-2h5"/></svg></button>
+        <a class="copy-review" data-copy-review href="/copies.html" hidden></a>
         <button id="workspace-restore" class="settings-gear icon-btn" type="button" aria-expanded="false" aria-controls="workspace-context-region" aria-label="Changes" title="Changes and context" hidden><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg></button>
         <button class="settings-gear icon-btn" id="gear-btn" type="button" aria-label="Settings" title="Settings"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10M14 4v6M6 14v6"/></svg></button>
       </div>
@@ -73,12 +75,15 @@
           <button id="sidebar-collapse-btn" type="button" title="Pin sidebar" aria-label="Pin sidebar"><span class="pin-icon"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 4 6 6M14 3l7 7-4 1-4 4-1 4-7-7 4-1 4-4 1-4ZM5 19l4-4"/></svg></span></button>
         </div>
       </div>
+      <a class="copy-review" data-copy-review href="/copies.html" hidden></a>
       <label class="session-search sidebar-search"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="6"/><path d="m15 15 5 5"/></svg><input id="sidebar-search" type="search" placeholder="Filter sessions" aria-label="Filter sessions"></label>
       <div id="sidebar-session-controls" class="session-chooser-controls" hidden><div id="sidebar-session-filter"></div></div>
       <div id="sidebar-search-status" class="session-search-status" role="status"></div>
       <div id="sidebar-session-list" class="sidebar-sessions"></div>
     </nav>
     <script src="/sidebar-bootstrap.js?v=__WOLFPACK_ASSET_VERSION__"></script>
+    <script defer src="/copy-review.bundle.js?v=__WOLFPACK_ASSET_VERSION__"></script>
+    <script defer src="/chatgpt-settings.bundle.js?v=__WOLFPACK_ASSET_VERSION__"></script>
     <div id="sidebar-hover-edge" aria-hidden="true"></div>
     <div id="drawer-backdrop" aria-hidden="true"></div>
     <nav id="session-drawer" aria-label="Switch session" aria-hidden="true" inert>
@@ -150,6 +155,7 @@
         <label class="session-search"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="6"/><path d="m15 15 5 5"/></svg><input id="dashboard-search" type="search" placeholder="Search sessions" aria-label="Search sessions"><kbd>⌘K</kbd></label>
         <div class="expanded-controls">
           <span id="online-machine-count"></span>
+          <a class="copy-review" data-copy-review href="/copies.html" hidden></a>
           <button id="expanded-notifications" type="button" title="Notifications" aria-label="Notifications"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9M10 21h4"/></svg></button>
           <button id="expanded-settings-btn" type="button" title="Settings" aria-label="Settings"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10M14 4v6M6 14v6"/></svg></button>
           <button id="expanded-collapse-btn" type="button" title="Collapse sessions" aria-label="Collapse sessions"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 9-5-5M4 9V4h5M15 9l5-5M15 4h5v5M9 15l-5 5M4 15v5h5M15 15l5 5M20 15v5h-5"/></svg></button>
@@ -286,6 +292,14 @@
           aria-describedby="session-name-error" placeholder="session name...">
         <div class="session-name-error" id="session-name-error"></div>
         <div class="session-name-error" id="agent-create-error" role="alert"></div>
+        <div id="isolated-option" hidden>
+          <label>
+            <input type="checkbox" id="session-isolated" autocomplete="off" aria-labelledby="isolated-label" aria-describedby="isolated-help">
+            <span><strong id="isolated-label">Isolated</strong> <span id="isolated-help"></span></span>
+          </label>
+          <a id="isolated-more" href="/copies.html">Model and skills</a>
+          <div id="isolated-status" role="status"></div>
+        </div>
         <label id="autonomous-option" hidden>
           <input type="checkbox" id="session-autonomous" autocomplete="off"
             aria-labelledby="autonomous-label" aria-describedby="autonomous-help">
@@ -308,6 +322,8 @@
         <a href="#settings-input">Input</a>
         <a href="#settings-machines">Machines</a>
         <a href="#settings-agents">Agents</a>
+        <a href="#settings-copies">Copies</a>
+        <a href="#settings-chatgpt">ChatGPT</a>
       </nav>
       <div class="list">
         <div class="settings-section" id="settings-machines">
@@ -329,7 +345,7 @@
               <label class="settings-toggle">
                 <input type="checkbox" id="setting-notifications"> Notifications
               </label>
-              <a id="phone-pwa-notifications-guide-link" class="notification-setting-help" target="_blank" rel="noopener noreferrer">Phone, PWA, and notification help</a>
+              <a id="phone-pwa-notifications-guide-link" href="https://github.com/almogdepaz/wolfpack/blob/main/docs/phone-pwa-notifications.md" class="notification-setting-help" target="_blank" rel="noopener noreferrer">Phone, PWA, and notification help</a>
             </div>
             <button id="notification-test" type="button" hidden>Send test notification</button>
             <div id="notification-setting-status" class="notification-setting-status" role="status" aria-live="polite"></div>
@@ -397,6 +413,38 @@
             <input type="checkbox" id="setting-holdToSend"> Hold-to-send (large msgs)
           </label>
         </div>
+        <div class="settings-section" id="settings-copies">
+          <div class="settings-label">Isolated copies (experimental)</div>
+          <label class="settings-toggle">
+            <input type="checkbox" id="setting-isolated-copies" aria-describedby="isolated-copies-help isolated-copies-status" disabled> Start new Pi and shell sessions isolated
+          </label>
+          <p class="settings-description" id="isolated-copies-help">They work in a private copy and cannot reach the rest of this machine. Your project changes only when you apply the result. You can turn this off for a single session. <a href="/copies.html">Existing copies</a> stay when you turn this off. <a id="copies-guide" href="https://github.com/almogdepaz/wolfpack/blob/main/docs/isolated-copies.md#when-to-use-one" target="_blank" rel="noopener noreferrer">When to use one</a></p>
+          <div id="isolated-copies-status" role="status" class="settings-description"></div>
+        </div>
+        <fieldset class="settings-section" id="settings-chatgpt" aria-labelledby="chatgpt-title">
+          <div class="settings-label" id="chatgpt-title">ChatGPT · Isolated copies</div>
+          <p class="settings-description">Connect to <strong id="chatgpt-host"></strong>. Then start Pi with <strong>Isolated</strong> on.</p>
+          <div id="chatgpt-start">
+            <label>Profile name <input id="chatgpt-profile" class="agent-add-input" value="personal" required pattern="[a-z][a-z0-9_\-]{0,31}" title="Start with a lowercase letter. Use lowercase letters, numbers, underscores or hyphens." maxlength="32" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
+            <button class="add-cmd-btn" value="begin">Continue with ChatGPT</button>
+          </div>
+          <div id="chatgpt-return" hidden>
+            <p class="settings-description"><a id="chatgpt-link" target="_blank" rel="noopener noreferrer">Open ChatGPT</a> and sign in. If the next page can’t load, that’s expected on another device. Copy the full <code>http://127.0.0.1:…</code> address from that tab within three minutes. Paste it only here, never in a terminal or chat.</p>
+            <p class="settings-description">Finishing replaces any saved login for this profile. Existing approvals stop working and running Pi sessions using it lose model access.</p>
+            <label>Return address <input class="agent-add-input" id="chatgpt-callback" type="password" required pattern="http://127\.0\.0\.1:[0-9]{1,5}/auth/callback\?.+" title="Copy the full return address starting with http://127.0.0.1:" autocomplete="off" spellcheck="false" maxlength="16000"></label>
+            <button class="add-cmd-btn" value="finish">Finish sign-in</button>
+            <button class="provider-refresh-btn" value="cancel">Cancel</button>
+          </div>
+          <div id="chatgpt-plan" hidden>
+            <p class="settings-description"><strong id="chatgpt-connected"></strong></p>
+            <button class="provider-refresh-btn" value="begin" id="chatgpt-enable" hidden>Enable plan use</button>
+            <button class="provider-refresh-btn" value="logout">Disconnect</button>
+            <p class="settings-description"><a id="chatgpt-usage" href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener noreferrer">Manage usage</a> in ChatGPT.</p>
+          </div>
+          <!-- Host-wide: a session may have access through a profile other than the one shown above. -->
+          <div id="chatgpt-access"></div>
+          <div id="chatgpt-status" role="status" class="settings-description"></div>
+        </fieldset>
         <details class="settings-disclosure" id="settings-advanced">
           <summary>Agents &amp; tools</summary>
         <div class="settings-section" id="settings-agents">
@@ -502,6 +550,8 @@
         <div id="workspace-context-divider" class="workspace-divider" role="separator" tabindex="0" aria-label="Resize right panels" aria-controls="desktop-sidebar workspace-terminal-region workspace-context-region" aria-orientation="vertical" aria-valuemin="220" aria-valuemax="560" aria-valuenow="320"></div>
         <div id="workspace-bottom-divider" class="workspace-divider" role="separator" tabindex="0" aria-label="Resize bottom panels" aria-controls="desktop-sidebar workspace-terminal-region workspace-context-region" aria-orientation="horizontal" aria-valuemin="140" aria-valuemax="480" aria-valuenow="240" hidden></div>
         <section id="workspace-terminal-region" class="workspace-native-panel" data-widget-area="main" aria-label="Terminal workspace">
+      <div id="copy-bar" hidden><span role="status"></span><a class="copy-review">Review changes</a></div>
+      <div id="copy-ask" hidden></div>
       <div id="delegation-focus-toolbar" class="delegation-focus-return">
         <button id="delegation-focus-back" type="button">← Back to session grid</button>
         <span id="delegation-focus-label"></span>
@@ -644,7 +694,6 @@
         <span class="provider-badge installed">installed</span>
         <button class="provider-add-btn" data-provider-command="{command}" aria-label="{action}" {state}>{label}</button>
       </div>
-      <div class="provider-version">{version}</div>
       <div class="provider-path">{path}</div>
       <div class="provider-guidance">auth unknown · run <code>{login}</code> to authenticate or confirm access</div>
     </div></template>

@@ -157,13 +157,19 @@ export class ContinuationRuntime implements ContinuationProvider {
       eventMark: event ? mark : cached?.eventMark ?? 0, clearMark: event && !root ? mark : cached?.clearMark ?? 0, name: name ?? cached?.name });
     return !!root || !!cached?.root || !cached;
   }
+  /** Once restricted, always: a later read without the mark must not lift it. */
+  private noteSession(session: ContinuationSession): void {
+    const restricted = session.restricted || this.restricted(session.sessionId);
+    this.options.sessions.set(session.sessionId, { ...session, ...(restricted && { restricted: true as const }) });
+  }
+  private restricted(id: string): boolean { return this.options.sessions.get(id)?.restricted === true; }
   private table(facts: readonly SessionListFact[], mark: number): void {
     const alive = new Set<string>();
     for (const fact of facts) {
       const id = fact.identity?.wolfpackSessionId;
       if (!id) continue;
       if (fact.alive) alive.add(id);
-      if (!this.dead.has(id)) this.options.sessions.set(id, { sessionId: id, projectPath: fact.identity!.projectPath, alive: fact.alive });
+      if (!this.dead.has(id)) this.noteSession({ sessionId: id, projectPath: fact.identity!.projectPath, alive: fact.alive, ...(fact.identity!.restricted && { restricted: true as const }) });
       if (this.applyStatus(id, fact.programStatus, mark, false, fact.name)) this.evaluateOwner(id);
     }
     for (const indexed of this.records.values()) {
@@ -185,6 +191,8 @@ export class ContinuationRuntime implements ContinuationProvider {
   }
   private ownerFact(id: string): OwnerFact {
     const cached = this.statuses.get(id), root = cached?.root;
+    // Never settled, so nothing is ever ready for it; due work becomes a decision for the human.
+    if (this.restricted(id)) return { alive: !this.dead.has(id), rootPresent: false, updatedAtMs: cached?.stamp ?? 0, status: "other" };
     return { alive: !this.dead.has(id), rootPresent: !!root, updatedAtMs: cached?.stamp ?? 0,
       status: !root ? cached ? "other" : "unknown" : root.state === "idle" || root.state === "done" ? "settled" : root.state === "working" ? "working" : "other" };
   }
@@ -194,7 +202,7 @@ export class ContinuationRuntime implements ContinuationProvider {
   }
   parent(id: string): ParentObservation | undefined {
     const cached = this.statuses.get(id);
-    if (!cached?.root || this.dead.has(id)) return undefined;
+    if (!cached?.root || this.dead.has(id) || this.restricted(id)) return undefined;
     return { sessionId: id, name: cached.name ?? id, alive: true, runtimeState: {
       state: programStatusAgentState(cached.root.state),
       authority: AGENT_STATUS_AUTHORITY.PROGRAM, freshness: AGENT_STATUS_FRESHNESS.FRESH, stale: false,
@@ -212,7 +220,7 @@ export class ContinuationRuntime implements ContinuationProvider {
           const result = await this.options.seed(seedOwner);
           this.enqueue(() => {
             if (result && !this.dead.has(seedOwner)) {
-              this.options.sessions.set(seedOwner, { sessionId: seedOwner, projectPath: result.projectPath, alive: result.alive });
+              this.noteSession({ sessionId: seedOwner, projectPath: result.projectPath, alive: result.alive, ...(result.restricted && { restricted: true as const }) });
               // Seed absence/unavailability is not death evidence.
               if (result.alive) this.applyStatus(seedOwner, result.programStatus, mark, false, result.name);
             }

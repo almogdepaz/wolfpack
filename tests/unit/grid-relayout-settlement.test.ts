@@ -32,7 +32,7 @@ function deferred(): { promise: Promise<OrderedResizeSettlement>; resolve: (outc
 beforeAll(async () => {
   const globals = {
     window: { innerWidth: 1280, addEventListener() {}, removeEventListener() {} },
-    document: { getElementById() { return { style: {}, className: "", innerHTML: "", offsetWidth: 100 }; }, addEventListener() {}, removeEventListener() {} },
+    document: { body: { dataset: {} }, getElementById() { return { style: {}, className: "", innerHTML: "", offsetWidth: 100 }; }, addEventListener() {}, removeEventListener() {} },
     localStorage: { getItem() { return null; } },
     navigator: {},
     requestAnimationFrame(callback: FrameRequestCallback) { const id = ++nextFrame; frames.set(id, callback); return id; },

@@ -155,6 +155,45 @@ test("View report serves only the exact recorded text under current roots withou
   await denied({ ...selected, revision: String((await gateway.get(id)).record.revision) });
 });
 
+test("the real server context keeps a restricted session out of Plans over HTTP", async () => {
+  process.env.WOLFPACK_TEST = "1";
+  const { createServerContext } = await import("../../src/server/context.js");
+  const { createRoutes } = await import("../../src/server/routes.js");
+  const { MockBackend } = await import("../../src/server/mock-backend.js");
+  const { nextSessionFactMark, notifySessionTable } = await import("../../src/server/program-status-signal.js");
+  const root = mkdtempSync(join(tmpdir(), "continuation-restricted-http-")); roots.push(root);
+  const backend = new MockBackend();
+  const owner = Bun.randomUUIDv7(), pi = Bun.randomUUIDv7();
+  Object.assign(await backend.createSession("owner", root, undefined, () => ({ agentCmd: "shell" })), { wolfpackSessionId: owner });
+  Object.assign(await backend.createSession("pi", root, "pi", () => ({ agentCmd: "shell" }), { restricted: true }), { wolfpackSessionId: pi });
+  const context = createServerContext({ backend, startSupervisor: false, continuationRoot: join(root, "records"), taskRoot: join(root, "tasks"), taskRelayRoot: join(root, "relay") });
+  try {
+    await context.continuationRuntime.idle();
+    const identities = await backend.listIdentities();
+    expect(identities.pi).toMatchObject({ wolfpackSessionId: pi, restricted: true });
+    // Only what the server reads from the broker says who is restricted; the request does not.
+    notifySessionTable(["owner", "pi"].map(name => ({ name, alive: true, identity: identities[name]! })), nextSessionFactMark(), context.sessionDeath);
+    const routes = createRoutes(context);
+    const server = createServer((req, res) => { void routes[`${req.method} ${new URL(req.url!, "http://localhost").pathname}`]!(req, res); });
+    servers.push(server); await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address(); if (!address || typeof address === "string") throw new Error("no address");
+    const base = `http://127.0.0.1:${address.port}/api`;
+    const create = (body: object) => fetch(`${base}/continuations/v1/create`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ goal: "g", opId: Bun.randomUUIDv7(), ...body }) });
+    for (const body of [{ callerSession: pi }, { ownerSessionId: pi }, { ownerSessionId: owner, items: [{ id: "x", childSessionId: pi }] }]) {
+      const refused = await create(body);
+      expect(refused.status).toBe(403);
+      expect((await refused.json()).error.code).toBe("CONTINUATION_RESTRICTED_SESSION");
+    }
+    expect((await create({ callerSession: owner })).status).toBe(200);
+    const get = async (path: string) => (await fetch(base + path)).json();
+    for (const [id, state] of [[owner, "needs_decision"], [pi, undefined]] as const) {
+      expect((await get(`/session-control/status?session=${id}`)).continuation?.state).toBe(state);
+      expect((await get("/session-control/list")).sessions.find((session: { sessionId: string }) => session.sessionId === id).continuation?.state).toBe(state);
+      expect((await get("/sessions")).sessions.find((session: { identity: { wolfpackSessionId: string } }) => session.identity.wolfpackSessionId === id).continuation?.state).toBe(state);
+    }
+  } finally { await context.close(); }
+});
+
 test("HTTP continuation routes preserve errors, caller identity and owner listing", async () => {
   const root = mkdtempSync(join(tmpdir(), "continuation-routes-")); roots.push(root);
   const owner = Bun.randomUUIDv7();

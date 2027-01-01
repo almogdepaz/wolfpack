@@ -65,7 +65,7 @@ test("headline follows the decision, then active work, then paused work of this 
 });
 
 test("session projection reports unavailable storage without hiding the session", async () => {
-  const projections = await projectSessionContinuations({ get continuationGateway(): never { throw new Error("storage unavailable"); } }, [owner]);
+  const projections = await projectSessionContinuations({ get continuationGateway(): never { throw new Error("storage unavailable"); } }, [{ wolfpackSessionId: owner }]);
   expect(projections.get(owner)?.state).toBe("unavailable");
 });
 

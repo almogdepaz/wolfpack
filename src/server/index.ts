@@ -1,6 +1,7 @@
 /**
  * Wolfpack server — HTTP + WebSocket server creation, CORS, startup.
  */
+import { recoverCopies } from "./copy-routes.js";
 import { createServer } from "node:http";
 import { SERVER_LISTENING } from "../server-startup-contract.js";
 import { assertSupportedBunRuntime } from "../runtime-version.ts";
@@ -107,7 +108,8 @@ export function createServerInstance(ctx: ServerContext, options: ServerInstance
     else wsConnectionsByIp.set(ip, current - 1);
   }
 
-  const routes = createRoutes(ctx);
+  const shutdown = new AbortController();
+  const routes = createRoutes(ctx, shutdown.signal);
   const wss = new WebSocketServer({
     noServer: true,
     maxPayload: PTY_WEBSOCKET_MAX_PAYLOAD_BYTES,
@@ -254,7 +256,7 @@ export function createServerInstance(ctx: ServerContext, options: ServerInstance
         const activeClientKey = client.clientKey;
         reservedIp = null;
         ws.once("close", () => releaseWsConnection(activeClientKey));
-        ctx.terminals.handlePtyWs(ws, session, reset);
+        ctx.terminals.handlePtyWs(ws, session, reset, url.searchParams.get("sessionId") ?? undefined);
       });
     } catch (e: unknown) {
       log.error("ws upgrade error", { error: errMsg(e) });
@@ -267,6 +269,7 @@ export function createServerInstance(ctx: ServerContext, options: ServerInstance
     }
   });
 
+  server.once("close", () => shutdown.abort());
   return { server, wss, pollRateLimiter, globalRateLimiter, wsUpgradeRateLimiter, wsConnectionsByIp, reserveWsConnection };
 }
 
@@ -420,6 +423,7 @@ export async function startServer(port = PORT, host = "127.0.0.1", overrides: Se
   server.listen(port, host, () => {
     log.info("server started", { url: `http://localhost:${port}/` });
     process.send?.({ type: SERVER_LISTENING, port });
+    recoverCopies(ctx.devDir).catch(error => log.error("could not clean up isolated copies", { error: errMsg(error) }));
   });
   return instance;
 }

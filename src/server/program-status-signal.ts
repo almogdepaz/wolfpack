@@ -29,7 +29,7 @@ export function onSessionTable(listener: SessionTableListener): () => void {
 }
 /** Request-triggered only: one seed read on create or owner replacement. */
 export interface ContinuationSessionSeed {
-  sessionId: string; name: string; projectPath: string; alive: boolean; programStatus?: ProgramStatusRecord;
+  sessionId: string; name: string; projectPath: string; alive: boolean; restricted?: true; programStatus?: ProgramStatusRecord;
 }
 
 /** Returns an unsubscribe function. */

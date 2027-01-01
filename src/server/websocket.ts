@@ -454,7 +454,14 @@ export function createTerminalSessions(serverContext: ServerContext, terminalOpt
     }
   }
 
-  function handlePtyWs(ws: WebSocket, session: string, reset = false): void {
+  function handlePtyWs(ws: WebSocket, session: string, reset = false, expectedSessionId?: string): void {
+    // The upgrade refreshed the session table. Reject a reused name before
+    // reset, pending takeover, or any other change to the new owner's viewer.
+    const currentId = () => (serverContext.supervisor ? serverContext.supervisor.backend() : serverContext.backend)?.terminalSessionId(session);
+    if (expectedSessionId !== undefined && expectedSessionId !== currentId()) {
+      tryWsClose(ws, CLOSE_CODE_SESSION_UNAVAILABLE, WS_CLOSE_REASONS.SESSION_UNAVAILABLE, "stale session pin", session);
+      return;
+    }
     const initialTiming = createServerTerminalLoadTiming(session);
     initialTiming?.mark("upgrade.accepted", { reset });
     // Force teardown existing PTY so a fresh one is spawned at the caller's dimensions
@@ -471,7 +478,6 @@ export function createTerminalSessions(serverContext: ServerContext, terminalOpt
       const existing = maybeExisting; // const binding for closure narrowing
 
       // Pin the challenger at conflict time, before accepting its dimensions.
-      const currentId = () => (serverContext.supervisor ? serverContext.supervisor.backend() : serverContext.backend)?.terminalSessionId(session);
       const pendingId = currentId();
 
       // ── Fast path: immediate takeover ──

@@ -22,6 +22,16 @@ export const BUNDLE_BUDGETS: ReadonlyArray<readonly [string, number, number]> = 
   // The Inbox is part of the dashboard shell. Budget both embedded assets.
   ["public/inbox.bundle.js", 24_000, 8_000],
   ["public/inbox.css", 14_000, 3_500],
+  // Isolated-copies page, loaded only there: measured at introduction, with headroom.
+  ["public/copies.bundle.js", 40_000, 14_000],
+  // For that page only; the panel below carries its own copy (measured 4426/1441).
+  ["public/copies.css", 6_000, 2_000],
+  // The review as a panel over the terminal; fetched when it is first opened.
+  ["public/copy-panel.bundle.js", 30_000, 11_000],
+  // Loaded with the terminal app: Review link, requests, and isolated starts from the new session page (measured 17105/6875).
+  ["public/copy-review.bundle.js", 18_000, 7_000],
+  // The ChatGPT settings panel, moved out of the app bundle to keep that at its cap.
+  ["public/chatgpt-settings.bundle.js", 8_000, 3_500],
   // Only fetched when a session plan is opened; not in the startup shell.
   ["public/plan.bundle.js", 15_000, 5_500],
   // Split renderer + binary stay below the original combined 700000/210000.

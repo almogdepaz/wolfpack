@@ -7,7 +7,9 @@ import { projectContinuationOwner } from "../continuation/projection.js";
 
 const log = createLogger("continuation");
 
-export async function projectSessionContinuations(context: { readonly continuationGateway: ContinuationGateway }, owners: readonly string[]) {
+/** Restricted sessions take no part in continuations, so they get no summary, not even an empty one. */
+export async function projectSessionContinuations(context: { readonly continuationGateway: ContinuationGateway }, sessions: readonly { readonly wolfpackSessionId: string; readonly restricted?: true }[]) {
+  const owners = sessions.filter(session => !session.restricted).map(session => session.wolfpackSessionId);
   try { return await context.continuationGateway.projectOwners(owners); }
   catch (error) {
     log.warn("session continuation projection unavailable", { error: errMsg(error) });

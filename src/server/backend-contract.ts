@@ -46,6 +46,10 @@ export type SessionKillDisposition = (typeof SESSION_KILL_DISPOSITION)[keyof typ
 
 export interface SessionLaunchOptions {
   readonly agentKind?: AgentKind | string;
+  readonly restricted?: true;
+  readonly chatgptApproval?: string;
+  /** A model of the owner's own Pi, for an isolated copy. Only set by the server after the owner's click, never from a create request. */
+  readonly piModel?: { readonly provider: string; readonly model: string };
   readonly externalAgent?: CaptureSessionIdentityInput["externalAgent"];
   readonly parentSession?: ParentSessionIdentity;
   readonly model?: string;
@@ -79,7 +83,24 @@ export interface SessionSnapshotCapture {
   readonly rows: number;
 }
 
+/** A restricted session that currently has model access. */
+export interface RestrictedPlanAccess {
+  readonly sessionId: string;
+  readonly session?: string;
+  readonly model: string;
+  readonly profile: string;
+  /** In the middle of a turn; otherwise Pi waits for its owner. */
+  readonly working: boolean;
+}
+
 export interface SessionBackend {
+  /** Broker backends only: the sessions with model access. */
+  restrictedPlanAccess?(): RestrictedPlanAccess[];
+  /**
+   * Broker backends only: ends that session's model access, keeping its terminal. False if it has
+   * none. Graceful lets a response being written (such as an "access ended" event) reach Pi first.
+   */
+  stopRestrictedPlan?(sessionId: string, graceful?: boolean): boolean;
   /** Live-only session names for terminal attach/control consumers. */
   list(): Promise<string[]>;
   /** Authoritative complete session table for canonical runtime projection. */

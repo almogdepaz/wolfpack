@@ -1,3 +1,4 @@
+import { isInsideCopies } from "./copy-location.js";
 import {
   constants as fsConstants,
   lstatSync,
@@ -7,7 +8,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { access, stat } from "node:fs/promises";
+import { access, stat, realpath } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { AGENT_KIND, isCreatableHarness, isOpenableHarness, supportsAutonomy, supportsModelSelection } from "../agent-kind.js";
 import { createLogger, errMsg } from "../log.js";
@@ -18,7 +19,8 @@ import {
   isValidProjectName,
   isValidSessionName,
 } from "../validation.js";
-import { SESSION_CREATE_ERROR } from "../session-create-contract.js";
+import { CHATGPT_APPROVAL_ID, SESSION_CREATE_ERROR } from "../session-create-contract.js";
+import { chatgptPickerReady } from "./chatgpt-settings.js";
 import { CHILD_CLEANUP } from "../session-cascade-contract.js";
 import {
   SESSION_OPEN_ERROR,
@@ -64,6 +66,7 @@ import {
 import { inferAgentKind } from "./session-identity.js";
 import type { ParentSessionIdentity } from "./session-identity.js";
 import { createTopLevelSession } from "./session-create.js";
+import { restrictedPiConfigured, RestrictedPiError } from "./restricted-pi.js";
 import { openSubSession, resolveSubSessionHarness, SessionOpenError } from "./session-open.js";
 import type { SessionOpenBackend } from "./session-open.js";
 import {
@@ -72,7 +75,7 @@ import {
   prepareTaskWorkerLaunch,
 } from "./task-worker-readiness.js";
 import type { PreparedTaskWorkerLaunch, TaskWorkerLaunch } from "./task-worker-readiness.js";
-import { claudeTaskIntegrationState } from "../config.js";
+import { claudeTaskIntegrationState, WOLFPACK_DIR } from "../config.js";
 import { CLAUDE_INTEGRATION } from "../claude-integration.js";
 import {
   readTaskWorkerHostPolicy,
@@ -116,7 +119,7 @@ const CREATE_BODY_STRING_KEYS = [
   "parentSession",
   "initialPrompt",
 ] as const;
-const CREATE_BODY_KEYS = new Set<string>([...CREATE_BODY_STRING_KEYS, "autonomous"]);
+const CREATE_BODY_KEYS = new Set<string>([...CREATE_BODY_STRING_KEYS, "autonomous", "restricted", "chatgptApproval"]);
 function validTaskWorkerReadinessTimeout(value: number | undefined): boolean {
   return value === undefined || (
     Number.isInteger(value)
@@ -193,14 +196,25 @@ function launchFailureBody(error: TaskWorkerReadinessError | SessionOpenError): 
 }
 
 const SETTINGS_BODY_STRING_KEYS = ["agentCmd", "addCmd", "removeCmd"] as const;
-const SETTINGS_BODY_KEYS = new Set<string>([...SETTINGS_BODY_STRING_KEYS, "setCmdEnabled", "quietAlerts", "autonomousDefault"]);
+const SETTINGS_BODY_KEYS = new Set<string>([...SETTINGS_BODY_STRING_KEYS, "setCmdEnabled", "quietAlerts", "autonomousDefault", "isolatedCopies"]);
 const SET_CMD_ENABLED_BODY_KEYS = new Set(["cmd", "enabled"]);
 const TASK_WORKER_SETTINGS_UNAVAILABLE_RESPONSE = {
   error: "task-worker settings are unavailable",
   code: "TASK_WORKER_SETTINGS_UNAVAILABLE",
 } as const;
 
-interface CreateBody extends Record<string, unknown> {
+interface RestrictedLaunch {
+  restricted?: true;
+  chatgptApproval?: string;
+}
+
+function validRestrictedLaunch(body: Record<string, unknown>): boolean {
+  return (body.restricted === undefined || body.restricted === true)
+    && (body.chatgptApproval === undefined || (body.restricted === true
+      && typeof body.chatgptApproval === "string" && CHATGPT_APPROVAL_ID.test(body.chatgptApproval)));
+}
+
+interface CreateBody extends Record<string, unknown>, RestrictedLaunch {
   project?: string;
   projectDir?: string;
   newProject?: string;
@@ -215,10 +229,11 @@ interface CreateBody extends Record<string, unknown> {
 function isCreateBody(body: Record<string, unknown>): body is CreateBody {
   return hasOnlyKeys(body, CREATE_BODY_KEYS)
     && hasOptionalType(body, "autonomous", "boolean")
+    && validRestrictedLaunch(body)
     && CREATE_BODY_STRING_KEYS.every(key => hasOptionalType(body, key, "string"));
 }
 
-interface SessionCreateBody extends Record<string, unknown> {
+interface SessionCreateBody extends Record<string, unknown>, RestrictedLaunch {
   project?: string;
   projectDir?: string;
   harness?: string;
@@ -232,8 +247,9 @@ interface SessionCreateBody extends Record<string, unknown> {
 }
 
 function isSessionCreateBody(body: Record<string, unknown>): body is SessionCreateBody {
-  const allowedKeys = new Set(["project", "projectDir", "harness", "initialPrompt", "autonomous", "plan", "taskWorker", "readinessTimeoutMs", "taskWorkerPolicy", "taskWorkerDryRun"]);
+  const allowedKeys = new Set(["project", "projectDir", "harness", "initialPrompt", "autonomous", "plan", "taskWorker", "readinessTimeoutMs", "taskWorkerPolicy", "taskWorkerDryRun", "restricted", "chatgptApproval"]);
   return Object.keys(body).every(key => allowedKeys.has(key))
+    && validRestrictedLaunch(body)
     && hasOptionalType(body, "project", "string")
     && hasOptionalType(body, "projectDir", "string")
     && hasOptionalType(body, "harness", "string")
@@ -290,7 +306,8 @@ async function planLaunchPrompt(
   try {
     // The child runs as this uid, so readable here means readable by the child.
     await access(planPath, fsConstants.R_OK);
-    if ((await stat(planPath)).isFile()) return { prompt: compactPlanPrompt(planPath, plan.notifyParent) };
+    // A plan is instructions, and a sandboxed agent wrote everything inside an isolated copy.
+    if (!isInsideCopies(await realpath(planPath)) && (await stat(planPath)).isFile()) return { prompt: compactPlanPrompt(planPath, plan.notifyParent) };
   } catch {
     // Missing or unreadable: reported with the resolved path below.
   }
@@ -308,6 +325,7 @@ interface SettingsBody extends Record<string, unknown> {
   setCmdEnabled?: { cmd: string; enabled: boolean };
   quietAlerts?: QuietAlertPolicy;
   autonomousDefault?: boolean;
+  isolatedCopies?: boolean;
 }
 
 function taskWorkerSettingsUnavailable(res: Parameters<RouteHandler>[1]): void {
@@ -342,10 +360,10 @@ function isSettingsBody(body: Record<string, unknown>): body is SettingsBody {
     typeof body.setCmdEnabled.cmd === "string" &&
     typeof body.setCmdEnabled.enabled === "boolean"
   );
-  return validCommandToggle && (body.quietAlerts === undefined || isQuietAlertPolicy(body.quietAlerts));
+  return validCommandToggle && hasOptionalType(body, "isolatedCopies", "boolean") && (body.quietAlerts === undefined || isQuietAlertPolicy(body.quietAlerts));
 }
 
-function listDevProjects(devDir = DEV_DIR): string[] {
+export function listDevProjects(devDir = DEV_DIR): string[] {
   try {
     return readdirSync(devDir)
       .filter((entry) => {
@@ -415,6 +433,8 @@ interface Settings {
   /** Host-wide automatic quiet-alert policy. */
   quietAlerts: QuietAlertPolicy;
   autonomousDefault: boolean;
+  /** Opt-in: this machine makes isolated copies and offers them for new sessions. Absent means off. */
+  isolatedCopies?: true;
 }
 
 /** A command is valid if it's literally `"shell"` or matches CMD_REGEX. */
@@ -438,6 +458,7 @@ export function loadSettings(): Settings {
   const quietAlerts = raw && isQuietAlertPolicy(raw.quietAlerts)
     ? raw.quietAlerts
     : DEFAULT_QUIET_ALERT_POLICY;
+  const isolatedCopies = raw?.isolatedCopies === true && { isolatedCopies: true as const };
 
   // A persisted `cmds` array is authoritative, including an explicitly empty
   // array. Synthesizing built-ins would undo the user's explicit configuration.
@@ -451,7 +472,7 @@ export function loadSettings(): Settings {
       seen.add(obj.cmd);
       cmds.push({ cmd: obj.cmd, enabled: obj.enabled !== false });
     }
-    return { agentCmd, cmds, quietAlerts, autonomousDefault };
+    return { agentCmd, cmds, quietAlerts, autonomousDefault, ...isolatedCopies };
   }
 
   // Legacy settings still receive the session-picker defaults.
@@ -465,7 +486,7 @@ export function loadSettings(): Settings {
       cmds.push({ cmd: command, enabled: true });
     }
   }
-  return { agentCmd, cmds, quietAlerts, autonomousDefault };
+  return { agentCmd, cmds, quietAlerts, autonomousDefault, ...isolatedCopies };
 }
 
 function saveSettings(s: Settings): void {
@@ -476,6 +497,7 @@ function saveSettings(s: Settings): void {
     cmds: s.cmds,
     quietAlerts: s.quietAlerts,
     autonomousDefault: s.autonomousDefault,
+    ...(s.isolatedCopies && { isolatedCopies: true }),
   }, null, 2));
 }
 
@@ -532,7 +554,9 @@ export function createProjectSettingsRoutes(ctx: ServerContext): Record<string, 
       return;
     }
     const name = await uniqueSessionName(selection.value.project, ctx.backend);
-    json(res, { name });
+    const restrictedPi = await restrictedPiConfigured(selection.value.projectDir);
+    const chatgpt = await chatgptPickerReady();
+    json(res, { name, ...(restrictedPi && { restrictedPi }), ...(chatgpt && { chatgpt }) });
   },
 
   "POST /api/create": async (req, res) => {
@@ -572,10 +596,13 @@ export function createProjectSettingsRoutes(ctx: ServerContext): Record<string, 
         error: `initial prompt must be 1..${MAX_INITIAL_PROMPT_LENGTH} characters`,
       }, 400);
     }
-    // Check the resolved command before any new-project directory is created.
+    if (body.restricted && (cmd !== AGENT_KIND.PI.id || newProject !== undefined || parentSession !== undefined || initialPrompt !== undefined)) {
+      return json(res, { error: "Restricted Pi requires an existing project and an interactive top-level Pi session" }, 400);
+    }
+    // Check the resolved command before any new-project directory is created. Sandboxed Pi takes no part in Plans.
     const settings = loadSettings();
     const command = cmd || effectiveAgentCmd(settings);
-    const eligible = parentSession === undefined && supportsAutonomy(command);
+    const eligible = parentSession === undefined && !body.restricted && supportsAutonomy(command);
     if (body.autonomous !== undefined && !eligible) {
       return json(res, { error: "autonomy requires a top-level Pi, Claude or Codex session" }, 400);
     }
@@ -597,6 +624,9 @@ export function createProjectSettingsRoutes(ctx: ServerContext): Record<string, 
           error: "parent session identity unavailable",
           code: SESSION_OPEN_ERROR.PARENT_IDENTITY_UNAVAILABLE,
         }, 503);
+      }
+      if (activeParentIdentity.restricted) {
+        return json(res, { error: "Restricted Pi sessions cannot launch children", code: SESSION_OPEN_ERROR.UNSUPPORTED_HARNESS }, 400);
       }
       parentIdentity = {
         wolfpackSessionId: activeParentIdentity.wolfpackSessionId,
@@ -652,6 +682,7 @@ export function createProjectSettingsRoutes(ctx: ServerContext): Record<string, 
     }
     const { project: projectLabel, projectDir } = projectSelection;
     const finalName = customName || await uniqueSessionName(projectLabel, ctx.backend);
+    let sessionId: string;
     try {
       // Backends accept a `loadSettings` thunk that returns the agent to spawn.
       // Resolve the effective agent (respecting enabled-state + fallbacks) here
@@ -661,20 +692,26 @@ export function createProjectSettingsRoutes(ctx: ServerContext): Record<string, 
       if (initialPrompt !== undefined && agentKind === AGENT_KIND.SHELL.id) {
         return json(res, { error: "initial prompt requires an agent harness" }, 400);
       }
-      await ctx.backend.createSession(finalName, projectDir, cmd, settingsResolver, {
+      const created = await ctx.backend.createSession(finalName, projectDir, cmd, settingsResolver, {
         agentKind,
+        ...(body.restricted && { restricted: body.restricted }),
+        ...(body.chatgptApproval && { chatgptApproval: body.chatgptApproval }),
         parentSession: parentIdentity,
         initialPrompt,
         ...(eligible && (body.autonomous ?? settings.autonomousDefault) && { autonomous: true }),
       });
+      sessionId = created.wolfpackSessionId;
     } catch (e: unknown) {
+      if (e instanceof RestrictedPiError) {
+        return json(res, { error: e.message, code: SESSION_CREATE_ERROR.RESTRICTED_PI_UNAVAILABLE }, 503);
+      }
       if (e instanceof DuplicateSessionError) {
         return json(res, { error: "session exists", session: finalName, hint: "reconnect or choose a different name" }, 409);
       }
       throw e;
     }
     if (parentName) ctx.terminals.notifySubSessionOpened(parentName, finalName);
-    json(res, { ok: true, session: finalName });
+    json(res, { ok: true, session: finalName, ...(body.restricted && { sessionId }) });
   },
 
   "POST /api/session-create": async (req, res) => {
@@ -683,6 +720,8 @@ export function createProjectSettingsRoutes(ctx: ServerContext): Record<string, 
       !body
       || !isSessionCreateBody(body)
       || (body.autonomous !== undefined && body.taskWorker)
+      || (body.restricted && (body.harness !== AGENT_KIND.PI.id || body.taskWorker !== undefined
+        || body.initialPrompt !== undefined || body.plan !== undefined))
       || (body.harness !== undefined && !isCreatableHarness(body.harness))
       || (
         body.initialPrompt !== undefined
@@ -732,7 +771,7 @@ export function createProjectSettingsRoutes(ctx: ServerContext): Record<string, 
 
     const settings = loadSettings();
     const configuredCommand = body.harness ?? effectiveAgentCmd(settings);
-    const eligible = !body.taskWorker && supportsAutonomy(configuredCommand);
+    const eligible = !body.taskWorker && !body.restricted && supportsAutonomy(configuredCommand);
     if (body.autonomous !== undefined && !eligible) {
       return json(res, {
         error: "autonomy requires a top-level Pi, Claude or Codex session",
@@ -794,6 +833,8 @@ export function createProjectSettingsRoutes(ctx: ServerContext): Record<string, 
         project,
         projectDir,
         command: configuredCommand,
+        ...(body.restricted && { restricted: body.restricted }),
+        ...(body.chatgptApproval && { chatgptApproval: body.chatgptApproval }),
         initialPrompt,
         ...(eligible && (body.autonomous ?? settings.autonomousDefault) && { autonomous: true }),
         ...(taskWorker !== undefined && {
@@ -808,6 +849,9 @@ export function createProjectSettingsRoutes(ctx: ServerContext): Record<string, 
     } catch (error: unknown) {
       if (error instanceof TaskWorkerReadinessError) {
         return json(res, launchFailureBody(error), 503);
+      }
+      if (error instanceof RestrictedPiError) {
+        return json(res, { error: error.message, code: SESSION_CREATE_ERROR.RESTRICTED_PI_UNAVAILABLE }, 503);
       }
       if (error instanceof DuplicateSessionError) {
         return json(res, {
@@ -1022,8 +1066,7 @@ export function createProjectSettingsRoutes(ctx: ServerContext): Record<string, 
   },
 
   "GET /api/providers": async (_req, res) => {
-    const providers = await detectProviderReadiness({ path: process.env.PATH });
-    json(res, { providers });
+    json(res, { providers: detectProviderReadiness({ path: process.env.PATH }) });
   },
 
   "GET /api/settings": async (_req, res) => {
@@ -1095,6 +1138,7 @@ export function createProjectSettingsRoutes(ctx: ServerContext): Record<string, 
         && settings.quietAlerts.mode === QUIET_ALERT_MODE.QUIET_AFTER_ACTIVITY);
     if (body.quietAlerts !== undefined) settings.quietAlerts = body.quietAlerts;
     if (body.autonomousDefault !== undefined) settings.autonomousDefault = body.autonomousDefault;
+    if (body.isolatedCopies !== undefined) settings.isolatedCopies = body.isolatedCopies || undefined;
 
     if (body.agentCmd != null) {
       const cmd = body.agentCmd.trim();

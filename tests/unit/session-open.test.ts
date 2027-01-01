@@ -132,6 +132,15 @@ describe("server-owned sub-session naming", () => {
 });
 
 describe("openSubSession", () => {
+  test("a restricted Pi parent cannot launch an unrestricted child even with a harness override", async () => {
+    const backend = new FakeSessionOpenBackend("parent");
+    backend.identities.parent = { ...identity("parent"), restricted: true };
+    await expect(openSubSession({
+      backend, parentSession: "parent", project: "wolfpack", projectDir: "/dev/wolfpack", harness: "claude",
+    })).rejects.toMatchObject({ code: "UNSUPPORTED_HARNESS" });
+    expect(backend.createCalls).toHaveLength(0);
+  });
+
   test("uses the selected child harness for launch, response and lineage, inheriting only by default", async () => {
     for (const parentHarness of OPENABLE_HARNESSES) {
       for (const harness of [undefined, ...OPENABLE_HARNESSES]) {

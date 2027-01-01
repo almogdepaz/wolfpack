@@ -457,6 +457,12 @@ describe("BrokerBackend.list", () => {
     expect(await backend.seedContinuationSession(SESSION_UUID_1)).toMatchObject({ sessionId: SESSION_UUID_1, alive: true, programStatus: { state: "idle", updatedAtMs: 123 } });
     expect(client.requests).toEqual([{ method: "session_info", params: { session_id: SESSION_UUID_1 } }]);
   });
+  test("a continuation seed marks restricted sessions, and only those", async () => {
+    for (const [value, restricted] of [["1", true], ["0", undefined]] as const) {
+      client.setHandler("session_info", () => okResp({ session: sessionInfo({ id: SESSION_UUID_1, env: [["WOLFPACK_RESTRICTED_PI", value]] }) }));
+      expect((await backend.seedContinuationSession(SESSION_UUID_1)).restricted).toBe(restricted);
+    }
+  });
   test("returns names from list_sessions and populates name→id index", async () => {
     client.setHandler("list_sessions", () => okResp({
       sessions: [sessionInfo({ name: "alpha", id: SESSION_UUID_1 }),
@@ -843,6 +849,87 @@ describe("BrokerBackend.inspectSession", () => {
 });
 
 describe("BrokerBackend.createSession", () => {
+  test("a ChatGPT approval cannot be attached to a host session", async () => {
+    client.setHandler("create_session", () => okResp({ session: sessionInfo() }));
+    await expect(backend.createSession("test", "/tmp/work", "pi", loadSettings, {
+      chatgptApproval: "321afaae-5741-474a-864c-b972fb3b0459",
+    })).rejects.toThrow();
+    expect(client.requests.some(r => r.method === "create_session")).toBe(false);
+  });
+
+  test("restricted Pi cannot fall through to the host shell when configuration is absent", async () => {
+    const previous = process.env.WOLFPACK_RESTRICTED_PI_CONFIG;
+    delete process.env.WOLFPACK_RESTRICTED_PI_CONFIG;
+    try {
+      client.setHandler("create_session", () => okResp({ session: sessionInfo() }));
+      await expect(backend.createSession("test", "/tmp/work", "pi", loadSettings, { restricted: true })).rejects.toThrow();
+      await expect(backend.createSession("test", "/tmp/work", "pi", loadSettings, { restricted: true, autonomous: true })).rejects.toThrow("interactive top-level Pi");
+      expect(client.requests.some(r => r.method === "create_session")).toBe(false);
+    } finally {
+      if (previous !== undefined) process.env.WOLFPACK_RESTRICTED_PI_CONFIG = previous;
+    }
+  });
+
+  test.each(["exit", "table", "disconnect", "kill"])("model trial loses authority on %s, never on an unrelated UUID", async reason => {
+    let closed = false;
+    const trial = {
+      sessionId: SESSION_UUID_1, model: "gpt-test", profile: "personal", working: true,
+      get closed() { return closed; },
+      claim(): never { throw Error("already active"); },
+      activate(): never { throw Error("already active"); },
+      close() { closed = true; },
+    };
+    const bound = new BrokerBackend(client, undefined, { restrictedPlanTrial: trial });
+    bound.ingestEvent({ event: "session_exited", session_id: SESSION_UUID_2 });
+    await bound.killSessionById(SESSION_UUID_2);
+    client.setHandler("list_sessions", () => okResp({ sessions: [sessionInfo()] }));
+    await bound.list();
+    expect(closed).toBe(false);
+    if (reason === "table") {
+      client.setHandler("list_sessions", () => okResp({ sessions: [sessionInfo({ id: SESSION_UUID_2 })] }));
+      await bound.list();
+    } else if (reason === "disconnect") {
+      bound.handleBrokerDisconnected();
+      bound.handleBrokerConnected();
+    } else if (reason === "exit") {
+      bound.ingestEvent({ event: "session_exited", session_id: SESSION_UUID_1 });
+    } else {
+      client.requestError = new Error("lost kill response");
+      await expect(bound.killSessionById(SESSION_UUID_1)).rejects.toThrow("lost kill response");
+    }
+    expect(closed).toBe(true);
+  });
+
+  test("Settings sees the session with model access and can stop only that one", () => {
+    let closed = false;
+    let graceful: boolean | undefined;
+    const trial = {
+      sessionId: SESSION_UUID_1, model: "gpt-test", profile: "personal", working: true,
+      get closed() { return closed; },
+      claim(): never { throw Error("already active"); },
+      activate(): never { throw Error("already active"); },
+      close(gracefully?: boolean) { closed = true; graceful = gracefully; },
+    };
+    const bound = new BrokerBackend(client, undefined, { restrictedPlanTrial: trial });
+    expect(bound.restrictedPlanAccess()).toEqual([{ sessionId: SESSION_UUID_1, model: "gpt-test", profile: "personal", working: true }]);
+    expect(bound.stopRestrictedPlan(SESSION_UUID_2)).toBe(false);
+    expect(closed).toBe(false);
+    expect(bound.stopRestrictedPlan(SESSION_UUID_1)).toBe(true);
+    expect([closed, graceful]).toEqual([true, false]);
+    expect(bound.restrictedPlanAccess()).toEqual([]);
+    expect(bound.stopRestrictedPlan(SESSION_UUID_1)).toBe(false);
+  });
+
+  test("restricted Pi identity follows broker UUIDs across server recovery and name reuse", async () => {
+    const env: Array<[string, string]> = [["WOLFPACK_AGENT_KIND", "pi"], ["WOLFPACK_RESTRICTED_PI", "1"]];
+    client.setHandler("list_sessions", () => okResp({ sessions: [sessionInfo({ env })] }));
+    expect((await backend.listSessionFacts())[0]?.identity).toMatchObject({ restricted: true, agentKind: "pi" });
+    expect((await backend.listIdentities()).agent?.restricted).toBe(true);
+    expect(await backend.inspectSession(SESSION_UUID_1)).toMatchObject({ restricted: true, harness: "pi" });
+    client.setHandler("list_sessions", () => okResp({ sessions: [sessionInfo({ id: SESSION_UUID_2 })] }));
+    expect((await backend.listSessionFacts())[0]?.identity?.restricted).toBeUndefined();
+  });
+
   test("issues create_session with shell command for 'shell' agent and caches id", async () => {
     client.setHandler("create_session", () => okResp({
       session: sessionInfo({ name: "newone", id: SESSION_UUID_1 }),

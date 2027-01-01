@@ -1,7 +1,7 @@
 import { createAutonomy } from "./autonomy.js";
 import { createHash } from "node:crypto";
 import { createContinuation, mutateContinuation, operationHash, runnableSteps, continuationSummary, ContinuationError, type Continuation, type MutationResult } from "./domain.js";
-import { canonicalContinuationArtifactPath, inspectContinuationArtifact, readContinuationReport } from "./digest.js";
+import { canonicalContinuationArtifactPath, inspectContinuationArtifact, readContinuationReport, referencesIsolatedCopy } from "./digest.js";
 import { ContinuationStore } from "./store.js";
 import { projectContinuationOwner } from "./projection.js";
 import { continuationDue } from "./evaluator.js";
@@ -17,7 +17,11 @@ export const CONTINUATION_MUTATION_FIELDS: Readonly<Record<string, readonly stri
   "set-state": ["state"], complete: ["status", "evidence"],
 };
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
-export interface ContinuationSession { sessionId: string; projectPath: string; alive: boolean }
+export interface ContinuationSession {
+  sessionId: string; projectPath: string; alive: boolean;
+  /** Runs in the sandbox, so it is hostile and takes no part in any continuation. */
+  restricted?: true;
+}
 export interface ContinuationGatewayOptions {
   store: ContinuationStore;
   session(id: string): ContinuationSession | undefined;
@@ -89,13 +93,20 @@ export class ContinuationGateway {
     if (typeof body.callerSession !== "string" || !UUID.test(body.callerSession)) throw new ContinuationError(400, "CONTINUATION_INVALID", "callerSession must be an exact session UUID");
     return body.callerSession;
   }
-  private validateChildren(body: Record<string, unknown>): void {
+  private refuseRestricted(id: string): void {
+    if (this.options.session(id)?.restricted) throw new ContinuationError(403, "CONTINUATION_RESTRICTED_SESSION", "restricted sessions cannot take part in continuations");
+  }
+  private validateItems(body: Record<string, unknown>): void {
     if (body.items === undefined) return;
     if (!Array.isArray(body.items)) throw new ContinuationError(400, "CONTINUATION_INVALID", "items must be an array");
     for (const item of body.items) {
       if (!item || typeof item !== "object") throw new ContinuationError(400, "CONTINUATION_INVALID", "invalid item");
+      if (typeof item.childSessionId === "string") this.refuseRestricted(item.childSessionId);
       if (item.childSessionId !== undefined && (typeof item.childSessionId !== "string" || !UUID.test(item.childSessionId) || !this.options.session(item.childSessionId)?.alive)) {
         throw new ContinuationError(409, "CONTINUATION_CHILD_NOT_LIVE", "child must name a known live session");
+      }
+      if (typeof item.resultRef === "string" && referencesIsolatedCopy(item.resultRef)) {
+        throw new ContinuationError(400, "CONTINUATION_ARTIFACT_INVALID", "continuation artifact must not be inside an isolated copy");
       }
     }
   }
@@ -107,6 +118,9 @@ export class ContinuationGateway {
     if (typeof body.opId !== "string" || !UUID.test(body.opId)) throw new ContinuationError(400, "CONTINUATION_INVALID", "opId must be a client UUID; reuse it for retries");
     if (body.expectRevision !== undefined && (!Number.isSafeInteger(body.expectRevision) || Number(body.expectRevision) < 0)) throw new ContinuationError(400, "CONTINUATION_INVALID", "invalid expectRevision");
     const caller = this.caller(body);
+    // Before replay, authorization and artifact IO: none of them may answer a restricted session.
+    if (caller !== null) this.refuseRestricted(caller);
+    if (typeof body.newSessionId === "string") this.refuseRestricted(body.newSessionId);
     const now = new Date((this.options.now ?? Date.now)()).toISOString();
     if (verb === "create") {
       const previous = this.creationTail;
@@ -116,6 +130,7 @@ export class ContinuationGateway {
       try {
         const owner = body.ownerSessionId ?? caller;
         if (typeof owner !== "string" || !UUID.test(owner)) throw new ContinuationError(400, "CONTINUATION_INVALID", "ownerSessionId must be an exact UUID");
+        this.refuseRestricted(owner);
         if (caller !== null && caller !== owner) throw new ContinuationError(403, "CONTINUATION_CALLER_NOT_ALLOWED", "only an owner or human may create its continuation");
         const hash = body.autonomy === undefined ? undefined : operationHash({ ...body, verb }, caller);
         const replayCreation = (record: Continuation) => {
@@ -142,7 +157,7 @@ export class ContinuationGateway {
           }
         }
         if (!this.options.session(owner)?.alive) throw new ContinuationError(409, "CONTINUATION_OWNER_NOT_LIVE", "owner must name a known live session");
-        this.validateChildren(body);
+        this.validateItems(body);
         const record = createContinuation({ id, owner, goal: body.goal as string, now });
         if (autonomy) {
           // Older readers must not silently apply bounded semantics to this ledger.
@@ -169,7 +184,7 @@ export class ContinuationGateway {
         const reportingChild = verb === "report" && record.items.some(item => item.id === body.itemId && item.childSessionId === caller);
         if (caller !== null && !owner && !reportingChild) throw new ContinuationError(403, "CONTINUATION_CALLER_NOT_ALLOWED", "unrelated agents are read-only; WOLFPACK_SESSION_ID identifies an agent, not a human");
         if (body.expectRevision !== undefined && body.expectRevision !== record.revision) throw new ContinuationError(409, "CONTINUATION_CONFLICT", "stale revision");
-        if (verb === "add") this.validateChildren(body);
+        if (verb === "add") this.validateItems(body);
         const command: Record<string, unknown> = { ...body, verb };
         const requestHash = record.autonomy && verb === "report" ? operationHash(command, caller) : undefined;
         if (verb === "report" && body.resultRef !== undefined) {

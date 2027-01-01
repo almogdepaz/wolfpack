@@ -207,6 +207,7 @@ function sessionStatusPayload(name: string, identity: PublicSessionIdentity, tas
     projectPath: identity.projectPath,
     projectDir: identity.projectPath,
     harness: identity.agentKind,
+    ...(identity.restricted && { restricted: identity.restricted }),
     terminal,
     ...(taskRelay && { taskRelay }),
     ...(identity.parentSession && {
@@ -240,6 +241,7 @@ function inspectedSessionStatusPayload(selector: string, inspection: SuccessfulS
     projectPath: inspection.projectPath,
     projectDir: inspection.projectPath,
     harness: inspection.harness,
+    ...(inspection.restricted && { restricted: inspection.restricted }),
     terminal,
     ...(runtimeState && { runtimeState }),
     ...(taskRelay && { taskRelay }),
@@ -410,7 +412,7 @@ async function inspectSessionRoute(req: IncomingMessage, res: ServerResponse, in
         return json(res, { session: inspection.session, sessionId: inspection.sessionId, bootId: ctx.childEvents.inbox.storeId, notifications: ctx.childEvents.inbox.list(inspection.sessionId, since) });
       }
       const relay = await sessionRegistrations([inspection.sessionId]);
-      const continuations = await projectSessionContinuations(ctx, [inspection.sessionId]);
+      const continuations = await projectSessionContinuations(ctx, [{ wolfpackSessionId: inspection.sessionId, restricted: inspection.restricted }]);
       return json(res, { ...inspectedSessionStatusPayload(selector, inspection, relay.registrations.get(inspection.sessionId), relay.taskRelay),
         continuation: continuations.get(inspection.sessionId) });
     } catch (error: unknown) {
@@ -441,7 +443,7 @@ return {
       }
       if (names.length === 0) return json(res, { sessions: [] });
       const relay = await sessionRegistrations(names.map(name => identities[name]!.wolfpackSessionId));
-      const continuations = await projectSessionContinuations(ctx, names.map(name => identities[name]!.wolfpackSessionId));
+      const continuations = await projectSessionContinuations(ctx, names.map(name => identities[name]!));
       const sessions = names.map((name) => {
         const identity = identities[name]!;
         return { ...sessionStatusPayload(name, identity, relay.registrations.get(identity.wolfpackSessionId), relay.taskRelay),

@@ -163,6 +163,7 @@ header.fading { opacity: 0; }
   align-items: center;
   gap: 8px;
   justify-self: start;
+  max-width: 100%;
 }
 .header-center {
   display: flex;
@@ -697,7 +698,7 @@ body.no-animations, body.no-animations * {
   display: none;
 }
 .session-name-error.visible { display: block; }
-#autonomous-option:not([hidden]) {
+#autonomous-option:not([hidden]), #isolated-option label {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -707,9 +708,12 @@ body.no-animations, body.no-animations * {
   font-size: 14px;
   line-height: 1.5;
 }
-#session-autonomous { flex: none; width: 20px; height: 20px; accent-color: var(--accent); }
-#autonomous-help { display: block; font-size: 13px; color: var(--text-secondary); }
-#agent-list .card:disabled { cursor: not-allowed; opacity: .5; }
+#session-autonomous, #session-isolated { flex: none; width: 20px; height: 20px; accent-color: var(--accent); }
+#autonomous-help, #isolated-help { display: block; font-size: 13px; color: var(--text-secondary); }
+#agent-view:has(#session-isolated:checked) #autonomous-option { display: none; }
+#isolated-option a { display: inline-flex; align-items: center; min-height: 44px; margin-left: 30px; font-size: 14px; color: var(--accent); }
+#isolated-status { font-size: 14px; line-height: 1.5; overflow-wrap: anywhere; }
+#agent-list .card:disabled, #agent-list .card[aria-disabled=true] { cursor: not-allowed; opacity: .5; }
 
 #cmd-palette {
   display: none;
@@ -1188,6 +1192,16 @@ body.no-animations, body.no-animations * {
 .settings-section-nav a { min-height: 36px; display: inline-flex; align-items: center; padding: 0 12px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--bg-surface); color: var(--text-secondary); font-size: 12px; text-decoration: none; white-space: nowrap; }
 .settings-section-nav a:hover { background: var(--bg-hover); border-color: var(--border-hover); }
 .settings-section-nav a:focus-visible { border-color: var(--accent); color: var(--accent); outline: none; }
+#settings-chatgpt { min-inline-size: 0; margin-inline: 0; overflow-wrap: anywhere; }
+#settings-chatgpt label { gap: 12px; justify-content: space-between; }
+#settings-chatgpt .agent-add-input { max-width: 65%; color: var(--text-primary); }
+#settings-chatgpt .settings-description { max-width: 70ch; color: var(--text-secondary); }
+#settings-chatgpt a { color: var(--accent); text-underline-offset: 3px; }
+#settings-chatgpt .provider-refresh-btn { min-height: 44px; padding-inline: 8px; font-size: 13px; }
+#settings-chatgpt :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+#settings-chatgpt button:hover { text-decoration: underline; }
+#settings-chatgpt button:active { color: var(--text-primary); }
+#settings-chatgpt:disabled button { cursor: wait; opacity: .65; }
 .settings-disclosure { margin-bottom: 14px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--bg-surface); }
 .settings-disclosure > summary { min-height: 48px; display: flex; align-items: center; padding: 0 18px; color: var(--text-primary); font-size: 13px; font-weight: 600; letter-spacing: 0; cursor: pointer; }
 .settings-disclosure[open] > summary { border-bottom: 1px solid var(--border); }
@@ -2639,7 +2653,7 @@ body:not(:has(#terminal-view.visible)) #workspace-restore,#workspace-restore[hid
 .provider-badge.missing { color: var(--warning-hot); }
 .provider-add-btn { margin-left: auto; padding: 3px 8px; background: var(--bg-elevated); border: 1px solid var(--accent-border); border-radius: var(--radius-sm); color: var(--accent); cursor: pointer; font: inherit; font-size: 10px; }
 .provider-add-btn:disabled { color: var(--text-dim); border-color: var(--border-subtle); cursor: default; }
-.provider-version, .provider-path, .provider-guidance { margin-top: 4px; color: var(--text-dim); font-size: 10px; overflow-wrap: anywhere; }
+.provider-path, .provider-guidance { margin-top: 4px; color: var(--text-dim); font-size: 10px; overflow-wrap: anywhere; }
 .provider-path { color: var(--text-ghost); font-family: var(--font-mono, monospace); }
 .provider-guidance code { color: var(--text-muted); }
 .configured-agents-label { margin-top: 12px; color: var(--text-muted); font-size: 10px; text-transform: uppercase; letter-spacing: 1px; }
@@ -3089,4 +3103,26 @@ body > header { height: 52px; min-height: 52px; }
   #session-list .sub-session-card { width: calc(100% - 40px); margin-left: 40px; gap: 6px; }
   #session-list .card-name { flex-wrap: wrap; }
   #session-list .card-name-text { flex-basis: 100%; }
+}
+
+/* Link to the review of an isolated copy; amber once Pi waits for its owner. */
+.copy-review { display: inline-flex; align-items: center; min-height: 36px; padding: 0 12px; border-radius: var(--r-control); border: 1px solid var(--border-strong); color: var(--text-1); font: 600 13px var(--font-ui); text-decoration: none; white-space: nowrap; }
+.copy-review[hidden] { display: none; }
+header .copy-review { padding: 0 8px; }
+header:has(.copy-review:not([hidden])) { grid-template-columns: minmax(0,1fr) auto auto; }
+.copy-review.waiting { color: var(--accent-on); background: var(--accent); border-color: var(--accent); }
+.sidebar-header + .copy-review { margin: 10px 12px 0; justify-content: center; }
+.sidebar-header + .copy-review[hidden] { margin: 0; }
+#agent-list a.card { text-decoration: none; }
+#copy-bar, #copy-ask { display: none; }
+@media (min-width: 769px) {
+  #copy-bar:not([hidden]) { display: flex; flex-shrink: 0; align-items: center; justify-content: space-between; gap: 12px; padding: 7px 12px; border-bottom: 1px solid var(--border); background: var(--bg-surface); color: var(--text-3); font: 500 13px var(--font-ui); }
+  #copy-bar span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #copy-ask:not([hidden]):not(:empty) { display: block; flex-shrink: 0; border-bottom: 1px solid var(--attn-line); background: var(--attn-fill); }
+  #copy-ask .ask { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 10px 12px; color: var(--text-1); font: 400 13px/1.45 var(--font-ui); overflow-wrap: anywhere; }
+  #copy-ask .ask > span:first-child { flex: 1 1 320px; }
+  #copy-ask a { color: var(--accent); }
+  #copy-ask .answers { display: flex; gap: 8px; }
+  #copy-ask button { min-height: 36px; padding: 0 14px; border-radius: var(--r-control); border: 1px solid var(--border-strong); background: var(--bg-elevated); color: var(--text-1); font: 600 13px var(--font-ui); cursor: pointer; }
+  #copy-ask button.main { background: var(--accent); color: var(--accent-on); border-color: var(--accent); }
 }

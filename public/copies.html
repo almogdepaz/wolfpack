@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#0a0a0a" />
+    <link rel="icon" type="image/svg+xml" href="/wolfpack-icon.svg" />
+    <title>Isolated copies · Wolfpack</title>
+    <link rel="stylesheet" href="/styles.css?v=__WOLFPACK_ASSET_VERSION__" />
+    <link rel="stylesheet" href="/copies.css?v=__WOLFPACK_ASSET_VERSION__" />
+  </head>
+  <body>
+    <main id="page">
+      <div id="list" hidden>
+      <a id="back" href="/">← Wolfpack</a>
+      <h1 id="title">Isolated copies</h1>
+      <p class="soft">A separate copy on <strong id="host"></strong>. Your project changes only when you apply the result.</p>
+      <p class="box" id="off" hidden>Isolated copies are turned off on this machine. <a href="/#settings-copies">Turn them on in Settings</a>.</p>
+      <form class="box" id="new" aria-labelledby="title" hidden>
+        <div id="where">
+          <label for="machine">Machine</label><select id="machine"></select>
+          <label for="project">Project</label><select id="project"></select>
+        </div>
+        <div id="sent"></div>
+        <label for="name">Session name</label><input id="name" pattern="[a-zA-Z0-9_\-]+" maxlength="100" title="Letters, numbers, hyphens and underscores" placeholder="chosen for you" autocomplete="off" autocapitalize="off" spellcheck="false" />
+        <label for="model">Start with</label><select id="model"></select>
+        <div id="skills"></div>
+        <p class="soft"><span id="copied">The project's Git history and the included files are copied to this machine. </span><span id="cost"></span></p>
+        <div class="row"><button class="main" id="start" disabled>Start Pi in a copy</button></div>
+        <p id="new-status" role="status"></p>
+      </form>
+      <div id="copies" hidden></div>
+      <p id="all" hidden><a class="soft" href="/copies.html">All copies</a></p>
+      </div>
+    </main>
+    <script src="/copies.bundle.js?v=__WOLFPACK_ASSET_VERSION__"></script>
+  </body>
+</html>
