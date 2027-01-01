@@ -187,6 +187,8 @@
   .ws-back::before { content: "‹ "; }
   .ws-strip > div { flex-wrap: nowrap; overflow-x: auto; }
   .ws-tools { padding: 12px; border-top: var(--line); }
+  /* Reserve both Pin and Unpin so Open terminal keeps a stable edge. */
+  .ws-tools [data-act=pin] { min-width: 68px; }
   .ws-cell-head > div { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
   #ws-pane .brief-actions > * { flex: 1 1 auto; }
   #ws-pane .brief-body { padding: 12px; }

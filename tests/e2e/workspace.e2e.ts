@@ -1019,12 +1019,21 @@ test("Workspace wraps snapshots without changing terminal text, focus, or sessio
     expect(await horizontal()).toBe(0);
     expect(f.snapshots).toHaveLength(reads);
   }
-  if (phone) await expect(page.getByRole("button", { name: "Open terminal lead" })).toBeInViewport({ ratio: 1 });
+  const openLead = page.getByRole("button", { name: "Open terminal lead" });
+  if (phone) await expect(openLead).toBeInViewport({ ratio: 1 });
   const output = cell.locator("pre");
   await cell.getByRole("button", { name: "Wrap lines" }).click();
   await output.evaluate(node => { node.scrollTop = 30; node.scrollLeft = 60; });
   expect(await output.evaluate(node => [node.scrollTop, node.scrollLeft])).toEqual([30, 60]);
-  await page.getByRole("button", { name: "Pin lead" }).click();
+  const pin = page.getByRole("button", { name: "Pin lead" });
+  const openX = phone ? (await openLead.boundingBox())!.x : null;
+  if (phone) expect((await pin.boundingBox())!.width).toBeGreaterThanOrEqual(44);
+  await pin.click();
+  if (phone) {
+    await expect(page.getByRole("button", { name: "Unpin lead" })).toBeVisible();
+    expect((await openLead.boundingBox())!.x).toBe(openX);
+    await expect(openLead).toBeInViewport({ ratio: 1 });
+  }
   await expect(output).toHaveCSS("white-space", "pre");
   expect(await output.evaluate(node => [node.scrollTop, node.scrollLeft])).toEqual([30, 60]);
   expect(f.attaches).toEqual([]);
